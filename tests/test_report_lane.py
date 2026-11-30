@@ -84,7 +84,7 @@ def test_the_record_keeps_the_verdicts_section_and_points_at_the_report():
     cfg = example_config()
     record = reports.triage_record(cfg, report_job(), triage())
     assert record == {"job": JOB, "verdict": "confirmed", "report": TRIAGE, "head": "abc1234",
-                      "correction": "State it for rank at least two."}
+                      "kind": "false-statement", "correction": "State it for rank at least two."}
     assert reports.triage_record(cfg, report_job(), triage(correction="y" * 3000))["correction"].endswith(" [...]")
 
 
@@ -332,7 +332,7 @@ def test_a_merged_verdict_is_recorded_with_its_correction():
     out = reports.sync_reports(context(gh, jobs=[job]), now=NOW)
     entry = entry_of(gh)
     assert entry["state"] == "confirmed" and entry["triage"] == {
-        "job": JOB, "verdict": "confirmed", "report": TRIAGE, "head": "abc1234",
+        "job": JOB, "verdict": "confirmed", "report": TRIAGE, "head": "abc1234", "kind": "false-statement",
         "correction": "State it for rank at least two."}
     assert f"reports: {JOB}: triage confirmed; recorded" in out and out[-2].endswith("0 fixed, 1 triaged")
 
@@ -1071,7 +1071,7 @@ def pin_digest(text):
     r = pin_report()
     return reports.evidence_digest({"file": r.file, "anchor": r.anchor, "kind": r.kind, "effect": r.effect,
                                     "refutes": list(r.refutes), "replaces": list(r.replaces),
-                                    "statement": env_version(text, {})})
+                                    "statement": blob_id(text)})
 
 
 def pin_register(gh, state="open", **extra):
@@ -1098,7 +1098,7 @@ def test_a_confirmed_pin_corrected_on_main_with_its_name_kept_is_triaged_again(c
     sync = context(gh, jobs=[pin_job()])
     reports.sync_reports(sync, now=NOW)
     e = entry_of(gh)
-    assert e["state"] == "confirmed" and e["triage"]["statement"] == env_version(WRONG, {})
+    assert e["state"] == "confirmed" and e["triage"]["statement"] == blob_id(WRONG)
     gh.main[PIN] = RIGHT                                 # the correction lands, the name kept
     out = reports.sync_reports(sync, now=NOW)
     [(new, state, preamble)] = sync.board.created
@@ -1119,13 +1119,13 @@ def test_the_next_rounds_rejection_of_a_corrected_pin_is_recorded_as_fixed(ctx):
     gh = pin_gh(RIGHT, ctx)
     gh.main[TRIAGE.replace("~1", "~2")] = triage("rejected", job=later, digest=pin_digest(RIGHT))
     pin_register(gh, job=later, triages=[{"job": JOB, "verdict": "confirmed", "report": TRIAGE,
-                                          "statement": env_version(WRONG, {})}])
+                                          "statement": blob_id(WRONG)}])
     job = pin_job(previous=[{"job": JOB, "issue": 7}])
     job.id, job.round = later, 2
     reports.sync_reports(context(gh, jobs=[job]), now=NOW)
     e = entry_of(gh)
     assert e["state"] == "fixed" and e["triage"]["verdict"] == "rejected" and e["triage"]["corrected"] is True
-    assert reports.judged_right(e) == env_version(RIGHT, {})       # (qq) the version it was found right at
+    assert reports.judged_right(e) == blob_id(RIGHT)       # (qq) the version it was found right at
 
 
 def test_a_verdict_on_a_pin_corrected_while_its_triage_ran_is_not_recorded(ctx):
@@ -1160,19 +1160,21 @@ def test_the_lane_briefs_a_pin_with_the_digest_of_its_statement(live, tmp_path, 
 
 
 @needs_git
-def test_the_lanes_version_names_the_pins_as_the_sync_does(live, tmp_path):  # noqa: F811
-    """(tt) With the roadmap repository's pin files committed, the lane's version (`git ls-tree`) is the one the sync
-    computes from GitHub's blob ids of the same files; a pin bump changes it."""
+@pytest.mark.parametrize("kind", ["stale-name", "missing-hypothesis"])
+def test_the_lanes_version_covers_what_the_syncs_does_for_its_kind(live, tmp_path, kind):  # noqa: F811
+    """(tt, narrowed) With the pin files committed, the lane's version (`git ls-tree`) is the sync's for the same kind:
+    the file and the pins for a `stale-name` report, the file alone for a `missing-hypothesis` one."""
     from .test_reports import PINS
     ctx, _board_origin = live
     commit(tmp_path / "origin-content", {PIN: WRONG, README: TEXT, **PINS}, "the roadmap")
-    job = pin_job(state="available", closed=False)
+    job = pin_job(state="available", closed=False, kind=kind)
     ws = lane_for(job).prepare(job, dataclasses.replace(ctx, gh=IssueGH("")))
     r = pin_report()
-    want = reports.evidence_digest({"file": r.file, "anchor": r.anchor, "kind": r.kind, "effect": r.effect,
+    want = reports.evidence_digest({"file": r.file, "anchor": r.anchor, "kind": kind, "effect": r.effect,
                                     "refutes": list(r.refutes), "replaces": list(r.replaces),
-                                    "statement": env_version(WRONG, PINS)})
-    assert ws.extra["brief"] == {"evidence": want} and want != pin_digest(WRONG)
+                                    "statement": env_version(WRONG, PINS, kind=kind)})
+    assert ws.extra["brief"] == {"evidence": want}
+    assert (env_version(WRONG, PINS, kind=kind) == blob_id(WRONG)) is (kind not in reports.PIN_KINDS)
 
 
 @needs_git
@@ -1280,7 +1282,7 @@ def test_a_late_report_of_a_corrected_pins_old_snapshot_keeps_it_fixed(ctx):
     gh = pin_gh(RIGHT, ctx)
     gh.main[TRIAGE.replace("~1", "~2")] = triage("rejected", job=later, digest=pin_digest(RIGHT))
     pin_register(gh, job=later, triages=[{"job": JOB, "verdict": "confirmed", "report": TRIAGE,
-                                          "statement": env_version(WRONG, {})}])
+                                          "statement": blob_id(WRONG)}])
     job = pin_job(previous=[{"job": JOB, "issue": 7}])
     job.id, job.round = later, 2
     sync = context(gh, jobs=[job])
@@ -1357,7 +1359,7 @@ def test_an_overturned_rejection_stays_overturned_through_two_recurrences(ctx):
     (round 3 filed); removed again before round 3 is triaged; restored at R and reported at a new snapshot. The
     confirmation is never lost from the history, so the last report files the next round."""
     gh = pin_gh(WRONG, ctx)
-    r = env_version(WRONG, {})
+    r = blob_id(WRONG)
     pin_register(gh, state="confirmed", job=JOB.replace("~1", "~2"),
                  triages=[{"job": JOB, "verdict": "rejected", "report": TRIAGE, "statement": r}],
                  triage={"job": JOB.replace("~1", "~2"), "verdict": "confirmed", "report": TRIAGE, "statement": r})
@@ -1388,7 +1390,7 @@ def test_a_human_can_appeal_a_correction_verdict(ctx):
     gh = pin_gh(RIGHT, ctx)
     gh.main[TRIAGE.replace("~1", "~2")] = triage("rejected", job=later, digest=pin_digest(RIGHT))
     pin_register(gh, job=later, triages=[{"job": JOB, "verdict": "confirmed", "report": TRIAGE,
-                                          "statement": env_version(WRONG, {})}])
+                                          "statement": blob_id(WRONG)}])
     job = pin_job(previous=[{"job": JOB, "issue": 7}])
     job.id, job.round = later, 2
     sync = context(gh, jobs=[job])
@@ -1406,7 +1408,7 @@ def test_a_human_can_appeal_a_correction_verdict(ctx):
 def test_a_request_on_a_pin_removed_from_main_files_nothing(ctx):
     gh = pin_gh(OTHER_ONLY, ctx)
     pin_register(gh, state="fixed", triage={"job": JOB, "verdict": "confirmed", "report": TRIAGE,
-                                            "statement": env_version(WRONG, {})})
+                                            "statement": blob_id(WRONG)})
     job = pin_job()
     sync = context(gh, jobs=[job])
     sync.board.threads = asked(job, ASK)
@@ -1417,21 +1419,24 @@ def test_a_request_on_a_pin_removed_from_main_files_nothing(ctx):
 def test_a_burst_of_restated_pins_is_filed_per_run_and_never_dropped(ctx):
     """(tt) A pin bump changes every confirmed pin's version at once: the upkeep files at most `[reports] per_run`
     rounds a run, and the others in later runs."""
+    from .test_reports import PINS
     both = WRONG + "\ntheorem other_pin : (2 : ℕ) = 3 := by\n  sorry\n"
-    v = env_version(both, {})
+    v = env_version(both, PINS)                            # judged (stale-name) before the bump
     entries = []
     for anchor, job_id, number in (("square_root_sq", JOB, 7), ("other_pin", "REPORT-QuadraticFormInvariants~5", 8)):
-        e = reports.new_entry(reports.parse(marker(file="Suggested.lean", anchor=anchor))[0][0], job_id, "confirmed",
-                              f"{LIBRARY}/pull/{number}")
-        e["triage"] = {"job": job_id, "verdict": "confirmed", "report": TRIAGE, "statement": v}
+        e = reports.new_entry(reports.parse(marker(file="Suggested.lean", anchor=anchor, kind="stale-name"))[0][0],
+                              job_id, "confirmed", f"{LIBRARY}/pull/{number}")
+        e["triage"] = {"job": job_id, "verdict": "confirmed", "report": TRIAGE, "kind": "stale-name", "statement": v}
         entries.append(e)
-    gh = pin_gh(both + "\n-- bumped\n", ctx)
+    gh = pin_gh(both, ctx)
+    gh.main.update({**PINS, "lake-manifest.json": '{"packages": [{"name": "mathlib", "rev": "b"}]}\n'})   # the bump
     gh.api = (lambda api: lambda path, paginate=False: {"number": int(path.rsplit("/", 1)[1]), "body": ""}
               if re.search(r"/issues/\d+$", path) else api(path, paginate))(gh.api)
     gh.files[reports.REGISTER] = json.dumps({"version": 1, "scanned": {"github": "2026-11-24T09:00:00Z"},
                                              "roadmaps": {"QuadraticFormInvariants": entries}})
     one = pin_job()
-    r = reports.parse(marker(file="Suggested.lean", anchor="other_pin"))[0][0]
+    one.inputs["kind"] = "stale-name"
+    r = reports.parse(marker(file="Suggested.lean", anchor="other_pin", kind="stale-name"))[0][0]
     two = new_job("REPORT-QuadraticFormInvariants~5", inputs={
         "roadmap": r.roadmap, "file": r.file, "roadmap_sha": r.roadmap_sha, "anchor": r.anchor, "kind": r.kind,
         "effect": r.effect, "refutes": list(r.refutes), "replaces": list(r.replaces),
@@ -1503,3 +1508,61 @@ def test_a_submitted_job_with_no_triage_on_main_waits():
     sync = context(gh, jobs=[report_job(state="submitted")])
     reports.sync_reports(sync, now=NOW)
     assert sync.board.states == [] and entry_of(gh)["state"] == "open"
+
+
+
+# --- narrowed pins --------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind, rounds", [("stale-name", 1), ("missing-hypothesis", 0)])
+def test_a_confirmed_pin_is_restated_by_a_pin_bump_only_for_a_pin_kind(ctx, kind, rounds):
+    """A confirmed pin, then a bump of the manifest alone: a `stale-name` verdict was judged against the pins and is
+    triaged again; a `missing-hypothesis` one is about the statement and stands."""
+    from .test_reports import PINS
+    gh = pin_gh(WRONG, ctx)
+    gh.main.update(PINS)
+    pin_register(gh, state="confirmed", kind=kind,
+                 triage={"job": JOB, "verdict": "confirmed", "report": TRIAGE, "kind": kind,
+                         "statement": env_version(WRONG, PINS, kind=kind)})
+    sync = context(gh, jobs=[pin_job(kind=kind)])
+    entry_of(gh)
+    gh.main["lake-manifest.json"] = '{"packages": [{"name": "mathlib", "rev": "b"}]}\n'
+    reports.sync_reports(sync, now=NOW)
+    assert len(sync.board.created) == rounds and entry_of(gh)["state"] == ("open" if rounds else "confirmed")
+
+
+def test_a_rejection_of_another_kind_than_the_confirmation_is_no_correction():
+    """`corrected` compares a rejection only with confirmations of the same kind: another kind is another claim."""
+    later = new_job(JOB.replace("~1", "~2"), inputs={"previous": [{"job": JOB, "issue": 7}]})
+    entry = {"file": "Suggested.lean", "triages": [{"job": JOB, "verdict": "confirmed", "kind": "stale-name",
+                                                     "statement": "1" * 16}]}
+    assert reports.corrected(entry, later, "2" * 40, "stale-name") is True
+    assert reports.corrected(entry, later, "2" * 40, "false-statement") is False
+
+
+def test_a_verdict_records_the_kind_it_judged(ctx):
+    gh = pin_gh(WRONG, ctx)
+    gh.main[PIN_TRIAGE] = triage("confirmed", digest=pin_digest(WRONG))
+    pin_register(gh)
+    reports.sync_reports(context(gh, jobs=[pin_job()]), now=NOW)
+    assert entry_of(gh)["triage"]["kind"] == "missing-hypothesis"
+
+
+@pytest.mark.parametrize("bump, rounds", [("manifest", 0), ("file", 1)])
+def test_a_verdict_is_restated_at_the_kind_it_judged_after_the_kind_is_revised(ctx, bump, rounds):
+    """Confirmed as `missing-hypothesis`, then the source revises the kind to `stale-name` (a revision tells the
+    finished job, it never undoes the verdict). The restatement compares at the kind the verdict judged: a pin
+    bump alone leaves it standing, a change of the file triages it again."""
+    from .test_reports import PINS
+    gh = pin_gh(WRONG, ctx)
+    gh.main.update(PINS)
+    pin_register(gh, state="confirmed", kind="stale-name",
+                 triage={"job": JOB, "verdict": "confirmed", "report": TRIAGE, "kind": "missing-hypothesis",
+                         "statement": blob_id(WRONG)})
+    sync = context(gh, jobs=[pin_job()])
+    entry_of(gh)
+    if bump == "manifest":
+        gh.main["lake-manifest.json"] = '{"packages": [{"name": "mathlib", "rev": "b"}]}\n'
+    else:
+        gh.main[PIN] = RIGHT
+    reports.sync_reports(sync, now=NOW)
+    assert len(sync.board.created) == rounds

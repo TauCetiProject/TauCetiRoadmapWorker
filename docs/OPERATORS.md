@@ -1967,7 +1967,7 @@ With `[reports] enabled` (off by default), every `board sync` ends with the repo
    file and the pin files, the ids GitHub's `oid` gives the sync for the same bytes, whatever their line
    ends), so a
    correction that lands while the triage runs makes the verdict stale; the triage record keeps the version
-   it judged (`statement`), from which the version found right is read (`judged_right`); a `confirmed`
+   it judged (`statement`) and the kind it judged (`kind`), from which the version found right is read (`judged_right`); every later comparison with that version is made at that kind; a `confirmed`
    (or `needs-human`) report whose file on main is at another version is triaged again: its next round is
    filed with nothing assumed fixed. Whether a `rejected` (the pin is right as now written) records a correction
    is read from the entry's own history (`reports.corrected`): among the verdicts of the rounds since the

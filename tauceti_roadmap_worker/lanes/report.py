@@ -173,8 +173,8 @@ class ReportLane(Lane):
         # A Suggested.lean report's digest includes its file's version: git's blob id of the bytes it stores, the
         # id the sync gets from GitHub (`oid`), never a hash of text as Python reads it.
         kept = (read_pending(ctx, job) or {}).get("brief") or {}
-        statement = (pinned_version(ws.content, place) if report.file == "Suggested.lean" and not kept.get("evidence")
-                     else "")
+        statement = (pinned_version(ws.content, place, report.kind)
+                     if report.file == "Suggested.lean" and not kept.get("evidence") else "")
         ws.extra["brief"] = {"evidence": kept.get("evidence") or reports.evidence_digest({**job.inputs,
                                                                                           "statement": statement})}
         ws.extra.update(head=head, report=report, place=place, folder=folder, spans=spans, anchor_file=anchor_file,
@@ -284,15 +284,15 @@ class ReportLane(Lane):
         return f"triage of {job.id} at {ws.extra['head'][:7]}: {verdict}"
 
 
-def pinned_version(content: Path, place: str) -> str:
-    """The version of a Suggested.lean report as the checkout has it (`reports.pin_version`): git's blob ids of the
-    file and of the pin files at HEAD, one `git ls-tree`, a missing pin file as `-`; the same ids GitHub gives the
-    sync."""
+def pinned_version(content: Path, place: str, kind: str) -> str:
+    """The version of a Suggested.lean report of `kind` as the checkout has it (`reports.pin_version`): git's blob
+    ids of the file and of the pin files at HEAD, one `git ls-tree`, a missing pin file as `-`; the same ids
+    GitHub gives the sync, and the same rule for what the kind's version covers."""
     ids = {line.split("\t", 1)[1]: line.split()[2] for line in
            gitops.git(content, "ls-tree", "HEAD", "--", place, *reports.pin_files()).splitlines() if "\t" in line}
     if place not in ids:
         raise LaneError(f"`{place}` is not in the checkout's HEAD")
-    return reports.pin_version(ids[place], {name: ids.get(name) for name in reports.pin_files()})
+    return reports.pin_version(kind, ids[place], {name: ids.get(name) for name in reports.pin_files()})
 
 
 def previous(job: Job) -> list[dict]:

@@ -1363,6 +1363,7 @@ def triage_record(cfg, job: board.Job, text: str) -> dict:
     key = TRIAGE_SECTION.get(t["verdict"], "")
     body = t.get(key, "")
     return {"job": job.id, "verdict": t["verdict"], "report": triage_path(cfg, job), "head": t["head"],
+            "kind": str(job.inputs.get("kind") or ""),          # the claim it judged: its version is for that kind
             key: body if len(body) <= TRIAGE_KEEP else body[:TRIAGE_KEEP] + " [...]"}
 
 
@@ -1443,7 +1444,7 @@ def record_triage(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: s
         if verdict == "needs-human":
             entry["triage"] = record
             line = f"{job.id}: triage needs a human; recorded, the report stays open"
-        elif verdict == "rejected" and corrected(entry, job, statement):
+        elif verdict == "rejected" and corrected(entry, job, statement, str(job.inputs.get("kind") or "")):
             # A pin confirmed wrong, corrected since (its statement changed), and now right as written: fixed.
             entry["state"], entry["triage"] = "fixed", record | {"corrected": True}
             line = f"{job.id}: triage rejected the corrected pin; recorded as fixed"
@@ -1460,19 +1461,20 @@ def record_triage(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: s
     return changed
 
 
-def corrected(entry: dict, job: board.Job, statement: str | None) -> bool:
+def corrected(entry: dict, job: board.Job, statement: str | None, kind: str = "") -> bool:
     """Whether a `rejected` verdict of `job` on the pinned statement `statement` records a correction (the report
     is `fixed`) rather than an error that never was: read from the entry's own history, never from context a
     round carries. True when, among the verdicts recorded since the report was last filed afresh (the rounds the
     job's spec names, `previous`, and the job itself), one is a `confirmed` on another statement. A README.md
     report has no statement digest: a rejection after a confirmation is a human's overturn, and stays `rejected`;
-    so is one of a pin whose statement is the one confirmed. A stale verdict (`judged`) or one by hand counts
+    so is one of a pin whose statement is the one confirmed. Only a confirmation of the same kind counts (a version
+    is computed for a kind, and another kind is another claim). A stale verdict (`judged`) or one by hand counts
     for nothing."""
     if entry.get("file") != "Suggested.lean" or not statement:
         return False
     rounds = {job.id, *(str(p.get("job") or "") for p in job.inputs.get("previous", []) if isinstance(p, dict))}
     return any(t.get("job") in rounds and t.get("verdict") == "confirmed" and not t.get("by") and "judged" not in t
-               and t.get("statement") and t["statement"] != statement
+               and t.get("statement") and t["statement"] != statement and (t.get("kind") or kind) == kind
                for t in [*entry.get("triages", []), entry.get("triage") or {}] if isinstance(t, dict))
 
 
@@ -1491,7 +1493,7 @@ def restated(ctx, run: Run, jobs: dict, known: dict, texts: dict, oids: dict, br
                 or where(texts, branch, paths(ctx.cfg, roadmap, file), entry["anchor"]) not in ("active", "completed")):
             continue                          # the state now, and the anchor on main: a removal comes first
         judged = triage.get("statement")
-        now = statement_on(ctx.cfg, oids, branch, entry, roadmap)
+        now = statement_on(ctx.cfg, oids, branch, entry, roadmap, kind=triage.get("kind") or entry.get("kind", ""))
         if not judged or now is None or now == judged:
             continue
         line = f"{job.id}: the pinned statement changed since it was judged"
