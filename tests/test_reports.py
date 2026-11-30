@@ -1226,11 +1226,11 @@ def test_a_pins_version_is_its_files_blob_and_any_change_changes_it(before, afte
     oids = {}
     for text in (before, after):
         gh = ReportsGH([], main={PIN_PATH: text})
-        prbatch.blob_texts(gh, "o/r", [("main", PIN_PATH)], 4, oids=oids)
+        prbatch.blob_texts(gh, "o/r", [("main", PIN_PATH)] + [("main", n) for n in reports.pin_files()], 4, oids=oids)
         assert oids[("main", PIN_PATH)] == blob_id(text)
         assert reports.statement_on(cfg, oids, "main", {"file": "Suggested.lean", "anchor": "x"},
-                                    "QuadraticFormInvariants") == blob_id(text)
-    assert blob_id(before) != blob_id(after)
+                                    "QuadraticFormInvariants") == env_version(text, {})
+    assert env_version(before, {}) != env_version(after, {})
 
 
 def settled(state, right):
@@ -1258,7 +1258,7 @@ def test_a_late_report_of_a_corrected_pins_old_snapshot_files_nothing_and_a_regr
     """(qq) Through sync: the pin was found right at the current version; a second pull request reports its old
     snapshot: recorded, no round. Then the file changes (a regression) and a source says it again: the next
     round is filed, after the rounds it follows (`previous`)."""
-    entry = settled("fixed", blob_id(PIN_TEXT))
+    entry = settled("fixed", env_version(PIN_TEXT, {}))
     gh = ReportsGH([item(9, body=marker(file="Suggested.lean", anchor="square_root_sq"))], main={PIN_PATH: PIN_TEXT})
     gh.files[reports.REGISTER] = json.dumps({"version": 1, "scanned": {"github": "2026-11-24T09:00:00Z"},
                                              "roadmaps": {"QuadraticFormInvariants": [entry]}})
@@ -1311,8 +1311,10 @@ def test_a_pin_confirmed_after_its_rejection_reopens_when_it_comes_back_at_that_
     and a source says it again: the confirmation stands, so the next round is filed."""
     entry = reports.new_entry(reports.parse(marker(file="Suggested.lean", anchor="square_root_sq"))[0][0],
                               "REPORT-QuadraticFormInvariants~2", "fixed", f"{LIBRARY}/pull/1")
-    entry["triages"] = [{"job": "REPORT-QuadraticFormInvariants~1", "verdict": "rejected", "statement": blob_id(PIN_TEXT)}]
-    entry["triage"] = {"job": "REPORT-QuadraticFormInvariants~2", "verdict": "confirmed", "statement": blob_id(PIN_TEXT)}
+    entry["triages"] = [{"job": "REPORT-QuadraticFormInvariants~1", "verdict": "rejected",
+                         "statement": env_version(PIN_TEXT, {})}]
+    entry["triage"] = {"job": "REPORT-QuadraticFormInvariants~2", "verdict": "confirmed",
+                       "statement": env_version(PIN_TEXT, {})}
     gh = ReportsGH([item(1, body=marker(file="Suggested.lean", anchor="square_root_sq", roadmap_sha="b" * 40))],
                    main={PIN_PATH: PIN_TEXT})
     gh.files[reports.REGISTER] = json.dumps({"version": 1, "scanned": {"github": "2026-11-24T09:00:00Z"},
@@ -1321,3 +1323,49 @@ def test_a_pin_confirmed_after_its_rejection_reopens_when_it_comes_back_at_that_
                                 number=41, state="done", closed=True)])
     reports.sync_reports(ctx, now=NOW)
     assert [j.id for j, _s, _p in ctx.board.created] == ["REPORT-QuadraticFormInvariants~3"]
+
+
+# --- review round 12 ----------------------------------------------------------------------------------------------
+
+PINS = {"lake-manifest.json": '{"packages": [{"name": "mathlib", "rev": "a"}]}\n', "lean-toolchain": "v4.20.0\n"}
+
+
+def env_version(text, pins=PINS):
+    """The version both sides compute: `Suggested.lean`'s blob id and those of the pin files (`lanes.lake.PIN_FILES`),
+    a missing one as `-`."""
+    from tauceti_roadmap_worker.lanes.lake import PIN_FILES
+    return reports.pin_version(blob_id(text), {n: (blob_id(pins[n]) if n in pins else None) for n in PIN_FILES})
+
+
+def test_a_pin_bump_is_a_new_version_of_every_suggested_report():
+    """(tt) A pin judged right; the roadmap repository bumps its dependencies (`lake-manifest.json` only), and a
+    source reports it again: what the verdict was judged against changed, so the next round is filed."""
+    entry = reports.new_entry(reports.parse(marker(file="Suggested.lean", anchor="square_root_sq", kind="stale-name"))[0][0],
+                              "REPORT-QuadraticFormInvariants~1", "rejected", f"{LIBRARY}/pull/1")
+    entry["triage"] = {"job": "REPORT-QuadraticFormInvariants~1", "verdict": "rejected", "statement": env_version(PIN_TEXT)}
+    bumped = {**PINS, "lake-manifest.json": '{"packages": [{"name": "mathlib", "rev": "b"}]}\n'}
+    gh = ReportsGH([item(1, body=marker(file="Suggested.lean", anchor="square_root_sq", kind="stale-name",
+                                        roadmap_sha="b" * 40))], main={PIN_PATH: PIN_TEXT, **bumped})
+    gh.files[reports.REGISTER] = json.dumps({"version": 1, "scanned": {"github": "2026-11-24T09:00:00Z"},
+                                             "roadmaps": {"QuadraticFormInvariants": [entry]}})
+    ctx = context(gh, jobs=[Job("REPORT-QuadraticFormInvariants~1", "report", "QuadraticFormInvariants", 1,
+                                number=40, state="done", closed=True)])
+    reports.sync_reports(ctx, now=NOW)
+    assert [j.id for j, _s, _p in ctx.board.created] == ["REPORT-QuadraticFormInvariants~2"]
+
+
+def test_the_version_names_the_file_and_every_pin_file_absent_or_not():
+    """Any change of `Suggested.lean` or a pin file is a new version; a pin file the repository lacks is a marker,
+    not an unknown; one GraphQL did not answer for gives no version."""
+    cfg = example_config()
+    base = env_version(PIN_TEXT)
+    assert env_version(PIN_TEXT + "\n") != base and env_version(PIN_TEXT, {**PINS, "lakefile.toml": "x"}) != base
+    gh = ReportsGH([], main={PIN_PATH: PIN_TEXT, **PINS})
+    from tauceti_roadmap_worker.lanes.lake import PIN_FILES
+    wanted = [("main", PIN_PATH)] + [("main", n) for n in PIN_FILES]
+    oids = {}
+    prbatch.blob_texts(gh, "o/r", wanted, 4, oids=oids)
+    entry = {"file": "Suggested.lean", "anchor": "square_root_sq"}
+    assert reports.statement_on(cfg, oids, "main", entry, "QuadraticFormInvariants") == base
+    oids.pop(("main", "lean-toolchain"))                                 # not answered: no version
+    assert reports.statement_on(cfg, oids, "main", entry, "QuadraticFormInvariants") is None

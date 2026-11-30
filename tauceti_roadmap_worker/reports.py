@@ -604,6 +604,13 @@ def judged_right(entry: dict) -> str | None:
     return last.get("statement") or None if last.get("verdict") == "rejected" and not last.get("by") else None
 
 
+def retire_triage(entry: dict) -> None:
+    """The one way a report's current verdict stops being current: it moves to the end of its history (`triages`),
+    in the order verdicts were recorded, so nothing that reads the history (`judged_right`) loses one."""
+    if entry.get("triage"):
+        entry.setdefault("triages", []).append(entry.pop("triage"))
+
+
 def add_source(entry: dict, report: Report, url: str) -> list[str]:
     return revise(entry, url, report)
 
@@ -677,14 +684,30 @@ def paths(cfg, report_or_roadmap, file: str = "") -> tuple[str, str]:
     return (f"{cfg.roadmap.active_dir}/{roadmap}/{file}", f"{cfg.roadmap.completed_dir}/{roadmap}/{file}")
 
 
+def pin_files() -> tuple[str, ...]:
+    """The files that pin a roadmap repository's environment (Lean, Mathlib, Tau Ceti), at its root: the one list
+    the worker's Lake wiring keys its packages by (`lanes.lake.PIN_FILES`)."""
+    from .lanes.lake import PIN_FILES
+    return PIN_FILES
+
+
+def pin_version(suggested: str, pins: dict) -> str:
+    """The version a Suggested.lean report is judged at: the digest of its file's git blob id and those of the pin
+    files (`pin_files`, a missing one as `-`). The lane computes it from its checkout, the sync from GitHub's ids
+    of the same blobs: both from git's ids of the stored bytes."""
+    lines = [f"Suggested.lean {suggested}"] + [f"{name} {pins.get(name) or '-'}" for name in pin_files()]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
+
+
 def statement_on(cfg, oids: dict, ref: str, report_or_entry, roadmap: str = "") -> str | None:
-    """The version of a Suggested.lean report's file at `ref`: its git blob id (GitHub's `oid`, as `oids` holds
-    them; the active file, else the completed one), which changes with every change of the file and is computed
-    by git on both sides, from the same bytes. None for a README.md report, or a file not read."""
+    """The version of a Suggested.lean report at `ref` (`pin_version`), from GitHub's blob ids as `oids` holds them
+    (the active file, else the completed one; a pin file that is not there is None there). None for a README.md
+    report, or when the file or a pin file was not answered for: nothing is decided."""
     file = getattr(report_or_entry, "file", None) or report_or_entry.get("file")
-    if file != "Suggested.lean":
+    if file != "Suggested.lean" or any((ref, name) not in oids for name in pin_files()):
         return None
-    return next((oids[(ref, p)] for p in paths(cfg, roadmap or report_or_entry, file) if oids.get((ref, p))), None)
+    suggested = next((oids[(ref, p)] for p in paths(cfg, roadmap or report_or_entry, file) if oids.get((ref, p))), None)
+    return pin_version(suggested, {name: oids[(ref, name)] for name in pin_files()}) if suggested else None
 
 
 def holds(text: str | None, anchor: str) -> bool:
@@ -819,8 +842,8 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
             known[report.identity] = entry
         else:
             entry.update(job=job.id, state="open")
-            for key in ("triage", "correction"):
-                entry.pop(key, None)
+            retire_triage(entry)
+            entry.pop("correction", None)
         # Each source's evidence: the register's where it has it, else the spec's (what that source said when the
         # job was filed or its spec last rewritten); a source neither records is read again (`retry`), and its
         # names stay as the spec has them meanwhile. The spec's union is never any source's statement.
@@ -944,6 +967,8 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     settle = [(ident, e) for ident, e in known.items() if e.get("state") in SETTLING]
     wanted = {(branch, p) for _s, rep in candidates for p in paths(cfg, rep)}
     wanted |= {(branch, p) for (roadmap, file, _a), _e in settle for p in paths(cfg, roadmap, file)}
+    if any(p.endswith("/Suggested.lean") for _r, p in wanted):
+        wanted |= {(branch, name) for name in pin_files()}    # the same query: the pins a pin's version names
     content, batch = cfg.repositories.content, cfg.board.graphql_batch
     oids: dict[tuple[str, str], str] = {}               # the files' versions, from the same queries
     texts = prbatch.blob_texts(ctx.gh, content, sorted(wanted), batch, oids=oids) if wanted else {}
@@ -1022,6 +1047,7 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
             jobs[job.id] = job
         reopened = entry is not None
         if reopened:                          # fixed once, and back on main
+            retire_triage(entry)
             entry.update(new_entry(report, job.id, "open", "") | {"sources": list(entry.get("sources", [])),
                                                                  "evidence": dict(entry.get("evidence", {}))})
             revise(entry, source.url, report)

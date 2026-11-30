@@ -469,7 +469,8 @@ def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int,
     whose query failed, and one REST could not read, is left out. A pair the object cache holds
     (`use_cache`) is answered from it; one of a batch whose query failed is not kept there, even when
     REST read it. With `oids`, the same queries also ask each blob's git object id (`oid`), put there by pair: a
-    file's exact bytes as git stores them, never decoded."""
+    file's exact bytes as git stores them, never decoded; None for a file that is not there, and no entry for one
+    no query answered for."""
     out: dict[tuple[str, str], str | None] = {}
     if not wanted:
         return out
@@ -492,8 +493,8 @@ def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int,
                 if f"b{i}" not in nodes:
                     continue
                 node = nodes[f"b{i}"]
-                if oids is not None and isinstance(node, dict) and isinstance(node.get("oid"), str):
-                    oids[pair] = node["oid"]
+                if oids is not None:          # a file that is not there: None; one not answered for: left out
+                    oids[pair] = node["oid"] if isinstance(node, dict) and isinstance(node.get("oid"), str) else None
                 if not isinstance(node, dict):
                     out[pair] = None
                 elif not node.get("isTruncated"):
