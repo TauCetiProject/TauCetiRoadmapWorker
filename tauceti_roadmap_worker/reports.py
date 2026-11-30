@@ -1123,7 +1123,6 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
             retire_triage(entry)
             entry.update(new_entry(report, job.id, "open", "") | {"sources": list(entry.get("sources", [])),
                                                                  "evidence": dict(entry.get("evidence", {}))})
-            entry.pop("triage", None)         # the triage of the earlier job judged the text it then read
             revise(entry, source.url, report)
         else:
             entry = new_entry(report, job.id, "open", source.url)
@@ -1162,7 +1161,7 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     triaged = record_triage(ctx, run, jobs, known, texts, branch, oids)
     restated(ctx, run, jobs, known, texts, oids, branch)
     close_finished(ctx, run, jobs, known)
-    ask_again(ctx, run, jobs, known)
+    ask_again(ctx, run, jobs, known, texts, branch)
 
     refresh_specs(ctx, run, jobs, known)
 
@@ -1403,6 +1402,8 @@ def record_triage(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: s
             run.out.append(f"reports: {line}, filed {new.id} (#{new.number})")
             continue
         record = triage_record(cfg, job, text) | ({"statement": statement} if statement else {})
+        if (entry.get("triage") or {}).get("job") != job.id:
+            retire_triage(entry)              # never overwritten: an earlier verdict stays in the history
         if verdict == "needs-human":
             entry["triage"] = record
             line = f"{job.id}: triage needs a human; recorded, the report stays open"
@@ -1446,6 +1447,7 @@ def restated(ctx, run: Run, jobs: dict, known: dict, texts: dict, oids: dict, br
     fixed (whether its rejection then records a correction is read from the history: `corrected`), and no verdict
     stands on a version it never read. The entry's state as it is now (an entry this sync fixed is left fixed),
     and main as this run read it for the anchor check, no other read; a version not read decides nothing."""
+    filed = 0
     for (roadmap, file, _a), entry in known.items():
         job, triage = jobs.get(str(entry.get("job") or "")), entry.get("triage") or {}
         if (entry.get("file") != "Suggested.lean" or entry.get("state") not in ("open", "confirmed") or job is None
@@ -1457,6 +1459,9 @@ def restated(ctx, run: Run, jobs: dict, known: dict, texts: dict, oids: dict, br
         if not judged or now is None or now == judged:
             continue
         line = f"{job.id}: the pinned statement changed since it was judged"
+        if filed >= ctx.cfg.reports.per_run:
+            run.out.append(f"reports: {line}; left for a later run ([reports] per_run)")
+            continue                          # a pin bump changes every pin's version: deferred, never dropped
         if ctx.dry_run:
             run.out.append(f"reports: {line} (dry run: no round filed)")
             continue
@@ -1465,17 +1470,12 @@ def restated(ctx, run: Run, jobs: dict, known: dict, texts: dict, oids: dict, br
             f"judged it (`{triage['verdict']}`). This round reads it as it now stands."))
         if new is None:
             continue
+        filed += 1
         retire_triage(entry)
         entry.update(job=new.id, state="open")
         entry.pop("asked_seen", None)
         run.changed.append(f"{new.id} filed (statement changed)")
         run.out.append(f"reports: {line}; filed {new.id} (#{new.number})")
-
-
-def retire_triage(entry: dict) -> None:
-    """The entry's triage moves to its history (`triages`): it judged an earlier round."""
-    if entry.get("triage"):
-        entry.setdefault("triages", []).append(entry.pop("triage"))
 
 
 def close_finished(ctx, run: Run, jobs: dict, known: dict) -> None:
@@ -1496,20 +1496,22 @@ def close_finished(ctx, run: Run, jobs: dict, known: dict) -> None:
         run.out.append(f"reports: {job.id}: finished, but its issue was open; closed")
 
 
-def ask_again(ctx, run: Run, jobs: dict, known: dict) -> None:
+def ask_again(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: str) -> None:
     """`sync_reports`: requests for another triage. The register entry's current job, once finished (done or
     closed) with its verdict recorded, is read for a comment with a line `triage again` (`ASK`) from a person
     of `[sources] answer_associations`; the first one files the report's next round, `REPORT-<Leaf>~(k+1)`,
     with that comment's id in its spec (`asked`) and the earlier rounds named (`previous`). The entry moves
     to the new round, so the old job's comments are never read for a request again: each round is asked for
     once. A job's comments are read only when its issue's `updated_at` (from the listing) is not the one of the
-    last read (`asked_seen`): a new comment and an edited one both move it; comments that cannot be read decide nothing."""
+    last read (`asked_seen`): a new comment and an edited one both move it; comments that cannot be read decide nothing.
+    A request is served whatever the report's state while its anchor is on main (a `fixed` by correction is an
+    agent's judgement too), and not once the anchor is gone."""
     cfg = ctx.cfg
     bots = {b.lower() for b in cfg.board.bot_logins}
     trusted = set(cfg.sources.answer_associations)
-    for entry in known.values():
+    for (roadmap, file, _a), entry in known.items():
         job = jobs.get(str(entry.get("job") or ""))
-        if job is None or entry.get("state") == "fixed" or not (job.closed or job.state == "done"):
+        if job is None or not (job.closed or job.state == "done"):
             continue
         if (entry.get("triage") or {}).get("job") != job.id:
             continue                          # its verdict is not recorded yet
@@ -1523,7 +1525,16 @@ def ask_again(ctx, run: Run, jobs: dict, known: dict) -> None:
         request = next((c for c in comments if ASK.search(str(c.get("body") or ""))
                         and c.get("author_association") in trusted
                         and str((c.get("user") or {}).get("login") or "").lower() not in bots), None)
-        if request is None:
+        # A report whose anchor is on main can be asked again whatever its state (a correction verdict is an agent's
+        # judgement too); one whose anchor is gone has nothing to triage. Main is read here only when this run has not.
+        where_now = paths(cfg, roadmap, file)
+        if request is not None and not any((branch, p) in texts for p in where_now):
+            texts |= prbatch.blob_texts(ctx.gh, cfg.repositories.content, [(branch, p) for p in where_now],
+                                        cfg.board.graphql_batch)
+        place = where(texts, branch, where_now, entry["anchor"]) if request is not None else "absent"
+        if place is None:
+            continue                          # main not read: the next run tries again
+        if request is None or place == "absent":
             entry["asked_seen"] = seen
             run.changed.append(f"{job.id} comments read")
             continue

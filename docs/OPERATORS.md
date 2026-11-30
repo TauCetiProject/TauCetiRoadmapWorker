@@ -1963,8 +1963,9 @@ With `[reports] enabled` (off by default), every `board sync` ends with the repo
    is at that version (a late report of the old snapshot), and files the next round, after the rounds it
    follows (`previous`), once main is at another; a version not read decides nothing. A pin fixed because
    its name left main keeps the rule above. The triage lane
-   (#142) uses it: the digest a triage carries includes the version its checkout had (`git rev-parse
-   HEAD:<file>`, the id GitHub's `oid` gives the sync for the same bytes, whatever their line ends), so a
+   (#142) uses it: the digest a triage carries includes the version its checkout had (`git ls-tree` of the
+   file and the pin files, the ids GitHub's `oid` gives the sync for the same bytes, whatever their line
+   ends), so a
    correction that lands while the triage runs makes the verdict stale; the triage record keeps the version
    it judged (`statement`), from which the version found right is read (`judged_right`); a `confirmed`
    (or `needs-human`) report whose file on main is at another version is triaged again: its next round is
@@ -2085,10 +2086,15 @@ done, or whose verdict the register records (a close that failed, or a human's r
 comment, or an edit of one), with whatever the next round should know. `board sync` reads the comments of
 the register entry's current job, once it is finished with its verdict recorded, whenever the issue's
 `updated_at` in the listing it holds is not the one of its last read (`asked_seen`; GitHub moves it when a
-comment is written or edited, checked read-only on 2026-11-25), and the first such request files the report's next round: `REPORT-<Leaf>~(k+1)`,
+comment is written or edited, checked read-only on 2026-11-25). A request is served whatever the report's
+state while its anchor is on main (a report recorded `fixed` by a correction verdict, its anchor still
+there, can be asked again: that verdict is an agent's judgement too), and not once the anchor is gone
+(nothing is left to triage); the first such request files the report's next round: `REPORT-<Leaf>~(k+1)`,
 `state:available`, its spec the register's with `asked: <comment id>` and `previous: [{"job", "issue"}]`
 naming the earlier rounds (the lane reads their triages on the board's main and the comments people wrote
-on their issues). The entry moves to the new round with the earlier triage kept under `triages`, and the
+on their issues). The entry moves to the new round with the earlier triage kept under `triages` (every path
+that starts a round, or records a verdict over another, goes through `reports.retire_triage`, the one way a
+verdict stops being current), and the
 old issue gets `Triaged again as #N (...), as asked in <comment>`. The old job is no longer the entry's,
 so its comments are never read for a request again: each round is asked for once, and a round filed by a
 run whose register write then failed is taken back from its spec, never filed twice. The new round's brief
