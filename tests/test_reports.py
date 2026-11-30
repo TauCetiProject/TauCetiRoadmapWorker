@@ -176,6 +176,12 @@ class ReportsGH:
             self.queries.append(q["q"][0])
             page = int(q["page"][0])
             return {"total_count": len(self.search), "items": copy.deepcopy(self.search[(page - 1) * 100:page * 100])}
+        if path.endswith("/git/ref/heads/main"):              # main resolved: a commit of the tree as it is now
+            self.commits = getattr(self, "commits", {})
+            sha = hashlib.sha1(json.dumps(self.main, sort_keys=True).encode()).hexdigest()
+            self.commits[sha] = dict(self.main)
+            self.ref_reads = getattr(self, "ref_reads", 0) + 1
+            return {"ref": "refs/heads/main", "object": {"sha": sha, "type": "commit"}}
         if "/contents/" in path:
             name = path.split("/contents/", 1)[1]
             if name not in self.files:
@@ -195,7 +201,8 @@ class ReportsGH:
         out = {}
         for alias, expr in re.findall(r'(b\d+): object\(expression: ("(?:[^"\\]|\\.)*")\)', query):
             ref, _, path = json.loads(expr).partition(":")
-            text = self.main.get(path) if ref == "main" else self.at.get((ref, path))
+            tree = self.main if ref == "main" else getattr(self, "commits", {}).get(ref)
+            text = tree.get(path) if tree is not None else self.at.get((ref, path))
             out[alias] = None if text is None else {"text": text, "isTruncated": False, "oid": blob_id(text)}
         return {"repository": out}
 
@@ -1369,3 +1376,35 @@ def test_the_version_names_the_file_and_every_pin_file_absent_or_not():
     assert reports.statement_on(cfg, oids, "main", entry, "QuadraticFormInvariants") == base
     oids.pop(("main", "lean-toolchain"))                                 # not answered: no version
     assert reports.statement_on(cfg, oids, "main", entry, "QuadraticFormInvariants") is None
+
+
+
+# --- review round 13 ----------------------------------------------------------------------------------------------
+
+def test_a_roadmap_moved_between_two_batched_reads_is_never_absent():
+    """(ww) 31 open README reports need two GraphQL batches (graphql_batch 15). The last roadmap moves from the
+    active directory to the completed one between the two queries: read at one commit, its report is still there."""
+    names = [f"Road{k:02d}" for k in range(31)]
+    text = "intro\n- Two forms of rank one are equivalent iff their diagonal chains are.\n"
+    main = {f"TauCetiRoadmap/{n}/README.md": text for n in names}
+    entries = {n: [reports.new_entry(reports.parse(marker(roadmap=n))[0][0], f"REPORT-{n}~1", "open",
+                                     f"{LIBRARY}/pull/{k}")] for k, n in enumerate(names)}
+    gh = ReportsGH([], main=main)
+    gh.files[reports.REGISTER] = json.dumps({"version": 1, "scanned": {"github": "2026-11-24T09:00:00Z"},
+                                             "roadmaps": entries})
+    real, calls = gh.graphql, []
+
+    def moving(query, **variables):
+        calls.append(1)
+        if len(calls) == 2:                                   # between the two batches the last roadmap moves
+            gh.main.pop("TauCetiRoadmap/Road30/README.md")
+            gh.main["Completed/Road30/README.md"] = text
+        return real(query, **variables)
+    gh.graphql = moving
+    ctx = context(gh)
+    ctx.cfg.board.graphql_batch = 15
+    reports.sync_reports(ctx, now=NOW)
+    assert len(calls) >= 2
+    states = {n: e[0]["state"] for n, e in gh.register()["roadmaps"].items()}
+    assert set(states.values()) == {"open"}
+    assert gh.ref_reads == 1                                  # main resolved once for the whole step

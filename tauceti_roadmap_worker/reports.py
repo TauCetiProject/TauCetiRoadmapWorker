@@ -963,7 +963,12 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
 
     # 3. The roadmap on main, for the candidates and the reports still to settle; at the commit the worker
     #    read, for a candidate whose anchor main no longer holds.
-    branch = cfg.project.branch
+    # The content branch is resolved to one commit, and every content read of the step is at it (`branch` is that
+    # commit from here on): reads spread over several queries see one tree, never a move half-way.
+    head = ctx.gh.api(f"repos/{cfg.repositories.content}/git/ref/heads/{cfg.project.branch}") or {}
+    branch = str((head.get("object") or {}).get("sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", branch):
+        raise GHError(f"{cfg.repositories.content}: {cfg.project.branch} did not resolve to a commit")
     settle = [(ident, e) for ident, e in known.items() if e.get("state") in SETTLING]
     wanted = {(branch, p) for _s, rep in candidates for p in paths(cfg, rep)}
     wanted |= {(branch, p) for (roadmap, file, _a), _e in settle for p in paths(cfg, roadmap, file)}

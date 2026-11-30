@@ -1919,7 +1919,10 @@ With `[reports] enabled` (off by default), every `board sync` ends with the repo
    <url>` or `Revised in <url>: now ...`, posted once (the job's comments are read first); a rejected
    report's closed job gets the same comment, saying that reopening the issue and moving it to
    `state:available` has it triaged again.
-4. A new one is checked against the roadmap repository's main: the file under the active directory, else
+4. A new one is checked against the roadmap repository's main, resolved once per run to one commit (one REST
+   read of the branch's ref) at which every read of the step is made, so reads spread over several queries
+   see one tree (a roadmap moved between two queries is never absent from both places): the file under the
+   active directory, else
    under the completed one, read as GraphQL blobs (one query for up to sixty files, no REST request unless
    a file is too large for GraphQL), the anchor sought in it with whitespace normalised. Still there: a
    `REPORT-<Leaf>~k` job is filed (`state:available`; `state:blocked` under the completed directory, with

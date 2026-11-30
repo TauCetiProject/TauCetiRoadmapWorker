@@ -474,7 +474,8 @@ def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int,
     out: dict[tuple[str, str], str | None] = {}
     if not wanted:
         return out
-    pending = _cached("blob_text", repo, wanted, out)
+    # The cache keeps texts, not ids: a call that wants the ids asks for every pair.
+    pending = _cached("blob_text", repo, wanted, out) if oids is None else sorted(set(wanted))
     failed: set[tuple[str, str]] = set()
     if hasattr(gh, "graphql"):
         owner, name = repo.split("/", 1)
