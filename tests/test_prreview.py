@@ -784,6 +784,63 @@ def test_every_folder_of_a_pull_request_has_its_own_check_of_the_text():
     assert [j.id for j, _s, _p in fake.created] == ["PRREVIEW-Foo~2"]
 
 
+def verdict_rewrote(job, status, head, text, replaced, left):
+    """The verdict record of a check of the text that wrote the description: the text it read or left (`text`),
+    and its write from the text `replaced` to the text `left` (`rewrote`)."""
+    files = verdict_read(job, status, head, text)
+    [(path, raw)] = files.items()
+    data = json.loads(raw)
+    data["review"]["rewrote"] = {"from": replaced, "to": left}
+    return {path: json.dumps(data)}
+
+
+THREE = ("Foo", "Bar", "Baz")
+
+
+def three_folder_pr(head):
+    return node(12, head, labels=["ai-found-no-errors"], paths=tuple(f"TauCetiRoadmap/{f}/README.md" for f in THREE))
+
+
+def test_one_folders_correction_of_the_text_files_no_check_of_the_other_folders():
+    # Three folders accepted at one head, each review having read the text X. Foo's check of the text accepted it
+    # and corrected a sentence of the description (X -> Y). That write is the pull request's own: it counts as
+    # read for Bar and Baz, whose reviews read X, so no check is filed for them (each would correct a sentence
+    # in turn and make the others due again, round after round).
+    bodies = {"x": "It builds Foo, Bar and Baz.\n", "y": "It builds Foo, Bar and Baz over Q.\n",
+              "w": "It builds Foo, Bar and Baz over Q, in this order.\n", "z": "It builds Foo and Baz; Bar is later.\n"}
+    digest = {k: summary.text_digest("Three roadmaps", b) for k, b in bodies.items()}
+    first = [review_job(41 + i, 1, 12, H1, "done", name=f, folder=f) for i, f in enumerate(THREE)]
+    accepted = {path: raw for job in first for path, raw in verdict_read(job, "accepted", H1, digest["x"]).items()}
+    foo = review_job(44, 2, 12, H1, "done", name="Foo", folder="Foo")
+    foo.inputs.update(text_check=True, text_digest=digest["x"])
+    wrote = {**accepted, **verdict_rewrote(foo, "accepted", H1, digest["y"], digest["x"], digest["y"])}
+
+    def run(body, files, jobs):
+        gh = ContentGH([three_folder_pr(H1)], pulls=text_pr(12, title="Three roadmaps", body=bodies[body]), files=files)
+        out, fake = sync(gh, jobs, text_per_run=10)
+        return out, sorted(j.id for j, _s, _p in fake.created)
+
+    assert run("y", wrote, [*first, foo]) == ([], [])
+    # The same check without the record of its write (a worker of an older build): Bar and Baz have not read Y.
+    _out, made = run("y", {**accepted, **verdict_read(foo, "accepted", H1, digest["y"])}, [*first, foo])
+    assert made == ["PRREVIEW-Bar~2", "PRREVIEW-Baz~2"]
+    # Bar's check, which read Y, corrects it in turn (Y -> W): Baz's review read X, and X -> Y -> W are the pull
+    # request's own writes; Foo's check left Y. Nothing is due.
+    bar = review_job(45, 2, 12, H1, "done", name="Bar", folder="Bar")
+    bar.inputs.update(text_check=True, text_digest=digest["y"])
+    both = {**wrote, **verdict_rewrote(bar, "accepted", H1, digest["w"], digest["y"], digest["w"])}
+    assert run("w", both, [*first, foo, bar]) == ([], [])
+    # An edit by anyone else (the author, another account) leaves no such record: every folder is due for a
+    # check of the text it made, whichever pipeline writes came before it.
+    out, made = run("z", both, [*first, foo, bar])
+    assert made == ["PRREVIEW-Bar~3", "PRREVIEW-Baz~2", "PRREVIEW-Foo~3"]
+    assert all("(a check of its title and description: changed since its review;" in line for line in out)
+    # ... and so is a text such an edit made before a check wrote over it: Foo's check read X, the author changed
+    # it to Z, and the check's write replaced Z. Its verdict keeps X; no review has read what the author wrote.
+    raced = {**accepted, **verdict_rewrote(foo, "accepted", H1, digest["x"], digest["z"], digest["y"])}
+    assert run("y", raced, [*first, foo])[1] == ["PRREVIEW-Bar~2", "PRREVIEW-Baz~2", "PRREVIEW-Foo~3"]
+
+
 def test_a_later_text_check_gets_its_correction_round_whatever_earlier_rounds_of_the_head_had():
     # An earlier dispute and its accepted text round settled the head; the description was edited since, its
     # check asked for a correction, and the correction was made without a push: it gets its check round.
@@ -3854,9 +3911,11 @@ def test_a_description_delivered_before_a_crash_is_reported_the_same_by_the_next
     lane = lane_for(job)
     with pytest.raises(KeyboardInterrupt):
         lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
-    # what was done to the text, and the digest of the text that write left (a check of the text records it)
+    # what was done to the text, the digest of the text that write left and that of the text it replaced (a check
+    # of the text records both)
     assert lane_base.read_pending(ctx, job)["text"] == {
-        "line": "description rewritten", "digest": summary.text_digest("Foo: first layers", rh.patches[0][0]["body"])}
+        "line": "description rewritten", "digest": summary.text_digest("Foo: first layers", rh.patches[0][0]["body"]),
+        "from": summary.text_digest(PR_TEXT["title"], PR_TEXT["body"])}
     assert lane_prreview.text_rewritten(lane_prreview.delivered_text(ctx, job))
     assert not lane_prreview.text_rewritten("title and description not written: the description was changed while the repair ran")
 
@@ -4319,7 +4378,8 @@ def reviewed_with(lane, job, ctx, head, remarks, blocking, status="needs_changes
     lane.verdict_file(job, ctx, ws).write_text(json.dumps({"review": {
         "status": status, "reviewer": f"independent-review-{job.id}", "head": head, "pr": 905, "folder": "Foo",
         "date": "2026-10-28", "findings": remarks.count("## R"), "blocking": blocking, "notes": "x",
-        "carried": {"from": head, "head": head, "lines": 0}, "deferred": [{"id": "D09", "title": "the agent's own"}]}}))
+        "carried": {"from": head, "head": head, "lines": 0}, "deferred": [{"id": "D09", "title": "the agent's own"}],
+        "rewrote": {"from": "0" * 16, "to": "1" * 16}}}))
     lane.scrub_outputs(job, ctx, ws)              # as the run does before it validates
     assert lane.validate(job, ctx, ws) == []
     return ws
@@ -4413,6 +4473,40 @@ def test_a_check_of_the_text_that_corrects_the_description_records_the_text_it_l
     assert read and read != left                                     # the review read the text before the rewrite
     assert review["text"] == (left if check else read)
     assert ("the description as corrected here is the text this check read" in result.detail) is check
+    # The check's write itself, which the intake counts as read for the other folders; the agent's own is dropped.
+    assert review.get("rewrote") == ({"from": read, "to": left} if check else None)
+
+
+@needs_git
+def test_a_check_whose_text_another_writer_changed_before_its_write_keeps_the_text_it_read(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    """The author edits a paragraph of the description after the check read it and before its repair writes
+    it, and the repair's correction of another paragraph is merged with that edit: the write replaced the
+    author's text, which the check never read. The verdict keeps the digest of the text the check read, and
+    records the write from the author's text, so the intake counts neither the author's text nor the check's
+    as read by any folder whose review read the earlier text, the check's own folder included."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    job.inputs.update(text_check=True, text_digest="0" * 16)
+    mine = ("Title: Foo: first layers\n\nAdds Layers 1 and 2 for every odd prime p. Validation: built at the first "
+            "head.\n\nA stale paragraph between the blocks.\n")
+    repair_agent(monkeypatch, [], report="## H01 (AI review PRREVIEW-Foo~2) — applied\nThe description says it.\n",
+                 edit=False, description=[mine])
+    ctx = pool_ctx(rh)
+    ctx.cfg.prreview.carry_minor = True
+    lane = lane_for(job)
+    ws = reviewed_with(lane, job, ctx, head, CORRECTION, 0, status="accepted")
+    read = json.loads(lane.verdict_file(job, ctx, ws).read_text())["review"]["text"]
+    authors = PR_TEXT["body"].replace("A stale paragraph between the blocks.", "The author rewrote this paragraph.")
+    rh.text["body"] = authors
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted" and "description rewritten" in result.detail, result.detail
+    [(payload, _n)] = rh.patches
+    assert "The author rewrote this paragraph." in payload["body"] and "for every odd prime p" in payload["body"]
+    left = summary.text_digest(payload.get("title", "Foo: first layers"), payload["body"])
+    review = submitted_verdict(lane, job, ctx, ws)
+    assert review["text"] == read
+    assert review["rewrote"] == {"from": summary.text_digest(PR_TEXT["title"], authors), "to": left}
+    assert "the description as corrected here is the text this check read" not in result.detail
 
 
 @needs_git

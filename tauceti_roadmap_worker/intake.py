@@ -3072,6 +3072,10 @@ def sync_pr_reviews(ctx) -> list[str]:
                 continue
             for earlier in reviewed_heads(folders, mine, head)[:REVIEWED_HEADS]:
                 wanted += [j for j in finished_reviews(mine, earlier) if j.id not in have]
+    if p.text_per_run:          # and the checks of the text, whose verdicts record the writes `own_rewrites` reads
+        have = {w.id for w in wanted}
+        wanted += [j for j in reviews if j.inputs.get("text_check") and j.state == "done" and j.id not in have
+                   and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
     texts = prbatch.verdict_texts(ctx.gh, cfg.repositories.packages_repo(), [
         board.prreview_verdict_path(cfg.board.packages_dir, j) for j in wanted], batch)
     minor: dict[int, set[str]] = {}
@@ -3592,7 +3596,36 @@ def dependency_depths(listed: list[dict], bodies: dict[int, dict | None], label:
     return depth
 
 
-def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict) -> tuple[bool, str]:
+def own_rewrites(ctx, jobs: list[Job], texts: dict) -> dict[str, set[str]]:
+    """The writes of a pull request's title and description that its own checks of the text made, among
+    `jobs` (its PRREVIEW jobs): the digest of the text a write replaced -> the digests of the texts such
+    writes left (`rewrote` of a check's verdict, `summary.text_digest`). A check that accepts the text and
+    applies its own small corrections to the description records its write (`PRReviewLane.close_round`);
+    no other writer leaves such a record, so an edit by an author or by anyone else is never one."""
+    out: dict[str, set[str]] = {}
+    for job in jobs:
+        if not job.inputs.get("text_check"):
+            continue
+        wrote = (prreview_verdicts(ctx, job.name, [job], "", texts).get(job.id) or {}).get("rewrote")
+        if isinstance(wrote, dict) and wrote.get("from") and wrote.get("to"):
+            out.setdefault(str(wrote["from"]), set()).add(str(wrote["to"]))
+    return out
+
+
+def rewritten(start: str, rewrites: dict[str, set[str]]) -> set[str]:
+    """The texts the pull request's own writes (`own_rewrites`) lead to from the text whose digest is
+    `start`, one after another, `start` included."""
+    seen, todo = {start}, [start]
+    while todo:
+        for after in rewrites.get(todo.pop(), ()):
+            if after not in seen:
+                seen.add(after)
+                todo.append(after)
+    return seen
+
+
+def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict,
+              rewrites: dict[str, set[str]] | None = None) -> tuple[bool, str]:
     """(whether a review of one roadmap folder read the pull request's text whose digest is `digest`, the
     digest the latest review read). `ours` are the folder's PRREVIEW jobs, `head` the pull request's
     current head and `at` the head reviewed for the folder (`head`, or the earlier head an acceptance
@@ -3603,15 +3636,18 @@ def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict
     round started), whatever the round was filed for. When that verdict records none and the review
     is a check of the text filed for `digest`, it finished on a worker of an older build, which records
     none: it counts as having read that text, so that it is not filed again on every run. An older
-    check never overrides a newer verdict's digest."""
+    check never overrides a newer verdict's digest. A text the pull request's own checks of the text
+    wrote over the text read, one write after another (`rewrites`, from `own_rewrites`), counts as read
+    too: the check that wrote it read the whole text, and nothing but those writes changed it since."""
     found = [latest_reviewed(ctx, [j for j in ours if j.inputs.get("head") == h], h, texts)
              for h in dict.fromkeys((head, at))]
     found = [(j, v) for j, v in found if v is not None]
     job, verdict = max(found, key=lambda x: round_key(x[0]), default=(None, None))
     reviewed = str((verdict or {}).get("text") or "")
     if reviewed:
-        return reviewed == digest, reviewed
-    return bool(job and job.inputs.get("text_check") and job.inputs.get("text_digest") == digest), ""
+        return digest in rewritten(reviewed, rewrites or {}), reviewed
+    checked = str(job.inputs.get("text_digest") or "") if job and job.inputs.get("text_check") else ""
+    return bool(checked) and digest in rewritten(checked, rewrites or {}), ""
 
 
 def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round, made, out: list[str],
@@ -3624,7 +3660,11 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
     jobs). Their titles and descriptions are read in batches (`prbatch.pull_texts`). A review reads
     the text against its own folder's change only, so each folder is checked on its own: a folder is
     due when no review of it read the current text (`text_read`, `summary.text_digest`), because the
-    text changed since or the review predates the record. A due folder gets one incremental round
+    text changed since or the review predates the record. A change the pull request's own checks of the
+    text made (`own_rewrites`: a check that accepted the text and applied its small corrections to the
+    description) counts as read for every folder whose review read the text it replaced: else one
+    folder's correction makes every other folder due, and their corrections make it due again. A change
+    by anyone else is read by no review yet. A due folder gets one incremental round
     (`text_check`, with the digest as `text_digest`). The folders due are taken least deep in the
     dependency graph first (`dependency_depths`: a pull request that waits for nothing, then one
     waiting only for those, and so on), then `awaiting-review` before the rest, non-drafts before
@@ -3644,9 +3684,10 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
             out.append(f"#{number}: text not checked (its title and description could not be read)")
             continue
         digest = summary.text_digest(got["title"], got["body"])
+        rewrites = own_rewrites(ctx, mine, texts)
         for folder, at in heads.items():
             read, reviewed = text_read(ctx, [j for j in mine if board.prreview_folder(j) == folder], at, head,
-                                       digest, texts)
+                                       digest, texts, rewrites)
             if not read:
                 ready.append((number, entry, folder, digest, mine,
                               "changed since its review" if reviewed else "its review did not record it"))
