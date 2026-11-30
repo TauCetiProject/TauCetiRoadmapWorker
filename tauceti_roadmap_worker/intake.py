@@ -384,33 +384,13 @@ def complete_merged(ctx, job: Job, pr: dict, jobs: list[Job]) -> str:
             # The merged report could not be read (outcome_for reads '' on a GitHub error): nothing is decided,
             # and `reconcile_merged` finishes the job from the merged pull request on a later run.
             return "triage merged, but its report could not be read; the job stays unfinished"
-        # Each write can fail and leave the job unfinished; `reconcile_merged` then does it all again: the note is
-        # posted once, the state label is set, the issue closed (and a done job left open is closed by the sync).
-        reports.comment_once(ctx, job, triage_note(ctx, job, outcome))
-        ctx.board.set_state(job, "done")
-        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
-        return f"triage {outcome.verdict}"
+        # Each write can fail and leave the job unfinished: `reconcile_merged`, or the sync from the triage on main
+        # once the pull request has left reconciliation's window, does it all again.
+        return reports.finish_triaged(ctx, job, outcome.report)
     note = advance(ctx, job, outcome_for(ctx, job, pr, jobs), jobs)
     ctx.board.set_state(job, "done")
     ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
     return note
-
-
-def triage_note(ctx, job: Job, outcome: Outcome) -> str:
-    """The note on a REPORT job whose triage was merged. A `needs-human` triage quotes what it lacks: a human
-    answers on the issue with a line `triage again`, and `board sync` files the report's next round, which
-    reads the answer."""
-    path = reports.triage_path(ctx.cfg, job)
-    if outcome.verdict == "needs-human":
-        missing = reports.parse_triage(outcome.report).get("missing", "")
-        return (f"Needs a human: the triage (`{path}`) could not settle this report. What it lacks, in the triage's "
-                "words:\n\n" + reports.quoted_block(missing) + "\n\nAnswer in a comment here (a new one, or one you "
-                "edit) that has a line `triage again`: `board sync` files the report's next triage round, which reads what is written here "
-                f"(the issue stays closed). Or correct the roadmap; the report stays open in `{reports.REGISTER}` "
-                "meanwhile.")
-    return (f"Triage: `{outcome.verdict}` (`{path}`). `board sync` records it in `{reports.REGISTER}`"
-            + (", and the correction it states waits there for a pull request on the roadmap repository."
-               if outcome.verdict == "confirmed" else "."))
 
 
 def triaged_already(ctx, job: Job, report: str) -> list[str]:

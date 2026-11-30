@@ -625,6 +625,32 @@ def judged_record(entry: dict) -> dict | None:
     return last if last.get("verdict") == "rejected" and not last.get("by") and last.get("statement") else None
 
 
+def triage_note(cfg, job: board.Job, text: str) -> str:
+    """The note on a REPORT job whose triage was merged. A `needs-human` triage quotes what it lacks: a human
+    answers on the issue with a line `triage again`, and `board sync` files the report's next round, which
+    reads the answer."""
+    path, t = triage_path(cfg, job), parse_triage(text)
+    if t["verdict"] == "needs-human":
+        return (f"Needs a human: the triage (`{path}`) could not settle this report. What it lacks, in the triage's "
+                "words:\n\n" + quoted_block(t.get("missing", "")) + "\n\nAnswer in a comment here (a new one, or one "
+                "you edit) that has a line `triage again`: `board sync` files the report's next triage round, which "
+                f"reads what is written here (the issue stays closed). Or correct the roadmap; the report stays open in "
+                f"`{REGISTER}` meanwhile.")
+    return (f"Triage: `{t['verdict']}` (`{path}`). `board sync` records it in `{REGISTER}`"
+            + (", and the correction it states waits there for a pull request on the roadmap repository."
+               if t["verdict"] == "confirmed" else "."))
+
+
+def finish_triaged(ctx, job: board.Job, text: str) -> str:
+    """A REPORT job whose triage (`text`) is merged, finished: its note once, `state:done`, its issue closed. Each
+    write can fail and leave the job unfinished; whoever finishes it next (`reconcile_merged`, or the sync from the
+    file on main) does it all again, the note posted once. Used by the intake and the sync alike."""
+    comment_once(ctx, job, triage_note(ctx.cfg, job, text))
+    ctx.board.set_state(job, "done")
+    close_issue(ctx, job)
+    return f"triage {parse_triage(text)['verdict']}"
+
+
 def retire_triage(entry: dict) -> None:
     """The one way a report's current verdict stops being current: it moves to the end of its history (`triages`),
     in the order verdicts were recorded, so nothing that reads the history (`judged_right`) loses one."""
@@ -1356,8 +1382,8 @@ def record_triage(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: s
             continue
         if where(texts, branch, paths(cfg, roadmap, file), entry["anchor"]) not in ("active", "completed"):
             continue                          # gone (fixed above) or not read: nothing is decided
-        if job.state != "done" and not job.closed:
-            continue
+        if job.state not in ("done", "submitted") and not job.closed:
+            continue                          # running: a `submitted` job's merged triage, if any, finishes it
         if (entry.get("triage") or {}).get("job") == job.id:
             continue                          # its needs-human verdict is recorded already
         todo.append((roadmap, entry, job))
@@ -1375,6 +1401,16 @@ def record_triage(ctx, run: Run, jobs: dict, known: dict, texts: dict, branch: s
             continue                          # the pin's file version was not read: nothing is decided
         text = found[key]
         verdict = parse_triage(text)["verdict"] if text else ""
+        if job.state != "done" and not job.closed:
+            # Submitted and open: its one triage on main (written only by its merged submission) finishes it, as
+            # the intake would have, whatever became of the pull request (`reconcile_merged` sees only the newest).
+            if verdict not in TRIAGE_VERDICTS:
+                continue                      # not merged yet
+            if ctx.dry_run:
+                run.out.append(f"reports: {job.id}: merged triage found on main; would finish the job (dry run)")
+                continue
+            finish_triaged(ctx, job, text)
+            run.out.append(f"reports: {job.id}: merged triage found on main; job finished")
         judged, now = (parse_triage(text)["digest"] if text else ""), evidence_digest({**entry, "statement": statement})
         if verdict in TRIAGE_VERDICTS and judged != now:
             # The job's one triage judged the report as it stood when the brief was written, and its evidence was

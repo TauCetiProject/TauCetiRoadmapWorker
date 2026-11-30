@@ -1445,3 +1445,61 @@ def test_a_burst_of_restated_pins_is_filed_per_run_and_never_dropped(ctx):
     sync.board.jobs.append(new)
     reports.sync_reports(sync, now=NOW)
     assert len(sync.board.created) == 2
+
+
+# --- review round 13 ----------------------------------------------------------------------------------------------
+
+class WindowedReplayGH(ReplayGH):
+    """Closed pull requests listed as GitHub does: newest update first, at most `per_page`."""
+
+    def api(self, path, paginate=False):
+        if "/pulls?state=closed" in path:
+            per_page = int(re.search(r"per_page=(\d+)", path).group(1))
+            return [dict(p) for p in self.pulls if p.get("state") == "closed"][:per_page]
+        return super().api(path, paginate)
+
+
+@pytest.mark.parametrize("newer, finished", [(49, True), (50, False)])
+def test_reconciliation_sees_a_merged_triage_only_within_its_window(newer, finished):
+    """(xx) The fast path: a merged triage whose completion stopped is finished by reconciliation while its pull
+    request is among the 50 most recently updated closed ones, and not after."""
+    from .fakes import job_issue
+    gh = WindowedReplayGH([job_issue(7, JOB, "submitted", inputs=report_job().inputs)], triage())
+    others = [{"number": 100 + k, "state": "closed", "merged_at": None, "user": {"login": "x"}, "body": ""}
+              for k in range(newer)]
+    gh.pulls = others + [{"number": 5, "state": "closed", "merged_at": "2026-11-24T10:00:00Z",
+                          "user": {"login": "alice"},
+                          "body": "Refs #7\\n\\n" + board.encode_submission(JOB, "w1", "alice", "codex")}]
+    cfg = example_config()
+    ctx = Context(cfg=cfg, gh=gh, board=Board(cfg, gh), claims=None, worker_id="board", operator="bot", agent="",
+                  model="")
+    intake.reconcile_merged(ctx, yes=True)
+    assert (gh.states(7) == ["done"]) is finished
+
+
+def test_a_merged_triage_whose_completion_stopped_is_finished_by_the_sync_from_its_file():
+    """(xx) The merged pull request has left reconciliation's window; the job is still submitted and open. Its triage
+    file on the board's main is the fact: the sync finishes the job from it (note once, done, closed) and records
+    the verdict, however many pull requests closed since."""
+    gh = ReportsGH([])
+    gh.main[TRIAGE] = triage()
+    register_with(gh)
+    job = report_job(state="submitted")
+    sync = context(gh, jobs=[job])
+    out = reports.sync_reports(sync, now=NOW)
+    assert sync.board.states == [(JOB, "done")]
+    assert ("PATCH", "repos/TauCetiProject/TauCetiRoadmapJobs/issues/7", {"state": "closed"}) in gh.writes
+    assert [b for n, b in sync.board.posted if b.startswith("Triage: `confirmed`")]
+    assert entry_of(gh)["state"] == "confirmed"
+    assert any(f"reports: {JOB}: merged triage found on main; job finished" in x for x in out)
+    writes = len(gh.writes)
+    reports.sync_reports(sync, now=NOW)                   # finished once
+    assert len([b for n, b in sync.board.posted if b.startswith("Triage: `confirmed`")]) == 1
+
+
+def test_a_submitted_job_with_no_triage_on_main_waits():
+    gh = ReportsGH([])
+    register_with(gh)
+    sync = context(gh, jobs=[report_job(state="submitted")])
+    reports.sync_reports(sync, now=NOW)
+    assert sync.board.states == [] and entry_of(gh)["state"] == "open"

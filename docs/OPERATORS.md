@@ -2058,7 +2058,7 @@ came in. The intake finishes a REPORT job from its merged triage in any state bu
 that lands after the merge and the completion, a label write that failed, a human's move), and refuses a
 second submission of a job whose triage is on main; a worker given such a job runs nothing and sets it
 `submitted` (`... is on the board's main already`). A merged triage whose report cannot be read leaves the
-job unfinished; a later intake finishes it. The triage reads the report as its sources say it now (the
+job unfinished; a later intake finishes it. Reconciliation looks only at the 50 most recently updated closed board pull requests, so the sync finishes a REPORT job too: one that is `submitted` and open, with its triage on the board's main (written only by its one merged submission), is finished from that file as the intake would (the note once, done, closed) in the read its verdict recording makes anyway, and its verdict recorded; only the intake's authorship note (`Intake: merged #N`) is then missing, which no REPORT rule reads. The triage reads the report as its sources say it now (the
 board sync rewrites an open job's spec from the register every run) and the board's own notes of later
 sources and revisions.
 
