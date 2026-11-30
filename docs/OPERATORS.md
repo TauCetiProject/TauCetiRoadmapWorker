@@ -1940,14 +1940,19 @@ With `[reports] enabled` (off by default), every `board sync` ends with the repo
    marker for a fixed report whose main cannot be read is left for a later run, its revision not yet
    recorded, so the next run sees it as revised still.
    A `Suggested.lean` report's anchor is a declaration's name, which a correction of the pin usually keeps,
-   so its leaving main says little. A pin is judged by its version instead (`reports.pin_version`): a digest
-   of the git blob ids of `Suggested.lean` and of the files that pin the roadmap repository's environment
-   (`lake-manifest.json`, `lean-toolchain`, `lakefile.lean`, `lakefile.toml`: the list the Lake wiring keys
-   its packages by, `lanes.lake.PIN_FILES`; one the repository lacks counts as `-`). The sync asks the ids
-   (GitHub's `oid`) in the GraphQL query that reads the file, the four pin files added to the same batch; the
-   lane takes them from its checkout with `git ls-tree`. Both name the exact bytes git stores, and every
-   change of the file or of a pin (a bump of Mathlib or Tau Ceti, a new toolchain) is a new version; a file
-   or pin no query answered for gives no version, and decides nothing. No declaration is located: the anchor's presence is the
+   so its leaving main says little. A pin is judged by its version instead (`reports.pin_version`, by the
+   report's kind): the git blob id of `Suggested.lean`; and, for the two kinds judged against the pinned
+   environment (`reports.PIN_KINDS`: `stale-name`, `unprovable-pin`), a digest of that id and those of the
+   files that pin the roadmap repository's environment (`lake-manifest.json`, `lean-toolchain`,
+   `lakefile.lean`, `lakefile.toml`: the list the Lake wiring keys its packages by, `lanes.lake.PIN_FILES`;
+   one the repository lacks counts as `-`). The sync asks the ids (GitHub's `oid`) in the GraphQL query that
+   reads the file, the four pin files added to the same batch only when a report read is of those two kinds;
+   the lane takes them from its checkout with `git ls-tree`. Both name the exact bytes git stores. Every change
+   of the file is a new version, and so is every bump of a pin for those two kinds; a verdict of another kind
+   is about what the statement says, and a pin bump leaves it standing. A version is only ever compared with
+   one computed for the same kind: the kind is in the evidence digest (a revised kind makes a verdict stale),
+   each verdict records the kind it judged, and a report of another kind than the one judged right is the
+   next round. A file or pin no query answered for gives no version, and decides nothing. No declaration is located: the anchor's presence is the
    same whitespace-normalised substring check as a quote's. The version a pin was last judged right at is
    read from its recorded verdicts, never stored (`reports.judged_right`): the last verdict recorded decides
    (a stale one counts for nothing); a rejection, one recorded as a correction included, gives the version
@@ -2317,14 +2322,15 @@ reach) is not built yet.
 
 ## Known limits of this version
 
-* **Any edit of a roadmap's `Suggested.lean`, and any bump of the roadmap repository's pins, re-triages its
-  pins.** A pin's version is its whole file's and its pins', so any change of the file (a comment, another
+* **Any edit of a roadmap's `Suggested.lean` re-triages its pins, and a pin bump its `stale-name` and
+  `unprovable-pin` pins.** A pin's version is its whole file's, so any change of the file (a comment, another
   theorem, a reformatting) files one more triage round for each report against that file holding a
   `confirmed` or open `needs-human` verdict, once per version of the file; and every bump of
-  `lake-manifest.json` or `lean-toolchain` does so for every such `Suggested.lean` report in every roadmap
-  at once. That round says "still wrong" or "right as written". The register holds none today; a few tens
-  are likely at any time, and the upkeep files at most `[reports] per_run` of these rounds a run, the rest
-  waiting for later runs (deferred, never dropped). A `README.md` correction that leaves the
+  `lake-manifest.json` or `lean-toolchain` does so for every such `stale-name` or `unprovable-pin` report in
+  every roadmap at once. That round says "still wrong" or "right as written". The upkeep files at most
+  `[reports] per_run` of these rounds a run, the rest waiting for later runs (deferred, never dropped).
+  Accepted: a verdict of any other kind is not revisited when only the pins change; a person asks for
+  another triage with `triage again`. A `README.md` correction that leaves the
   quoted words intact is not seen; a human asks with `triage again`.
 
 * The harness runs standalone; running the lanes as TauCetiWorker `only=` kinds, with its quota

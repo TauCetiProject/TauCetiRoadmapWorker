@@ -546,8 +546,9 @@ def decide(entry: dict | None, url: str, report: Report, place=UNREAD, then=None
     | none, or fixed             | new or revised | absent; absent at sha   | not a report                    |
     | none, or fixed             | new or revised | absent; sha unreadable  | defer                           |
 
-    | fixed or rejected pin, judged right at version R (`judged_right`) | new or revised | there, version R | add   |
-    | fixed or rejected pin, judged right at version R | new or revised | there, another version   | file the next round |
+    | fixed or rejected pin, judged right at version R (`judged_right`) of kind K | new or revised, kind K | there, version R | add |
+    | fixed or rejected pin, judged right at version R of kind K | new or revised, kind K | another version | file the round |
+    | fixed or rejected pin, judged right of kind K    | new or revised, another kind | there    | file the next round |
     | fixed or rejected pin, judged right at version R | new or revised | there, version unread    | defer         |
     | rejected pin, judged right at version R          | new or revised | absent                   | add or revise |
 
@@ -569,11 +570,11 @@ def decide(entry: dict | None, url: str, report: Report, place=UNREAD, then=None
     if said == "same":
         return "nothing"
     if settled and place not in (UNREAD, None, "absent"):
-        # Last judged right at version `right`: at it nothing has changed since; at another, the pin may be
-        # wrong again, whatever its name says.
+        # Last judged right at version `right`, for a kind: at it, of that kind, nothing has changed since; at
+        # another version, or reported as another kind (another claim), the pin may be wrong.
         if version is None:
             return "defer"
-        if version == right:
+        if version == right and (judged_record(entry).get("kind") or report.kind) == report.kind:
             return "add to fixed" if entry["state"] == "fixed" else {"new": "add", "revised": "revise"}[said]
         return "file"
     if settled and entry["state"] == "rejected" and place == "absent":
@@ -597,11 +598,17 @@ def judged_right(entry: dict) -> str | None:
     recorded decides, a stale one (`judged`: never recorded as a verdict) counting for nothing: a rejection (one
     recorded as a correction included) gives the version it read; a `confirmed` or `needs-human`, or a job closed
     by hand (nobody judged a version), gives none."""
+    return (judged_record(entry) or {}).get("statement") or None
+
+
+def judged_record(entry: dict) -> dict | None:
+    """The record of the verdict `judged_right` reads its version from (its `kind` is the kind that version was
+    computed for), or None."""
     if entry.get("file") != "Suggested.lean":
         return None
     history = [t for t in [*entry.get("triages", []), entry.get("triage")] if isinstance(t, dict) and "judged" not in t]
     last = history[-1] if history else {}
-    return last.get("statement") or None if last.get("verdict") == "rejected" and not last.get("by") else None
+    return last if last.get("verdict") == "rejected" and not last.get("by") and last.get("statement") else None
 
 
 def retire_triage(entry: dict) -> None:
@@ -691,23 +698,30 @@ def pin_files() -> tuple[str, ...]:
     return PIN_FILES
 
 
-def pin_version(suggested: str, pins: dict) -> str:
-    """The version a Suggested.lean report is judged at: the digest of its file's git blob id and those of the pin
-    files (`pin_files`, a missing one as `-`). The lane computes it from its checkout, the sync from GitHub's ids
-    of the same blobs: both from git's ids of the stored bytes."""
-    lines = [f"Suggested.lean {suggested}"] + [f"{name} {pins.get(name) or '-'}" for name in pin_files()]
+PIN_KINDS = ("stale-name", "unprovable-pin")     # the kinds whose verdict is judged against the pinned environment
+
+
+def pin_version(kind: str, suggested: str, pins: dict | None = None) -> str:
+    """The version a Suggested.lean report of `kind` is judged at, from git's blob ids (the lane's from its checkout,
+    the sync's GitHub's of the same blobs): for a kind judged against the pinned environment (`PIN_KINDS`), a
+    digest of the file's id and those of the pin files (`pin_files`, a missing one as `-`); for any other kind, the
+    file's id alone, so a pin bump changes nothing of it."""
+    if kind not in PIN_KINDS:
+        return suggested
+    lines = [f"Suggested.lean {suggested}"] + [f"{name} {(pins or {}).get(name) or '-'}" for name in pin_files()]
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]
 
 
-def statement_on(cfg, oids: dict, ref: str, report_or_entry, roadmap: str = "") -> str | None:
-    """The version of a Suggested.lean report at `ref` (`pin_version`), from GitHub's blob ids as `oids` holds them
-    (the active file, else the completed one; a pin file that is not there is None there). None for a README.md
-    report, or when the file or a pin file was not answered for: nothing is decided."""
+def statement_on(cfg, oids: dict, ref: str, report_or_entry, roadmap: str = "", kind: str = "") -> str | None:
+    """The version of a Suggested.lean report at `ref` (`pin_version`, for `kind`, the report's own unless given),
+    from GitHub's blob ids as `oids` holds them (the active file, else the completed one; a pin file that is not
+    there is None there). None for a README.md report, or when a file it needs was not answered for."""
     file = getattr(report_or_entry, "file", None) or report_or_entry.get("file")
-    if file != "Suggested.lean" or any((ref, name) not in oids for name in pin_files()):
+    kind = kind or getattr(report_or_entry, "kind", None) or report_or_entry.get("kind", "")
+    if file != "Suggested.lean" or (kind in PIN_KINDS and any((ref, name) not in oids for name in pin_files())):
         return None
     suggested = next((oids[(ref, p)] for p in paths(cfg, roadmap or report_or_entry, file) if oids.get((ref, p))), None)
-    return pin_version(suggested, {name: oids[(ref, name)] for name in pin_files()}) if suggested else None
+    return pin_version(kind, suggested, {name: oids.get((ref, name)) for name in pin_files()}) if suggested else None
 
 
 def holds(text: str | None, anchor: str) -> bool:
@@ -972,8 +986,13 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     settle = [(ident, e) for ident, e in known.items() if e.get("state") in SETTLING]
     wanted = {(branch, p) for _s, rep in candidates for p in paths(cfg, rep)}
     wanted |= {(branch, p) for (roadmap, file, _a), _e in settle for p in paths(cfg, roadmap, file)}
-    if any(p.endswith("/Suggested.lean") for _r, p in wanted):
-        wanted |= {(branch, name) for name in pin_files()}    # the same query: the pins a pin's version names
+    kinds = {rep.kind for _s, rep in candidates if rep.file == "Suggested.lean"}
+    kinds |= {e.get("kind") for _i, e in settle if e.get("file") == "Suggested.lean"}
+    kinds |= {(judged_record(e) or {}).get("kind") or e.get("kind") for e in (known.get(rep.identity) or {}
+                                                                         for _s, rep in candidates) if e}
+    kinds |= {(e.get("triage") or {}).get("kind") for _i, e in settle}
+    if kinds & set(PIN_KINDS):
+        wanted |= {(branch, name) for name in pin_files()}    # the same query: the pins a version of those kinds names
     content, batch = cfg.repositories.content, cfg.board.graphql_batch
     oids: dict[tuple[str, str], str] = {}               # the files' versions, from the same queries
     texts = prbatch.blob_texts(ctx.gh, content, sorted(wanted), batch, oids=oids) if wanted else {}
@@ -992,7 +1011,9 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
         entry = known.get(report.identity)    # one a candidate before it in this run may have made
         place = places[id(report)]
         then = where(texts, report.roadmap_sha, paths(cfg, report), report.anchor) if place == "absent" else None
-        action = decide(entry, source.url, report, place, then, statement_on(cfg, oids, branch, report))
+        # The version for the kind the judgement it is compared with was made for (a revised kind is a new claim).
+        judged_kind = ((judged_record(entry) or {}).get("kind") if entry else "") or report.kind
+        action = decide(entry, source.url, report, place, then, statement_on(cfg, oids, branch, report, kind=judged_kind))
         what = f"{report.roadmap} {report.file}"
         if action in ("nothing", "add", "revise"):
             known_source(ctx, run, jobs, entry, report, source, action)
