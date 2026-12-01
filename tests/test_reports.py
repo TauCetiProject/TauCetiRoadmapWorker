@@ -190,7 +190,8 @@ class ReportsGH:
         self.calls.append(path)
         if path.startswith("search/commits?"):
             page = int(parse_qs(urlsplit(path).query)["page"][0])
-            return {"incomplete_results": self.incomplete, "items": self.search[(page - 1) * 100:page * 100]}
+            return {"total_count": len(self.search), "incomplete_results": self.incomplete,
+                    "items": self.search[(page - 1) * 100:page * 100]}
         if path.endswith("/git/ref/heads/main"):
             return {"object": {"sha": "c" * 40, "type": "commit"}}
         raise GHError(f"GET {path}: not faked")
@@ -333,6 +334,15 @@ def test_a_search_that_is_not_whole_does_nothing(incomplete, count):
     [line] = reports.sync_reports(ctx, now=NOW)
     assert line.startswith("reports: ") and line.endswith("; nothing done this run")
     assert ctx.board.created == [] and all(c.startswith("search/") for c in gh.calls)
+
+
+@pytest.mark.parametrize("count", [299, 300, 301])
+def test_three_full_pages_are_a_whole_search_only_when_nothing_is_left(count):
+    gh = ReportsGH([item(i, body="no marker") for i in range(count)])
+    out = reports.sync_reports(context(gh), now=NOW)
+    assert out == (["reports: more than 300 commits in 3 days; nothing done this run"] if count > 300
+                   else ["reports: nothing new"])
+    assert len(gh.calls) == 3
 
 
 def test_the_step_is_off_by_default_and_its_configuration_is_checked():

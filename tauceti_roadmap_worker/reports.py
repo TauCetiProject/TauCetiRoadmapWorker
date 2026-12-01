@@ -228,7 +228,8 @@ def search(ctx, library: str, since: str) -> tuple[list[dict], str]:
         if data.get("incomplete_results") or not isinstance(data.get("items"), list):
             return [], "the search did not answer whole (incomplete results)"
         items += data["items"]
-        if len(data["items"]) < 100:
+        total = data.get("total_count")
+        if len(data["items"]) < 100 or (isinstance(total, int) and len(items) >= total):
             return items, ""
     return [], f"more than {PAGES * 100} commits in {ctx.cfg.reports.lookback_days} days"
 
