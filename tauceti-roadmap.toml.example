@@ -332,6 +332,20 @@ repair_merges_base = true
 # it runs the other Lean scans. false = the count stays 0.
 statement_hygiene = true
 
+[reports]
+# Roadmap reports (OPERATORS.md, "Roadmap reports"): with this on, `board sync` reads the library's merged
+# pull requests whose description carries a `tauceti-roadmap-report:v1` marker and files a REPORT job for
+# each report the board does not have yet. A person answers each job and closes it.
+enabled = false
+# The library on GitHub (empty: `[repositories] library`).
+library = ""
+# Pull requests updated this many days back are read again on every run.
+lookback_days = 3
+# A closed pull request titled `[Merged by Bors] - ...` counts as merged only when one of these closed it.
+merge_bots = ["tauceti-queue[bot]"]
+# REPORT jobs filed per run; the rest are filed by later runs.
+per_run = 5
+
 [sources]
 # Hosts that are refused outright (pirate mirrors). The sandbox proxy refuses them as well, through
 # the bundled deny list. A leading dot covers every subdomain.

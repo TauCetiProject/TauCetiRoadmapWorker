@@ -438,6 +438,19 @@ class PRReview:
 
 
 @dataclass
+class Reports:
+    # Roadmap reports: the markers Tau Ceti workers leave in the library's merged pull requests when a roadmap
+    # statement is wrong. With `enabled`, `board sync` files a REPORT job per new report (`reports.py`).
+    enabled: bool = False
+    library: str = ""                 # the library on GitHub (empty: `[repositories] library`)
+    lookback_days: int = 3            # pull requests updated this many days back are read, every run
+    # The accounts the merge queue closes merged pull requests as: a closed pull request titled
+    # `[Merged by Bors] - ...` counts as merged only when one of these closed it.
+    merge_bots: list[str] = field(default_factory=lambda: ["tauceti-queue[bot]"])
+    per_run: int = 5                  # REPORT jobs filed per run; the rest by later runs
+
+
+@dataclass
 class Worker:
     # Seconds a `--loop` worker sleeps when no job is eligible; every poll is a board listing on the
     # operator's GitHub quota. After a failure, and once the board answers a job the worker parked
@@ -507,6 +520,7 @@ class Config:
     claims: Claims = field(default_factory=Claims)
     review: Review = field(default_factory=Review)
     prreview: PRReview = field(default_factory=PRReview)
+    reports: Reports = field(default_factory=Reports)
     path: str = ""
     warnings: list[str] = field(default_factory=list)
     overlay_path: str = ""
@@ -695,6 +709,12 @@ def validate(cfg: Config) -> None:
     if any(not isinstance(a, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*(/[A-Z][A-Za-z0-9]*)*", a)
            for a in cfg.prreview.parent_roadmaps):
         problems.append("prreview.parent_roadmaps must list roadmap folder names")
+    if cfg.reports.library and not REPO_RE.match(cfg.reports.library):
+        problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
+    if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
+        problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
+    if any(not isinstance(b, str) or not b.strip() for b in cfg.reports.merge_bots):
+        problems.append("reports.merge_bots must list logins")
     if cfg.worker.idle_seconds < 30:
         problems.append("worker.idle_seconds must be at least 30")
     if cfg.worker.writes_per_minute < 0 or cfg.worker.writes_per_hour < 0:

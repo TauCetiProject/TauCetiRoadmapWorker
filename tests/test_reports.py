@@ -1,0 +1,421 @@
+"""Roadmap reports (reports.py): the marker and its shared field rules, the quoting of harvested text, the
+`board sync` step that files REPORT jobs from the library's merged pull requests, and the safety of a job kind
+no lane takes."""
+
+import datetime as dt
+import json
+import re
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from tauceti_roadmap_worker import board, cli, config, intake, reports, watch, worker
+from tauceti_roadmap_worker.board import Board, new_job
+from tauceti_roadmap_worker.gh import GHError
+from tauceti_roadmap_worker.lanes import Context
+
+from .fakes import FakeBoard, FakeClaims, FakeIssuesGH, example_config, job_issue
+
+SHA = "a" * 40
+LIBRARY = "https://github.com/TauCetiProject/TauCeti"
+README = "TauCetiRoadmap/QuadraticFormInvariants/README.md"
+ANCHOR = "Two forms of rank one are equivalent iff their diagonal chains are"
+
+
+def marker(**over) -> str:
+    data = {"roadmap": "QuadraticFormInvariants", "file": "README.md", "roadmap_sha": SHA, "anchor": ANCHOR,
+            "kind": "false-statement", "effect": "worked-around",
+            "refutes": ["TauCeti.exists_rankOne_equivalent_not_diagonalChain"],
+            "replaces": ["TauCeti.diagonalChain_iff_equivalent_of_two_le"]} | over
+    return reports.MARKER + json.dumps({k: v for k, v in data.items() if v is not None}) + "-->"
+
+
+BODY = f"""This PR proves the Witt chain equivalence in rank at least two.
+
+### Roadmap report
+
+The roadmap states the chain equivalence for every rank; it is false in rank one (see
+`TauCeti.exists_rankOne_equivalent_not_diagonalChain`). @someone please look. <!-- a comment -->
+
+### Test plan
+
+- lake build
+
+{marker()}
+"""
+
+
+# --- the marker ------------------------------------------------------------------------------------------
+
+def test_a_valid_marker_is_read_and_its_unknown_fields_ignored():
+    found, problems = reports.parse("text\n" + marker(future="ignored", anchor="  Two  forms\nof rank one ") + "\nmore")
+    assert problems == [] and len(found) == 1
+    r = found[0]
+    assert (r.roadmap, r.file, r.roadmap_sha, r.kind, r.effect) == ("QuadraticFormInvariants", "README.md", SHA,
+                                                                   "false-statement", "worked-around")
+    assert r.anchor == "Two forms of rank one" and r.identity[2] == "Two forms of rank one"
+    assert r.refutes == ("TauCeti.exists_rankOne_equivalent_not_diagonalChain",)
+
+
+def test_braces_and_quotes_inside_an_anchor_are_read():
+    anchor = "theorem foo {R : Type*} [CommRing R] (x : R) : f {x} = \"}\""
+    found, problems = reports.parse(marker(file="Suggested.lean", anchor=anchor))
+    assert problems == [] and found[0].anchor == anchor
+
+
+@pytest.mark.parametrize("over, why", [
+    ({"roadmap": None}, "`roadmap` is missing"),
+    ({"roadmap": "Quadratic-Forms"}, "`roadmap` is not a roadmap folder"),
+    ({"roadmap": "1Forms"}, "`roadmap` is not a roadmap folder"),
+    ({"file": "STATUS.md"}, "`file` is not one of"),
+    ({"roadmap_sha": "abc123"}, "`roadmap_sha` is not 40 lowercase hex digits"),
+    ({"anchor": "x" * 301}, "longer than 300"),
+    ({"anchor": "   "}, "`anchor` is missing"),
+    ({"kind": "typo"}, "`kind` is not a known kind"),
+    ({"effect": "fixed"}, "`effect` is not blocked or worked-around"),
+    ({"refutes": "TauCeti.x"}, "`refutes` is not a list"),
+    ({"replaces": [f"TauCeti.x{i}" for i in range(11)]}, "more than 10 names"),
+    ({"replaces": ["TauCeti.x y"]}, "not a declaration name"),
+    ({"refutes": ["`TauCeti.x`"]}, "not a declaration name"),
+    ({"refutes": [3]}, "not a declaration name"),
+])
+def test_a_marker_with_a_missing_or_bad_field_is_not_read(over, why):
+    found, problems = reports.parse(marker(**over))
+    assert found == [] and len(problems) == 1 and problems[0].startswith("marker 1: ") and why in problems[0]
+
+
+def test_malformed_markers_do_not_stop_the_others():
+    body = "\n".join([reports.MARKER + "{not json}-->", reports.MARKER + "[1, 2]-->", marker(),
+                      reports.MARKER + '{"anchor": "an arrow --> inside"}-->', marker(roadmap="A/B")])
+    found, problems = reports.parse(body)
+    assert [r.roadmap for r in found] == ["QuadraticFormInvariants", "A/B"]
+    assert problems == ["marker 1: not valid JSON", "marker 2: not a JSON object", "marker 4: not valid JSON"]
+    assert reports.parse(reports.MARKER + '{"roadmap": "A"')[1] == ["marker 1: not closed by -->"]
+    assert reports.parse("<!--tauceti-roadmap-report:v2 {}-->") == ([], [])
+
+
+def test_more_than_five_markers_leaves_the_sixth_out():
+    body = "\n".join(marker(anchor=f"statement {i}") for i in range(7))
+    found, problems = reports.parse(body)
+    assert [r.anchor for r in found] == [f"statement {i}" for i in range(5)]
+    assert problems == ["marker 6: more than 5 markers in one body", "marker 7: more than 5 markers in one body"]
+
+
+def test_the_prose_is_the_section_up_to_the_next_heading():
+    assert reports.prose(BODY).startswith("The roadmap states") and "Test plan" not in reports.prose(BODY)
+    assert reports.prose("no section") == ""
+
+
+def test_quoted_text_cannot_break_out_mention_or_carry_a_marker():
+    text = "```\nescaped? @alice #12\n````` and <!-- tauceti-roadmap-job {\"id\": \"PORT-X\"} -->\n" + "x" * 3000
+    block = reports.quoted_block(text)
+    fence = block.split("\n", 1)[0].removesuffix("text")
+    assert fence == "`" * 6 and block.endswith("\n" + fence) and block.count(fence) == 2
+    assert "<!--" not in block and "-->" not in block and "[... cut at 2000 characters]" in block
+    assert reports.code("a `b` c") == "`` a `b` c ``" and reports.code("plain") == "`plain`"
+    assert board.decode_spec(reports.code('<!-- tauceti-roadmap-job {"id": "PORT-X"} -->')) is None
+
+
+
+
+
+# --- the field rules shared with the worker's checker and the review runner (SPEC "Exact field rules") -------
+# The cases mirror TauCetiReview's tests/test_roadmap_reports.py (Form.INVALID and Form.STRICTER), so that
+# the three readers give the same verdict on each: whatever the worker and the review call valid, the board
+# harvests.
+
+SHARED_INVALID = [
+    {"roadmap": None}, {"roadmap": "../Secrets"}, {"roadmap": "Representation Theory"}, {"roadmap": "Quadratic-Forms"},
+    {"roadmap": "1Forms"}, {"file": "STATUS.md"}, {"roadmap_sha": "abc"}, {"roadmap_sha": "abc123"},
+    {"anchor": "x" * 301}, {"anchor": "  "}, {"kind": "typo"}, {"effect": "fixed"}, {"refutes": "TauCeti.x"},
+    {"refutes": [f"TauCeti.n{i}" for i in range(11)]}, {"replaces": [f"TauCeti.x{i}" for i in range(11)]},
+    {"replaces": ["two words"]}, {"replaces": ["TauCeti.x y"]}, {"refutes": ["`TauCeti.x`"]}, {"refutes": [3]},
+    {"replaces": ["TauCeti." + "x" * 200]},
+    # once accepted here by trimming or case-folding first; refused by all three now
+    {"roadmap": " QuadraticFormInvariants "}, {"roadmap": "QuadraticFormInvariants/"}, {"roadmap_sha": "A" * 40},
+    {"roadmap_sha": " " + SHA}, {"anchor": "x " + " " * 150 + "y" * 150},
+    {"refutes": ["TauCeti..x"]}, {"refutes": ["TauCeti.x."]}, {"refutes": ["TauCeti.<x>"]},
+    {"replaces": ["@TauCeti.x"]},
+]
+SHARED_VALID = [{}, {"refutes": None, "replaces": None, "future": 1}, {"roadmap": "RepresentationTheory/CompactGroups"},
+                {"file": "Suggested.lean", "anchor": "theorem foo {R} : \"}\""}]
+
+
+@pytest.mark.parametrize("fields", SHARED_INVALID, ids=lambda f: json.dumps(f)[:40])
+def test_the_shared_rules_refuse(fields):
+    found, problems = reports.parse(marker(**fields) + "\n" + marker(anchor="another"))
+    assert [r.anchor for r in found] == ["another"] and len(problems) == 1 and problems[0].startswith("marker 1: ")
+
+
+@pytest.mark.parametrize("fields", SHARED_VALID, ids=lambda f: json.dumps(f)[:40])
+def test_the_shared_rules_accept(fields):
+    assert len(reports.parse(marker(**fields))[0]) == 1
+
+
+
+def test_a_deeply_nested_marker_is_invalid_not_a_crash():
+    nested = reports.MARKER + "[" * 100000 + "]" * 100000 + "-->"
+    found, problems = reports.parse(nested + "\n" + marker())
+    assert len(found) == 1 and problems == ["marker 1: not valid JSON"]
+
+
+# --- the step ------------------------------------------------------------------------------------------------
+
+def item(number: int, body: str = BODY, title: str = "[Merged by Bors] - feat: rank two", merged_at=None) -> dict:
+    return {"number": number, "html_url": f"{LIBRARY}/pull/{number}", "user": {"login": "tauceti-ai-for-science"},
+            "state": "closed", "title": title, "body": body, "pull_request": {"merged_at": merged_at}}
+
+
+class ReportsGH:
+    """GitHub for the step: the issue search of the library, `closed_by` of its pull requests, the content
+    branch's ref and the roadmap's files by GraphQL blobs."""
+
+    def __init__(self, search=(), files=None, incomplete=False):
+        self.search, self.incomplete = list(search), incomplete
+        self.files = dict(files if files is not None else {README: "intro\n- Two forms of rank one are equivalent\n"
+                                                           "  iff their diagonal   chains are equal.\n"})
+        self.closers: dict[int, str | None] = {}            # who closed a pull request (default: the merge queue)
+        self.calls: list[str] = []
+
+    def api(self, path, paginate=False):
+        self.calls.append(path)
+        if path.startswith("search/issues?"):
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            return {"incomplete_results": self.incomplete, "items": self.search[(page - 1) * 100:page * 100]}
+        if path.endswith("/git/ref/heads/main"):
+            return {"object": {"sha": "c" * 40, "type": "commit"}}
+        m = re.fullmatch(r"repos/TauCetiProject/TauCeti/issues/(\d+)", path)
+        if m:
+            who = self.closers.get(int(m.group(1)), "tauceti-queue[bot]")
+            if who is None:
+                raise GHError(f"GET {path}: HTTP 502")
+            return {"number": int(m.group(1)), "closed_by": {"login": who}}
+        raise GHError(f"GET {path}: not faked")
+
+    def graphql(self, query, **variables):
+        out = {}
+        for alias, expr in re.findall(r'(b\d+): object\(expression: ("(?:[^"\\]|\\.)*")\)', query):
+            _ref, _, path = json.loads(expr).partition(":")
+            text = self.files.get(path)
+            out[alias] = None if text is None else {"text": text, "isTruncated": False}
+        return {"repository": out}
+
+
+def context(gh, jobs=(), dry_run=False, **over):
+    cfg = example_config()
+    cfg.reports.enabled = True
+    for key, value in over.items():
+        setattr(cfg.reports, key, value)
+    return SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), dry_run=dry_run)
+
+
+NOW = dt.datetime(2026, 11, 24, 12, 0, tzinfo=dt.UTC)
+
+
+def filed_job(ctx):
+    """The board as it is after a run: the jobs it filed listed by `kind_jobs`."""
+    for job, state, _preamble in ctx.board.created:
+        job.number, job.state = 500 + len(ctx.board.jobs), state
+        ctx.board.jobs.append(job)
+    ctx.board.created = []
+
+
+def test_a_merged_report_is_filed_once():
+    gh = ReportsGH([item(1)])
+    ctx = context(gh)
+    out = reports.sync_reports(ctx, now=NOW)
+    [(job, state, preamble)] = ctx.board.created
+    assert job.id == "REPORT-QuadraticFormInvariants~1" and state == "available"
+    assert job.inputs["sources"] == [f"{LIBRARY}/pull/1"] and job.inputs["anchor"] == ANCHOR
+    assert f"`{README}`" in preamble and "@someone" in preamble and "<!--" not in preamble
+    assert "Correct the roadmap" in preamble
+    assert out == [f"reports: {LIBRARY}/pull/1: filed REPORT-QuadraticFormInvariants~1 (#501) "
+                   "(QuadraticFormInvariants README.md, false-statement)"]
+    q = parse_qs(urlsplit(gh.calls[0]).query)["q"][0]
+    assert q == ('repo:TauCetiProject/TauCeti is:pr is:closed "tauceti-roadmap-report:v1" in:body '
+                 "updated:>=2026-11-21")
+    # The next run finds it on the board and does nothing, not even a read of the content branch.
+    filed_job(ctx)
+    gh.calls = []
+    assert reports.sync_reports(ctx, now=NOW) == ["reports: nothing new"]
+    assert ctx.board.created == [] and ctx.board.posted == [] and len(gh.calls) == 1
+
+
+def test_a_second_source_is_noted_once_on_the_job_open_or_closed():
+    gh = ReportsGH([item(1)])
+    ctx = context(gh)
+    reports.sync_reports(ctx, now=NOW)
+    filed_job(ctx)
+    ctx.board.jobs[0].closed = True
+    gh.search.append(item(2, body=marker(anchor=ANCHOR.replace(" ", "\n  "))))
+    gh.search.append(item(3, body=marker(anchor=ANCHOR.lower())))     # case kept: another
+    out = reports.sync_reports(ctx, now=NOW)
+    job = ctx.board.jobs[0]
+    assert ctx.board.posted == [(job.number, f"Reported again in {LIBRARY}/pull/2.")]
+    assert job.inputs["sources"] == [f"{LIBRARY}/pull/1", f"{LIBRARY}/pull/2"] and ctx.board.specs[0][0] == job.id
+    assert f"reports: {LIBRARY}/pull/2: QuadraticFormInvariants README.md: already {job.id}; source noted" in out
+    assert ctx.board.created == []         # #3 is another report (case kept), whose anchor main does not hold
+    # A spec write that failed is mended by the next run without a second note.
+    job.inputs["sources"] = [f"{LIBRARY}/pull/1"]
+    reports.sync_reports(ctx, now=NOW)
+    assert len(ctx.board.posted) == 1 and job.inputs["sources"][-1] == f"{LIBRARY}/pull/2"
+
+
+def test_unmerged_and_fake_bors_pull_requests_are_not_harvested():
+    gh = ReportsGH([item(1, title="feat: rank two"), item(2), item(3),
+                    item(4, title="feat: x", merged_at="2026-11-23")])
+    gh.search[1]["body"] = gh.search[2]["body"] = gh.search[3]["body"] = marker(anchor="diagonal chains")
+    gh.closers = {2: "stranger", 3: None}                       # 2 closed by its author; 3 cannot be read now
+    ctx = context(gh)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{LIBRARY}/pull/4"]]
+    assert f"reports: {LIBRARY}/pull/1: not merged; not harvested" in out
+    assert f"reports: {LIBRARY}/pull/2: not merged; not harvested" in out
+    assert f"reports: {LIBRARY}/pull/3: who closed it could not be read now; left for a later run" in out
+    assert "repos/TauCetiProject/TauCeti/issues/1" not in gh.calls        # no bors title: nothing to verify
+    assert "repos/TauCetiProject/TauCeti/issues/4" not in gh.calls        # merged_at says it
+
+
+def test_a_report_whose_anchor_is_not_on_main_is_not_filed():
+    gh = ReportsGH([item(1, body=marker(anchor="a statement main never had")),
+                    item(2, body=marker(roadmap="Elsewhere"))])
+    gh.files["TauCetiRoadmap/completed/Elsewhere/README.md"] = "x"
+    out = reports.sync_reports(ctx := context(gh), now=NOW)
+    assert ctx.board.created == []
+    assert (f"reports: {LIBRARY}/pull/1: QuadraticFormInvariants README.md: the anchor is not in the file on main "
+            "(or main could not be read); not filed") in out
+    assert (f"reports: {LIBRARY}/pull/2: Elsewhere README.md: the anchor is not in the file on main (or main could "
+            "not be read); not filed") in out
+
+
+def test_a_report_on_a_completed_roadmap_is_filed():
+    gh = ReportsGH([item(1)], files={README.replace("TauCetiRoadmap/", "TauCetiRoadmap/completed/"):
+                                     "Two forms of rank one are equivalent iff their diagonal chains are equal."})
+    ctx = context(gh)
+    ctx.cfg.roadmap.completed_dir = "TauCetiRoadmap/completed"
+    reports.sync_reports(ctx, now=NOW)
+    [(_job, _s, preamble)] = ctx.board.created
+    assert "`TauCetiRoadmap/completed/QuadraticFormInvariants/README.md`" in preamble
+
+
+def test_the_cap_leaves_the_rest_for_a_later_run_and_rounds_count_on():
+    text = "\n".join(f"statement {i} holds." for i in range(4))
+    gh = ReportsGH([item(i, body=marker(anchor=f"statement {i}")) for i in range(4)], files={README: text})
+    ctx = context(gh, per_run=3)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert [j.id for j, _s, _p in ctx.board.created] == [f"REPORT-QuadraticFormInvariants~{k}" for k in (1, 2, 3)]
+    assert out[-1] == (f"reports: {LIBRARY}/pull/3: QuadraticFormInvariants README.md: left for a later run "
+                       "([reports] per_run)")
+    filed_job(ctx)
+    reports.sync_reports(ctx, now=NOW)
+    assert [j.id for j, _s, _p in ctx.board.created] == ["REPORT-QuadraticFormInvariants~4"]
+
+
+def test_a_dry_run_writes_nothing():
+    gh = ReportsGH([item(1)])
+    ctx = context(gh, dry_run=True)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert out == [f"reports: {LIBRARY}/pull/1: would file REPORT-QuadraticFormInvariants~1 (QuadraticFormInvariants "
+                   "README.md, false-statement) (dry run)"]
+    assert ctx.board.created == [] and ctx.board.posted == [] and ctx.board.specs == []
+
+
+@pytest.mark.parametrize("incomplete, count", [(True, 1), (False, 301)])
+def test_a_search_that_is_not_whole_does_nothing(incomplete, count):
+    gh = ReportsGH([item(i, body=marker(anchor="diagonal chains")) for i in range(count)], incomplete=incomplete)
+    ctx = context(gh)
+    [line] = reports.sync_reports(ctx, now=NOW)
+    assert line.startswith("reports: ") and line.endswith("; nothing done this run")
+    assert ctx.board.created == [] and all(c.startswith("search/") for c in gh.calls)
+
+
+def test_the_step_is_off_by_default_and_its_configuration_is_checked():
+    gh = ReportsGH([item(1)])
+    ctx = context(gh)
+    ctx.cfg.reports = config.Reports()
+    assert reports.sync_reports(ctx, now=NOW) == [] and gh.calls == []
+    text = (config.paths.HERE / "tauceti-roadmap.toml.example").read_text(encoding="utf-8")
+    assert config.parse(text).reports.enabled is False
+    for old, new, why in (('library = ""', 'library = "TauCeti"', "reports.library"),
+                          ("lookback_days = 3", "lookback_days = 0", "reports.lookback_days"),
+                          ('merge_bots = ["tauceti-queue[bot]"]', 'merge_bots = [""]', "reports.merge_bots")):
+        assert text.count(old) == 1
+        with pytest.raises(config.ConfigError, match=why):
+            config.parse(text.replace(old, new))
+
+
+# --- a kind no lane takes ----------------------------------------------------------------------------------
+
+def test_report_job_ids_titles_and_issue_text():
+    job = new_job("REPORT-QuadraticFormInvariants~1", inputs={"roadmap": "QuadraticFormInvariants"})
+    assert job.kind == "report" and board.make_id("report", "Foo") == "REPORT-Foo~1"
+    assert board.title_for(job) == "[Report] QuadraticFormInvariants (round 1)"
+    assert board.stage_of(job.id) == "REPORT" and "report" in board.NO_LANE
+    body = board.issue_body(job, "o/board", "packages", preamble="text")
+    assert "No worker lane takes `report` jobs yet" in body and "work --only" not in body
+    assert board.decode_spec(body).id == job.id
+    assert reports.job_name("RepresentationTheory/compactGroups") == "CompactGroups"
+
+
+def test_a_worker_never_takes_a_report_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    cfg = example_config()
+    gh = FakeIssuesGH([job_issue(1, "REPORT-Foo~1", "available", inputs={"roadmap": "Foo"})])
+    ns = FakeClaims()
+    ctx = Context(cfg=cfg, gh=gh, board=Board(cfg, gh), claims=ns, worker_id="w1", operator="alice", agent="codex",
+                  model="m")
+    monkeypatch.setattr(worker, "lane_for", lambda job: pytest.fail(f"a lane was asked for {job.id}"))
+    assert worker.work_once(ctx, None, log=lambda line: None).status == "idle"
+    assert worker.work_once(ctx, None, job_id="REPORT-Foo~1", log=lambda line: None).status == "idle"
+    assert ns.acquired == [] and gh.writes == [] and gh.states(1) == ["available"]
+
+
+def test_work_only_and_overflow_refuse_the_report_kind(monkeypatch):
+    monkeypatch.setattr(cli.GH, "login", lambda self: "alice")
+    with pytest.raises(SystemExit, match="no lane takes report jobs"):
+        cli.main(["--conf", str(cli.paths.HERE / "tauceti-roadmap.toml.example"), "--dry-run", "work", "--worker-id",
+                  "w", "--only", "report"])
+    with pytest.raises(SystemExit, match="unknown kind 'report'"):
+        cli._overflow("report=30")
+
+
+def test_status_lists_report_jobs_and_resume_ignores_them():
+    cfg = example_config()
+    gh = FakeIssuesGH([job_issue(1, "REPORT-Foo~1", "available"), job_issue(2, "PKG-Foo", "done")])
+    issues = gh.api("repos/o/board/issues?labels=roadmap-job&state=open")
+    text = watch.status(Board(cfg, gh), [i | {"updated_at": "2026-11-24T10:00:00+00:00"} for i in issues], {}, "P",
+                        at=NOW)
+    assert "available (1)" in text and "REPORT-Foo~1" in text
+    jobs = Board(cfg, gh).all_jobs()
+    # A REPORT job of the roadmap neither holds its resumption nor is taken for its last job.
+    ctx = SimpleNamespace(cfg=cfg, gh=gh, board=Board(cfg, gh))
+    assert "REPORT" not in intake.resume_roadmap(ctx, "Foo", jobs, yes=False)
+
+
+def test_the_intake_takes_no_submission_for_a_report_job(monkeypatch):
+    cfg = example_config()
+    gh = FakeIssuesGH([job_issue(1, "REPORT-Foo~1", "available")])
+    ctx = SimpleNamespace(cfg=cfg, gh=gh, board=Board(cfg, gh))
+    for name, value in (("admission_problems", lambda *a, **k: []), ("submission_files", lambda *a, **k: ([], [])),
+                        ("deliverable_problems", lambda *a, **k: []), ("_checks", lambda *a, **k: ([], False))):
+        monkeypatch.setattr(intake, name, value)
+    pr = {"number": 5, "state": "open", "draft": False, "labels": [], "user": {"login": "alice"},
+          "head": {"sha": "b" * 40, "repo": {"full_name": "alice/board"}},
+          "body": "Refs #1\n\n" + board.encode_submission("REPORT-Foo~1", "w1", "alice", "codex")}
+    out = intake.intake(ctx, 5, yes=True, pr=pr)
+    assert out == "#5: not merged: REPORT-Foo~1 is a report job, which no lane takes and no submission answers"
+
+
+def test_the_origin_upkeep_leaves_report_jobs_alone():
+    target = new_job("TARGET-Foo", inputs={"origin": "target:3"})
+    target.number, target.state = 3, "done"
+    report = new_job("REPORT-Foo~1", inputs={"roadmap": "Foo"})
+    report.number, report.state = 9, "available"
+    design = new_job("DESIGN-Foo")
+    design.number, design.state = 4, "available"
+    fb = FakeBoard(jobs=[target, report, design])
+    assert intake.sync_origins(SimpleNamespace(cfg=example_config(), board=fb)) == ["DESIGN-Foo: origin target:3"]
+    assert [jid for jid, _spec in fb.specs] == ["DESIGN-Foo"]
+
+

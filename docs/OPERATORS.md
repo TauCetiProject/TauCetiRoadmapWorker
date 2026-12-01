@@ -1770,6 +1770,8 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # roadmap folder and new head of every open roadmap
                                                    # PR, ai-found-no-errors upkeep;
                                                    # the errata register (submitted ERRATA jobs → done)
+                                                   # with [reports] enabled: REPORT jobs from the
+                                                   # library's merged roadmap reports
 tauceti-roadmap --conf $CONF board sync --prune-order --yes   # first remove from the merge order every
                                                    # roadmap on the content repository's main
 tauceti-roadmap --conf $CONF board intake --yes    # take in submissions (designs and packages stay open
@@ -2049,6 +2051,31 @@ or one with `--number N`. Each intention is imported once: the mapping is kept i
 in the state directory, and an intention a board job already names is never imported again even if
 that file is lost. The intention's text is quoted into the job as data; the triage decides whether
 it asks for a new roadmap, a Part II, or is owned already.
+
+### Roadmap reports
+
+A Tau Ceti worker that finds a roadmap statement wrong (false, missing a hypothesis, a pinned
+`Suggested.lean` statement it cannot prove, ...) says so in its library pull request: a `### Roadmap
+report` section and a marker `<!--tauceti-roadmap-report:v1 {...}-->` naming the roadmap, the file, the
+roadmap commit it read, a verbatim anchor, the kind and the Tau Ceti declarations that refute or
+replace the statement.
+
+With `[reports] enabled = true`, every `board sync` runs one GitHub search for the library's closed
+pull requests carrying the marker, updated in the last `lookback_days` days (default 3, so a run
+every day or two misses nothing). It keeps no state. Only merged pull requests count; a bors merge
+(titled `[Merged by Bors] - ...`) counts when an account of `merge_bots` closed it. A search GitHub
+marks incomplete, or one with more than 300 results, files nothing that run (logged). For each valid
+marker whose anchor is in the named file on the roadmap repository's main (active or completed
+directory), the board files a `REPORT-<Leaf>~k` job, at most `per_run` a run, with the report's
+fields, the source link and the worker's own account quoted as data. A report the board already has
+a REPORT job for (the same roadmap, file and anchor, open or closed) gets one note on that job naming
+the new source, and nothing else. A marker that is not valid, or whose anchor main does not hold, is
+logged and skipped.
+
+No worker lane takes REPORT jobs yet. A person reads the job, checks the statement against the
+roadmap and the cited declarations, and either corrects the roadmap with a pull request on the
+roadmap repository or decides the report is wrong, then closes the issue with a comment saying
+which. The board never closes a REPORT job itself and never decides that a report is fixed.
 
 ## The state directory
 
