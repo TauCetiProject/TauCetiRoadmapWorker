@@ -333,16 +333,16 @@ repair_merges_base = true
 statement_hygiene = true
 
 [reports]
-# Roadmap reports (OPERATORS.md, "Roadmap reports"): with this on, `board sync` reads the library's merged
-# pull requests whose description carries a `tauceti-roadmap-report:v1` marker and files a REPORT job for
-# each report the board does not have yet. A person answers each job and closes it.
+# Roadmap reports (OPERATORS.md, "Roadmap reports"): with this on, `board sync` searches the commits of the
+# library's main (where pull requests merged on GitHub and on Forgejo land, each with its description) for
+# a `tauceti-roadmap-report:v1` marker and files a REPORT job for each report the board does not have yet.
+# A person answers each job and closes it.
 enabled = false
 # The library on GitHub (empty: `[repositories] library`).
 library = ""
-# Pull requests updated this many days back are read again on every run.
+# Commits of main made this many days back (by committer date) are read again on every run. A merge-queue
+# commit is dated when the queue made it, a little before it lands; three days cover that.
 lookback_days = 3
-# A closed pull request titled `[Merged by Bors] - ...` counts as merged only when one of these closed it.
-merge_bots = ["tauceti-queue[bot]"]
 # REPORT jobs filed per run; the rest are filed by later runs.
 per_run = 5
 

@@ -200,8 +200,9 @@ checkout, submits a PR to the board, and the intake advances the state.
     round of the text, at most `[prreview] text_per_run` a run, the pull requests that wait for
     nothing first (OPERATORS.md, "AI review of every roadmap pull request").
 11. `report` — a Tau Ceti worker that finds a roadmap statement wrong leaves a
-    `tauceti-roadmap-report:v1` marker in its library pull request. With `[reports] enabled`, `board
-    sync` reads the merged ones updated in the last few days (one search, no stored mark) and files a
+    `tauceti-roadmap-report:v1` marker in its library pull request, which reaches the library's main
+    in the merge commit's message from either forge. With `[reports] enabled`, `board sync` searches the
+    commits of main of the last few days (one search, no stored mark) and files a
     `REPORT-<Leaf>~k` job for each report whose anchor is in the named file on the roadmap
     repository's main and which the board has no REPORT job for; a further source of a report it has
     is noted once on that job. No lane takes these jobs yet: a person reads one, corrects the roadmap

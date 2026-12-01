@@ -439,14 +439,12 @@ class PRReview:
 
 @dataclass
 class Reports:
-    # Roadmap reports: the markers Tau Ceti workers leave in the library's merged pull requests when a roadmap
-    # statement is wrong. With `enabled`, `board sync` files a REPORT job per new report (`reports.py`).
+    # Roadmap reports: the markers Tau Ceti workers leave in the library's pull requests when a roadmap
+    # statement is wrong, read from the commits that merged them into its main (either forge). With `enabled`,
+    # `board sync` files a REPORT job per new report (`reports.py`).
     enabled: bool = False
     library: str = ""                 # the library on GitHub (empty: `[repositories] library`)
-    lookback_days: int = 3            # pull requests updated this many days back are read, every run
-    # The accounts the merge queue closes merged pull requests as: a closed pull request titled
-    # `[Merged by Bors] - ...` counts as merged only when one of these closed it.
-    merge_bots: list[str] = field(default_factory=lambda: ["tauceti-queue[bot]"])
+    lookback_days: int = 3            # commits of main made this many days back are read, every run
     per_run: int = 5                  # REPORT jobs filed per run; the rest by later runs
 
 
@@ -713,8 +711,6 @@ def validate(cfg: Config) -> None:
         problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
     if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
         problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
-    if any(not isinstance(b, str) or not b.strip() for b in cfg.reports.merge_bots):
-        problems.append("reports.merge_bots must list logins")
     if cfg.worker.idle_seconds < 30:
         problems.append("worker.idle_seconds must be at least 30")
     if cfg.worker.writes_per_minute < 0 or cfg.worker.writes_per_hour < 0:

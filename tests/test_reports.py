@@ -162,35 +162,37 @@ def test_a_deeply_nested_marker_is_invalid_not_a_crash():
 
 # --- the step ------------------------------------------------------------------------------------------------
 
-def item(number: int, body: str = BODY, title: str = "[Merged by Bors] - feat: rank two", merged_at=None) -> dict:
-    return {"number": number, "html_url": f"{LIBRARY}/pull/{number}", "user": {"login": "tauceti-ai-for-science"},
-            "state": "closed", "title": title, "body": body, "pull_request": {"merged_at": merged_at}}
+FORGEJO = "https://git.taucetiproject.org/TauCetiProject/TauCeti"
+TRAILERS = {"github": "Source-PR: TauCetiProject/TauCeti#{n}", "forgejo": f"Source-PR: forgejo:{FORGEJO}@1#{{n}}",
+            None: ""}
+
+
+def item(number: int, body: str = BODY, forge: str | None = "github") -> dict:
+    """A commit of the library's main as the commit search answers it: the merged pull request's title, its
+    description and the merge's trailers."""
+    sha = f"{number:040x}"
+    message = (f"feat: rank two (#{number})\n\n{body}\n\n{TRAILERS[forge].format(n=number)}\n"
+               f"Accepted-Head: {'b' * 40}\n")
+    return {"sha": sha, "html_url": f"{LIBRARY}/commit/{sha}", "commit": {"message": message}}
 
 
 class ReportsGH:
-    """GitHub for the step: the issue search of the library, `closed_by` of its pull requests, the content
-    branch's ref and the roadmap's files by GraphQL blobs."""
+    """GitHub for the step: the commit search of the library, the content branch's ref and the roadmap's files
+    by GraphQL blobs."""
 
     def __init__(self, search=(), files=None, incomplete=False):
         self.search, self.incomplete = list(search), incomplete
         self.files = dict(files if files is not None else {README: "intro\n- Two forms of rank one are equivalent\n"
                                                            "  iff their diagonal   chains are equal.\n"})
-        self.closers: dict[int, str | None] = {}            # who closed a pull request (default: the merge queue)
         self.calls: list[str] = []
 
     def api(self, path, paginate=False):
         self.calls.append(path)
-        if path.startswith("search/issues?"):
+        if path.startswith("search/commits?"):
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             return {"incomplete_results": self.incomplete, "items": self.search[(page - 1) * 100:page * 100]}
         if path.endswith("/git/ref/heads/main"):
             return {"object": {"sha": "c" * 40, "type": "commit"}}
-        m = re.fullmatch(r"repos/TauCetiProject/TauCeti/issues/(\d+)", path)
-        if m:
-            who = self.closers.get(int(m.group(1)), "tauceti-queue[bot]")
-            if who is None:
-                raise GHError(f"GET {path}: HTTP 502")
-            return {"number": int(m.group(1)), "closed_by": {"login": who}}
         raise GHError(f"GET {path}: not faked")
 
     def graphql(self, query, **variables):
@@ -233,8 +235,8 @@ def test_a_merged_report_is_filed_once():
     assert out == [f"reports: {LIBRARY}/pull/1: filed REPORT-QuadraticFormInvariants~1 (#501) "
                    "(QuadraticFormInvariants README.md, false-statement)"]
     q = parse_qs(urlsplit(gh.calls[0]).query)["q"][0]
-    assert q == ('repo:TauCetiProject/TauCeti is:pr is:closed "tauceti-roadmap-report:v1" in:body '
-                 "updated:>=2026-11-21")
+    assert q == 'repo:TauCetiProject/TauCeti "tauceti-roadmap-report:v1" committer-date:>=2026-11-21'
+    assert f"- Reported in {LIBRARY}/pull/1, merged as {LIBRARY}/commit/{1:040x}." in preamble
     # The next run finds it on the board and does nothing, not even a read of the content branch.
     filed_job(ctx)
     gh.calls = []
@@ -262,19 +264,22 @@ def test_a_second_source_is_noted_once_on_the_job_open_or_closed():
     assert len(ctx.board.posted) == 1 and job.inputs["sources"][-1] == f"{LIBRARY}/pull/2"
 
 
-def test_unmerged_and_fake_bors_pull_requests_are_not_harvested():
-    gh = ReportsGH([item(1, title="feat: rank two"), item(2), item(3),
-                    item(4, title="feat: x", merged_at="2026-11-23")])
-    gh.search[1]["body"] = gh.search[2]["body"] = gh.search[3]["body"] = marker(anchor="diagonal chains")
-    gh.closers = {2: "stranger", 3: None}                       # 2 closed by its author; 3 cannot be read now
+def test_the_source_is_the_pull_request_the_trailer_names_on_either_forge():
+    gh = ReportsGH([item(1), item(2, body=marker(anchor="diagonal chains"), forge="forgejo"),
+                    item(3, body=marker(anchor="rank one are equivalent"), forge=None)])
     ctx = context(gh)
-    out = reports.sync_reports(ctx, now=NOW)
-    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{LIBRARY}/pull/4"]]
-    assert f"reports: {LIBRARY}/pull/1: not merged; not harvested" in out
-    assert f"reports: {LIBRARY}/pull/2: not merged; not harvested" in out
-    assert f"reports: {LIBRARY}/pull/3: who closed it could not be read now; left for a later run" in out
-    assert "repos/TauCetiProject/TauCeti/issues/1" not in gh.calls        # no bors title: nothing to verify
-    assert "repos/TauCetiProject/TauCeti/issues/4" not in gh.calls        # merged_at says it
+    reports.sync_reports(ctx, now=NOW)
+    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [
+        [f"{LIBRARY}/pull/1"], [f"{FORGEJO}/pulls/2"], [f"{LIBRARY}/commit/{3:040x}"]]
+    assert all(not c.startswith("repos/TauCetiProject/TauCeti/") for c in gh.calls)      # no merge check
+
+
+def test_the_account_ends_before_the_markers_signature_and_trailers():
+    body = f"Proves it.\n\n### Roadmap report\n\nRank one fails.\n{marker()}\n\n🤖 Prepared with Claude Code"
+    message = item(1, body=body, forge="forgejo")["commit"]["message"]
+    assert reports.prose(message) == "Rank one fails."
+    tail = "\n\nConflict resolution: the queue kept main's version."
+    assert reports.prose("### Roadmap report\n\nRank one fails.\n\nSource-PR: o/n#1" + tail) == "Rank one fails."
 
 
 def test_a_report_whose_anchor_is_not_on_main_is_not_filed():
@@ -338,8 +343,7 @@ def test_the_step_is_off_by_default_and_its_configuration_is_checked():
     text = (config.paths.HERE / "tauceti-roadmap.toml.example").read_text(encoding="utf-8")
     assert config.parse(text).reports.enabled is False
     for old, new, why in (('library = ""', 'library = "TauCeti"', "reports.library"),
-                          ("lookback_days = 3", "lookback_days = 0", "reports.lookback_days"),
-                          ('merge_bots = ["tauceti-queue[bot]"]', 'merge_bots = [""]', "reports.merge_bots")):
+                          ("lookback_days = 3", "lookback_days = 0", "reports.lookback_days")):
         assert text.count(old) == 1
         with pytest.raises(config.ConfigError, match=why):
             config.parse(text.replace(old, new))

@@ -1771,7 +1771,7 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # PR, ai-found-no-errors upkeep;
                                                    # the errata register (submitted ERRATA jobs → done)
                                                    # with [reports] enabled: REPORT jobs from the
-                                                   # library's merged roadmap reports
+                                                   # roadmap reports in the commits of the library's main
 tauceti-roadmap --conf $CONF board sync --prune-order --yes   # first remove from the merge order every
                                                    # roadmap on the content repository's main
 tauceti-roadmap --conf $CONF board intake --yes    # take in submissions (designs and packages stay open
@@ -2060,11 +2060,16 @@ report` section and a marker `<!--tauceti-roadmap-report:v1 {...}-->` naming the
 roadmap commit it read, a verbatim anchor, the kind and the Tau Ceti declarations that refute or
 replace the statement.
 
-With `[reports] enabled = true`, every `board sync` runs one GitHub search for the library's closed
-pull requests carrying the marker, updated in the last `lookback_days` days (default 3, so a run
-every day or two misses nothing). It keeps no state. Only merged pull requests count; a bors merge
-(titled `[Merged by Bors] - ...`) counts when an account of `merge_bots` closed it. A search GitHub
-marks incomplete, or one with more than 300 results, files nothing that run (logged). For each valid
+A pull request merged on either forge, GitHub or Forgejo, lands on the library's one `main` as a
+single commit whose message carries its description, markers included, and a `Source-PR:` trailer
+naming it. With `[reports] enabled = true`, every `board sync` runs one GitHub commit search on that
+main for the marker, for commits made in the last `lookback_days` days (default 3, so a run every day
+or two misses nothing; a merge-queue commit is dated when the queue made it, which can be a little
+before it lands, and three days cover that). Being on main is the merge, so nothing else is checked.
+It keeps no state. A search GitHub marks incomplete, or one with more than 300 results, files nothing
+that run (logged). A report's source is the pull request its commit's `Source-PR:` trailer names (a
+GitHub or Forgejo link), or the commit when it has none. The worker's account is the commit message's
+`### Roadmap report` section, up to the next heading, marker, signature or trailer. For each valid
 marker whose anchor is in the named file on the roadmap repository's main (active or completed
 directory), the board files a `REPORT-<Leaf>~k` job, at most `per_run` a run, with the report's
 fields, the source link and the worker's own account quoted as data. A report the board already has
