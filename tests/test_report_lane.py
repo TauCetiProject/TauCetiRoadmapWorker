@@ -5,15 +5,17 @@ import re
 
 import pytest
 
-from tauceti_roadmap_worker import board, cli, config, gitops, intake, reports, worker
+import dataclasses
+
+from tauceti_roadmap_worker import agents, board, cli, config, gitops, intake, reports, sources, worker
 from tauceti_roadmap_worker.board import Job, new_job
 from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.lanes import Context, lane_for
 from tauceti_roadmap_worker.lanes import report as lane_report
-from tauceti_roadmap_worker.lanes.base import LaneBlocked
+from tauceti_roadmap_worker.lanes.base import LaneBlocked, LaneResult
 from tauceti_roadmap_worker.paths import HERE
 
-from .fakes import FakeBoard, FakeGH, example_config
+from .fakes import FakeBoard, FakeGH, FakeTransport, example_config
 from .test_reports import ANCHOR, LIBRARY, item, marker
 
 SHA = "abc1234" + "0" * 33
@@ -116,6 +118,33 @@ def test_the_lane_checks_its_report_and_the_read_only_checkout(ctx, monkeypatch)
     monkeypatch.setattr(gitops, "changed_files", lambda cwd: [README, ".lake/packages/x"])
     assert lane.check(job, ctx, ws) == ["the triage changed the read-only checkout of the roadmap repository"]
     assert lane.finish(job, ctx, ws) == f"triage of {JOB}: confirmed"
+
+
+def test_a_source_that_is_gone_never_parks_a_triage(ctx, monkeypatch):
+    # The package folder of the roadmap holds a manifest from earlier work, one of whose certified texts is
+    # gone for good: the triage still delivers (the brief says this job never waits for a source).
+    place(ctx)
+    manifest = ctx.wdir / "board" / "packages" / "QuadraticFormInvariants" / "sources.toml"
+    manifest.parent.mkdir(parents=True)
+    data = sources.new_manifest("QuadraticFormInvariants")
+    data["source"] = [{"id": "Gon99", "authors": "G. One", "title": "A vanished preprint", "year": 1999,
+                       "status": "certified", "sha256": "c" * 64, "fetched_from": "https://arxiv.org/pdf/9901.00001v1",
+                       "licence_class": "open-repository", "locator_scheme": "page", "cited_for": ["Layer 2"]}]
+    sources.save_manifest(manifest, data)
+
+    def agent(run, base_env=None):
+        (ctx.wdir / "board" / TRIAGE).write_text(triage("needs-human", correction="",
+                                                        evidence="Gon99 could not be read."))
+        return agents.AgentResult(exit_code=0, seconds=1.0)
+    monkeypatch.setattr(agents, "run_agent", agent)
+    delivered = []
+    monkeypatch.setattr(lane_report.ReportLane, "deliver",
+                        lambda self, job, ctx, ws: delivered.append(job.id) or LaneResult(job.id, "submitted", ""))
+    run_ctx = dataclasses.replace(ctx, dry_run=False, transport=FakeTransport())
+    job = report_job()
+    result = lane_for(job).run(job, run_ctx)
+    assert result.status == "submitted", result.detail
+    assert delivered == [JOB] and run_ctx.board.states == [] and run_ctx.board.posted == []
 
 
 def test_a_roadmap_file_gone_from_main_blocks_the_job(ctx):

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 
-from .. import gitops, prompts, reports
+from .. import gitops, prompts, references, reports
 from ..board import Job
 from ..gh import GHError
 from .base import Context, Lane, LaneBlocked, LaneError, Workspace
@@ -89,6 +89,14 @@ class ReportLane(Lane):
                        .get("body") or "")
         except GHError as exc:
             raise LaneError(f"the job's issue #{job.number} could not be read") from exc
+
+    def missing_references(self, job: Job, ctx: Context, ws: Workspace) -> list[references.MissingReference]:
+        """None, as for errata: a triage never waits for a source; what it could not read is in its evidence."""
+        items = references.read_missing(ws.scratch / "needs-references.toml")
+        if items:
+            self.note(ws, "not requested (a triage records what it could not read in its evidence): "
+                      + ", ".join(m.key for m in items))
+        return []
 
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         problems = super().check(job, ctx, ws)
