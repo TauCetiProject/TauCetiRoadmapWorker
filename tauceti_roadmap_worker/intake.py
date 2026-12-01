@@ -56,6 +56,7 @@ from . import (
     prbatch,
     prreviews,
     replies,
+    reports,
     summary,
 )
 from .board import Job, Outcome
@@ -63,6 +64,7 @@ from .config import ignored_logins
 from .gh import GHError, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
+from .lanes.report import report_problems, section, verdict_of
 from .lanes.pr import events_from_api
 from .lanes.target import parse_triage
 
@@ -244,6 +246,8 @@ def deliverable_problems(ctx, job: Job, pr: dict, texts: dict[str, str], jobs: l
             out += prreview_verdict_problems(json.loads(verdict), job)
         except ValueError:
             pass
+    if job.kind == "report" and report in texts:
+        out += report_problems(texts[report], job.id)
     if job.kind == "port" and report in texts:
         number = pr_number_from_report(texts[report])
         if not number:
@@ -300,8 +304,6 @@ def intake(ctx, number: int, yes: bool = False, pr: dict | None = None, shared=N
         return f"#{number}: not open"
     if job.state in ("done", "blocked", "needs-references"):
         problems.append(f"{job.id} is {job.state}")
-    if job.kind in board.NO_LANE:
-        problems.append(f"{job.id} is a {job.kind} job, which no lane takes and no submission answers")
     problems += admission_problems(ctx, job, pr, sub, jobs, shared)
     files, listed = submission_files(ctx, repo, number, pr)
     problems += listed
@@ -367,10 +369,37 @@ def complete_merged(ctx, job: Job, pr: dict, jobs: list[Job]) -> str:
     """What follows a submission's merge: its successors, then the job done and its issue closed. The
     job becomes done last, so a run stopped on the way leaves it unfinished with its pull request
     merged, and `reconcile_merged` finishes it (the board creates no job twice)."""
+    if job.kind == "report":
+        return finish_report(ctx, job)
     note = advance(ctx, job, outcome_for(ctx, job, pr, jobs), jobs)
     ctx.board.set_state(job, "done")
     ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
     return note
+
+
+def finish_report(ctx, job: Job) -> str:
+    """A merged triage of a roadmap report: `rejected` finishes the job; `confirmed` and `needs-human` post the
+    verdict once and park the job `blocked`, its issue open, for a person to correct the roadmap or disagree and
+    close it. A triage the packages repository's main does not show yet leaves the job `submitted`."""
+    path = f"{board.package_dir(ctx.cfg.board.packages_dir, job.name)}/reports/{job.id}.md"
+    try:
+        text = ctx.gh.raw_file(ctx.cfg.repositories.packages_repo(), path)
+    except GHError:
+        text = ""
+    verdict = verdict_of(text)
+    if not verdict:
+        return f"the triage `{path}` could not be read; {job.id} left submitted"
+    if verdict == "rejected":
+        ctx.board.set_state(job, "done")
+        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+        return "triage rejected; done"
+    said = section(text, "Correction") if verdict == "confirmed" else section(text, "Evidence")
+    reports.comment_once(ctx, job, f"Triage: `{verdict}` (`{path}`). A person corrects the roadmap with a pull "
+                                   "request on the roadmap repository, or says why not, and closes this issue."
+                                   f"\n\n{'Correction' if verdict == 'confirmed' else 'Evidence'}:\n\n"
+                                   + reports.quoted_block(said, 4000))
+    ctx.board.set_state(job, "blocked")
+    return f"triage {verdict}; blocked for a person"
 
 
 RECONCILE_WINDOW = 50   # the most recently closed pull requests a run looks through
@@ -666,7 +695,7 @@ def sync_origins(ctx) -> list[str]:
     known = board.origins(jobs)
     out = []
     for job in jobs:
-        if job.state == "done" or job.kind in board.NO_LANE or board.own_origin(job) or not known.get(job.name):
+        if job.state == "done" or job.kind == "report" or board.own_origin(job) or not known.get(job.name):
             continue
         job.inputs["origin"] = known[job.name]
         ctx.board.update_spec(job)

@@ -2116,10 +2116,16 @@ counts as open registration); to narrow it, list the logins that may report in `
 Forgejo read that fails is logged and skips that source for the run; the commit search and the GitHub
 issues go on.
 
-No worker lane takes REPORT jobs yet. A person reads the job, checks the statement against the
-roadmap and the cited declarations, and either corrects the roadmap with a pull request on the
-roadmap repository or decides the report is wrong, then closes the issue with a comment saying
-which. The board never closes a REPORT job itself and never decides that a report is fixed.
+A worker of the `report` lane (on the review models unless `[agents.lanes.report]` says otherwise)
+triages each REPORT job read-only: it reads the reported file on the roadmap repository's main and
+submits `packages/<Leaf>/reports/REPORT-<Leaf>~k.md`, whose first lines are `Triage (<agent>) of
+<JOB> at <sha7>` and `Verdict: confirmed | rejected | needs-human`, with `## Evidence` and, for
+`confirmed`, `## Correction`. The intake merges it like any submission. A `rejected` job is then
+done and closed. A `confirmed` or `needs-human` one gets the verdict and its correction (or
+evidence) posted once and is set `blocked`, its issue open: a person corrects the roadmap with a pull
+request on the roadmap repository, or says why not, and closes the issue. The board never decides
+that a report is fixed, and never triages a job twice: a person who wants another look takes it
+themselves.
 
 ## The state directory
 
@@ -2265,6 +2271,9 @@ reach) is not built yet.
 
 * Comments on a Forgejo collecting issue count from any account unless `[reports] forgejo_logins` lists
   some: this assumes the instance's registration stays closed (see "Roadmap reports").
+* A REPORT job id is triaged once. If its merged triage cannot be read when the intake finishes it,
+  the job stays `submitted` and `reconcile_merged` tries again, but only while the submission is among
+  the 50 most recently closed board pull requests; after that a person moves or closes the job.
 
 * The harness runs standalone; running the lanes as TauCetiWorker `only=` kinds, with its quota
   pacing, dashboard and Bubble sandbox, is the intended integration.
