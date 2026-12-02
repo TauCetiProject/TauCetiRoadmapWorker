@@ -389,9 +389,11 @@ def finish_report(ctx, job: Job) -> str:
     verdict = verdict_of(text)
     if not verdict:
         return f"the triage `{path}` could not be read; {job.id} left submitted"
+    # The terminal state is the last write: a run stopped before it leaves the job `submitted`, which
+    # `reconcile_merged` finishes (a closed issue included; closing it again is harmless).
     if verdict == "rejected":
-        ctx.board.set_state(job, "done")
         ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+        ctx.board.set_state(job, "done")
         return "triage rejected; done"
     said = section(text, "Correction") if verdict == "confirmed" else section(text, "Evidence")
     reports.comment_once(ctx, job, f"Triage: `{verdict}` (`{path}`). A person corrects the roadmap with a pull "

@@ -237,3 +237,65 @@ def test_a_triage_main_does_not_show_yet_leaves_the_job_submitted():
     out = intake.complete_merged(ctx, job, {}, [job])
     assert out == f"the triage `{TRIAGE}` could not be read; {JOB} left submitted"
     assert ctx.board.states == [] and ctx.board.posted == [] and ctx.gh.writes == []
+
+
+class FlakyGH(MergedGH):
+    """The board's closed pull requests (the merged submission of the job), and writes that fail `fail` times."""
+
+    def __init__(self, text, fail=0):
+        super().__init__(text)
+        self.fail = fail
+
+    def api(self, path, paginate=False):
+        if "/pulls?state=closed" in path:
+            return [{"number": 41, "merged_at": "2026-12-01T00:00:00Z", "user": {"login": "alice"},
+                     "body": f"Refs #7\n\n{board.encode_submission(JOB, 'w1', 'alice', 'codex')}"}]
+        return super().api(path, paginate)
+
+    def write(self, method, path, payload=None):
+        if method == "PATCH" and self.fail:
+            self.fail -= 1
+            raise GHError(f"{method} {path}: HTTP 502")
+        return super().write(method, path, payload)
+
+
+class FlakyBoard(FakeBoard):
+    def __init__(self, jobs, fail=0):
+        super().__init__(jobs=jobs)
+        self.fail = fail
+
+    def set_state(self, job, state, comment="", expect=""):
+        if self.fail:
+            self.fail -= 1
+            raise GHError("label write: HTTP 502")
+        return super().set_state(job, state, comment, expect)
+
+
+def finish_then_reconcile(verdict, close_fails=0, label_fails=0):
+    """The intake finishing a merged triage, stopped by one failed write, then reconciliation run twice."""
+    job = report_job(state="submitted")
+    gh = FlakyGH(triage(verdict, correction="" if verdict == "rejected" else "Rank two."), close_fails)
+    ctx = Context(cfg=example_config(), gh=gh, board=FlakyBoard([job], label_fails), claims=None,
+                  worker_id="board", operator="bot", agent="", model="")
+    try:
+        intake.complete_merged(ctx, job, {}, [job])
+    except GHError:
+        assert job.state == "submitted"              # what the reconciliation finishes from
+    for _ in range(2):
+        intake.reconcile_merged(ctx, yes=True)
+    closes = [w for w in gh.writes if w == ("PATCH", "repos/TauCetiProject/TauCetiRoadmapJobs/issues/7",
+                                           {"state": "closed"})]
+    verdicts = [b for _n, b in ctx.board.posted if b.startswith("Triage:")]
+    return job, closes, verdicts
+
+
+@pytest.mark.parametrize("close_fails, label_fails", [(0, 0), (1, 0), (0, 1)])
+def test_a_rejected_job_is_closed_and_done_whichever_write_fails_once(close_fails, label_fails):
+    job, closes, verdicts = finish_then_reconcile("rejected", close_fails, label_fails)
+    assert job.state == "done" and len(closes) >= 1 and verdicts == []
+
+
+@pytest.mark.parametrize("verdict", ["confirmed", "needs-human"])
+def test_a_parked_triage_is_noted_once_and_blocked_when_its_state_write_fails_once(verdict):
+    job, closes, verdicts = finish_then_reconcile(verdict, label_fails=1)
+    assert job.state == "blocked" and closes == [] and len(verdicts) == 1
