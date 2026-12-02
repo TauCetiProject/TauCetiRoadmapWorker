@@ -75,6 +75,10 @@ class ReportLane(Lane):
                   "- Refutes: " + (", ".join(f"`{n}`" for n in r.refutes) or "none named"),
                   "- Replaces: " + (", ".join(f"`{n}`" for n in r.replaces) or "none named"),
                   "- Reported in: " + ", ".join(str(s) for s in job.inputs.get("sources", []))]
+        if job.inputs.get("via") == "collecting-issue":
+            fields.append("- This report was posted on the library's collecting issue by a worker whose round opened "
+                          "no pull request: nothing in it was checked by CI or reviewed. Hold it to the same standard "
+                          "of evidence as any other report.")
         return {"FIELDS": "\n".join(fields), "ANCHOR": prompts.quote_untrusted(r.anchor, 1000),
                 "FILE": str(ws.content / ws.extra["place"]), "HEAD7": ws.extra["head"][:7], "AGENT": ctx.agent,
                 "ISSUE": prompts.quote_untrusted(self.issue(job, ctx), ISSUE_LIMIT) or "(not read)"}

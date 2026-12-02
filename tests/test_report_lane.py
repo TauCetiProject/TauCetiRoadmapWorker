@@ -83,9 +83,13 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "changed_files", lambda cwd: [])
     cfg = config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example")
     r = reports.parse(marker())[0][0]
-    body = board.issue_body(new_job(JOB), "o/board", "packages", reports.describe(cfg, r, item(6903), README))
+    body = board.issue_body(new_job(JOB), "o/board", "packages", reports.describe(cfg, r, entry(item(6903)), README))
     return Context(cfg=cfg, gh=IssueGH(body), board=FakeBoard(), claims=None, worker_id="w1", operator="alice",
                    agent="codex", model="m", conf="/conf.toml", dry_run=True)
+
+
+def entry(commit: dict) -> tuple[str, str, str]:
+    return reports.source(commit), commit["commit"]["message"], commit["html_url"]
 
 
 def place(ctx, path: str = README, text: str = TEXT):
@@ -106,6 +110,19 @@ def test_a_dry_run_writes_a_complete_brief(ctx):
     assert "The roadmap states the chain equivalence" in brief and "@someone" in brief    # the issue, as data
     assert "Triage (codex) of REPORT-QuadraticFormInvariants~1 at abc1234" in brief
     assert f"Reported in: {LIBRARY}/pull/6903" in brief
+
+
+def test_a_report_from_the_collecting_issue_is_said_to_be_unreviewed_in_the_brief(ctx):
+    place(ctx)
+    job = report_job()
+    job.inputs["via"] = "collecting-issue"
+    lane_for(job).run(job, ctx)
+    brief = (ctx.wdir / "jobs" / "REPORT-QuadraticFormInvariants_r1" / "brief.md").read_text()
+    assert "nothing in it was checked by CI or reviewed. Hold it to the same standard of evidence" in brief
+    job.inputs["via"] = "commit"
+    lane_for(job).run(job, ctx)
+    brief = (ctx.wdir / "jobs" / "REPORT-QuadraticFormInvariants_r1" / "brief.md").read_text()
+    assert "collecting issue" not in brief
 
 
 def test_the_lane_checks_its_report_and_the_read_only_checkout(ctx, monkeypatch):
