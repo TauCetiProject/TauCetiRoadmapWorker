@@ -180,9 +180,12 @@ class ReportsGH:
     """GitHub for the step: the commit search of the library, the content branch's ref and the roadmap's files
     by GraphQL blobs."""
 
-    def __init__(self, search=(), files=None, incomplete=False, comments=()):
+    def __init__(self, search=(), files=None, incomplete=False, comments=(), issues=None):
         self.search, self.incomplete = list(search), incomplete
-        self.comments = None if comments is None else list(comments)
+        # The comments of each collecting issue (None: its read fails), and the issues carrying the label
+        # ("fail": the listing fails).
+        self.threads = comments if isinstance(comments, dict) else {ISSUE: comments}
+        self.labelled = issues if issues is not None else [{"number": ISSUE, "state": "open"}]
         self.files = dict(files if files is not None else {README: "intro\n- Two forms of rank one are equivalent\n"
                                                            "  iff their diagonal   chains are equal.\n"})
         self.calls: list[str] = []
@@ -193,11 +196,17 @@ class ReportsGH:
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             return {"total_count": len(self.search), "incomplete_results": self.incomplete,
                     "items": self.search[(page - 1) * 100:page * 100]}
-        if path.startswith(f"repos/TauCetiProject/TauCeti/issues/{ISSUE}/comments?"):
-            if self.comments is None:
+        if path.startswith("repos/TauCetiProject/TauCeti/issues?"):
+            if self.labelled == "fail":
+                raise GHError(f"GET {path}: HTTP 502")
+            return self.labelled
+        m = re.match(r"repos/TauCetiProject/TauCeti/issues/(\d+)/comments\?", path)
+        if m:
+            thread = self.threads.get(int(m.group(1)), [])
+            if thread is None:
                 raise GHError(f"GET {path}: HTTP 502")
             page = int(parse_qs(urlsplit(path).query)["page"][0])
-            return self.comments[(page - 1) * 100:page * 100]
+            return list(thread)[(page - 1) * 100:page * 100]
         if path.endswith("/git/ref/heads/main"):
             return {"object": {"sha": "c" * 40, "type": "commit"}}
         raise GHError(f"GET {path}: not faked")
@@ -211,12 +220,13 @@ class ReportsGH:
         return {"repository": out}
 
 
-ISSUE = 77
+ISSUE, LABEL = 77, "roadmap-reports"
 
 
-def comment(cid: int, body: str = BODY, assoc: str = "MEMBER", login: str = "tauceti-ai-for-science") -> dict:
-    """A comment on the library's collecting issue, as GitHub lists it."""
-    return {"id": cid, "html_url": f"{LIBRARY}/issues/{ISSUE}#issuecomment-{cid}", "body": body,
+def comment(cid: int, body: str = BODY, assoc: str = "MEMBER", login: str = "tauceti-ai-for-science",
+            issue: int = ISSUE) -> dict:
+    """A comment on a collecting issue of the library, as GitHub lists it."""
+    return {"id": cid, "html_url": f"{LIBRARY}/issues/{issue}#issuecomment-{cid}", "body": body,
             "user": {"login": login}, "author_association": assoc}
 
 
@@ -458,7 +468,7 @@ def test_the_origin_upkeep_leaves_report_jobs_alone():
 def test_a_comment_on_the_collecting_issue_files_a_job_marked_unreviewed():
     gh = ReportsGH([], comments=[comment(1), comment(2, body=marker(anchor="diagonal chains"), assoc="NONE",
                                                               login="passer-by")])
-    ctx = context(gh, collecting_issue=ISSUE)
+    ctx = context(gh, collecting_label=LABEL)
     out = reports.sync_reports(ctx, now=NOW)
     [(job, _state, preamble)] = ctx.board.created
     url = f"{LIBRARY}/issues/{ISSUE}#issuecomment-1"
@@ -468,6 +478,8 @@ def test_a_comment_on_the_collecting_issue_files_a_job_marked_unreviewed():
             "not read") in out
     q = parse_qs(urlsplit(next(c for c in gh.calls if "/comments?" in c)).query)
     assert q["since"] == ["2026-11-21T00:00:00Z"]
+    q = parse_qs(urlsplit(next(c for c in gh.calls if "/issues?" in c)).query)
+    assert (q["labels"], q["state"], q["since"]) == ([LABEL], ["all"], ["2026-11-21T00:00:00Z"])
     # An edited comment is listed again (the `since` filter is by update time): nothing more happens.
     filed_job(ctx)
     assert reports.sync_reports(ctx, now=NOW) == [out[0], "reports: nothing new"]
@@ -477,17 +489,17 @@ def test_a_comment_on_the_collecting_issue_files_a_job_marked_unreviewed():
 @pytest.mark.parametrize("assoc, counts", [("OWNER", True), ("COLLABORATOR", True), ("CONTRIBUTOR", True),
                                            ("FIRST_TIME_CONTRIBUTOR", False), ("NONE", False)])
 def test_only_the_accepted_associations_count(assoc, counts):
-    ctx = context(ReportsGH([], comments=[comment(1, assoc=assoc)]), collecting_issue=ISSUE)
+    ctx = context(ReportsGH([], comments=[comment(1, assoc=assoc)]), collecting_label=LABEL)
     reports.sync_reports(ctx, now=NOW)
     assert len(ctx.board.created) == counts
 
 
 def test_a_report_filed_from_a_commit_and_repeated_on_the_issue_is_one_job_with_two_sources():
     gh = ReportsGH([item(1)], comments=[])
-    ctx = context(gh, collecting_issue=ISSUE)
+    ctx = context(gh, collecting_label=LABEL)
     reports.sync_reports(ctx, now=NOW)
     filed_job(ctx)
-    gh.comments = [comment(5, body="Again.\n" + marker() + "\n" + reports.MARKER + "{bad}-->")]
+    gh.threads[ISSUE] = [comment(5, body="Again.\n" + marker() + "\n" + reports.MARKER + "{bad}-->")]
     out = reports.sync_reports(ctx, now=NOW)
     url = f"{LIBRARY}/issues/{ISSUE}#issuecomment-5"
     job = ctx.board.jobs[0]
@@ -496,13 +508,41 @@ def test_a_report_filed_from_a_commit_and_repeated_on_the_issue_is_one_job_with_
     assert f"reports: {url}: marker 2: not valid JSON; not read" in out
 
 
-def test_an_unreadable_collecting_issue_leaves_the_commits_working_and_off_reads_nothing():
-    gh = ReportsGH([item(1)], comments=None)
-    ctx = context(gh, collecting_issue=ISSUE)
+def test_an_unreadable_listing_or_issue_leaves_the_rest_working_and_off_reads_nothing():
+    gh = ReportsGH([item(1)], issues="fail")
+    ctx = context(gh, collecting_label=LABEL)
     out = reports.sync_reports(ctx, now=NOW)
     assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{LIBRARY}/pull/1"]]
-    assert out[0].startswith("reports: the collecting issue could not be read (GET ")
-    assert out[0].endswith("; nothing done for the collecting issue this run")
+    assert out[0].startswith("reports: the collecting issues could not be listed (GET ")
+    assert out[0].endswith("; nothing done for the collecting issues this run")
+    gh = ReportsGH([], comments={ISSUE: None, 80: [comment(1, issue=80)]},
+                   issues=[{"number": ISSUE, "state": "open"}, {"number": 80, "state": "open"}])
+    ctx = context(gh, collecting_label=LABEL)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{LIBRARY}/issues/80#issuecomment-1"]]
+    assert out[0].startswith(f"reports: collecting issue #{ISSUE} could not be read (GET ")
     gh = ReportsGH([], comments=[comment(1)])
     reports.sync_reports(context(gh), now=NOW)
+    assert not any("/issues" in c for c in gh.calls)
+
+
+def test_during_a_rotation_both_labelled_issues_count_and_a_labelled_pull_request_does_not():
+    gh = ReportsGH([], comments={ISSUE: [comment(1)], 90: [comment(2, body=marker(anchor="diagonal chains"),
+                                                                    issue=90)]},
+                   issues=[{"number": 90, "state": "open"}, {"number": ISSUE, "state": "closed"},
+                           {"number": 91, "state": "open", "pull_request": {"url": "x"}}])
+    ctx = context(gh, collecting_label=LABEL)
+    reports.sync_reports(ctx, now=NOW)
+    assert sorted(j.inputs["sources"][0] for j, _s, _p in ctx.board.created) == [
+        f"{LIBRARY}/issues/77#issuecomment-1", f"{LIBRARY}/issues/90#issuecomment-2"]
+    assert not any("/issues/91/" in c for c in gh.calls)
+
+
+def test_no_labelled_issue_is_quiet_and_too_many_do_nothing():
+    gh = ReportsGH([], issues=[])
+    assert reports.sync_reports(context(gh, collecting_label=LABEL), now=NOW) == ["reports: nothing new"]
+    gh = ReportsGH([], issues=[{"number": n, "state": "open"} for n in range(6)])
+    out = reports.sync_reports(context(gh, collecting_label=LABEL), now=NOW)
+    assert out == ["reports: more than 5 issues carry the collecting label; nothing done for the collecting issues "
+                   "this run", "reports: nothing new"]
     assert not any("/comments" in c for c in gh.calls)

@@ -5,8 +5,9 @@ the library's one main as a commit whose message carries its description and a `
 step searches the commits of main: being there is the merge. It keeps no state: each run searches the commits
 of the last `lookback_days` days and finds on the board the reports it filed before. A report is its roadmap,
 file and anchor; one the board has a REPORT job for (open or closed) gets a note naming a new source, once.
-With `[reports] collecting_issue` set, the comments of that issue of the library are read the same way: a
-worker whose round opened no pull request comments its report there, and its job says it is unreviewed.
+With `[reports] collecting_label` set, the comments of the library's issues carrying that label are read the
+same way: a worker whose round opened no pull request comments its report there, and its job says it is
+unreviewed.
 The step never decides that a report is fixed: a person answers and closes the job (OPERATORS.md, "Roadmap
 reports")."""
 
@@ -40,6 +41,9 @@ SOURCE_PR = re.compile(r"^Source-PR: (?:forgejo:(?P<base>https://[\w.:/-]+)(?:@\
                        r"#(?P<number>\d+)\s*$", re.M)
 PROSE_CAP = 2000          # characters of the reporter's prose quoted in a job
 PAGES = 3                 # search pages of 100 a run
+# Issues carrying the collecting label read a run: one while it fills, two or three while a maintainer rotates
+# to a new one (the old one closed within the look-back window); more means the label is misused.
+MAX_COLLECTING = 5
 
 
 @dataclass(frozen=True)
@@ -242,21 +246,37 @@ def search(ctx, library: str, since: str) -> tuple[list[dict], str]:
     return [], f"more than {PAGES * 100} commits in {ctx.cfg.reports.lookback_days} days"
 
 
-def collected(ctx, library: str, since: str) -> tuple[list[dict], str]:
-    """(the comments of the collecting issue created or updated since `since`, ''), or ([], why not)."""
-    path = f"repos/{library}/issues/{ctx.cfg.reports.collecting_issue}/comments"
+def collecting_issues(ctx, library: str, since: str) -> tuple[list[int], str]:
+    """(the library's issues carrying `[reports] collecting_label` updated since `since`, open or closed, pull
+    requests left out, ''), or ([], why not): one listing, at most MAX_COLLECTING issues."""
+    try:
+        data = ctx.gh.api(f"repos/{library}/issues?" + urlencode({
+            "labels": ctx.cfg.reports.collecting_label, "state": "all", "since": f"{since}T00:00:00Z",
+            "per_page": MAX_COLLECTING + 1}))
+    except GHError as exc:
+        return [], f"the collecting issues could not be listed ({str(exc).splitlines()[0][:120]})"
+    if not isinstance(data, list):
+        return [], "the collecting issues could not be listed (no list of issues)"
+    if len(data) > MAX_COLLECTING:
+        return [], f"more than {MAX_COLLECTING} issues carry the collecting label"
+    return [int(i["number"]) for i in data if isinstance(i, dict) and "pull_request" not in i], ""
+
+
+def issue_comments(ctx, library: str, number: int, since: str) -> tuple[list[dict], str]:
+    """(the comments of issue `number` created or updated since `since`, ''), or ([], why not)."""
     items = []
     for page in range(1, PAGES + 1):
         try:
-            data = ctx.gh.api(f"{path}?" + urlencode({"since": f"{since}T00:00:00Z", "per_page": 100, "page": page}))
+            data = ctx.gh.api(f"repos/{library}/issues/{number}/comments?"
+                              + urlencode({"since": f"{since}T00:00:00Z", "per_page": 100, "page": page}))
         except GHError as exc:
-            return [], f"the collecting issue could not be read ({str(exc).splitlines()[0][:120]})"
+            return [], f"collecting issue #{number} could not be read ({str(exc).splitlines()[0][:120]})"
         if not isinstance(data, list):
-            return [], "the collecting issue could not be read (no list of comments)"
+            return [], f"collecting issue #{number} could not be read (no list of comments)"
         items += data
         if len(data) < 100:
             return items, ""
-    return [], f"more than {PAGES * 100} comments on the collecting issue in {ctx.cfg.reports.lookback_days} days"
+    return [], f"more than {PAGES * 100} comments on collecting issue #{number} in {ctx.cfg.reports.lookback_days} days"
 
 
 def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
@@ -271,9 +291,11 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     # (source link, text, the merge commit or '' for a comment on the collecting issue)
     entries = [(source(c), str((c.get("commit") or {}).get("message") or ""), str(c.get("html_url") or ""))
                for c in items]
-    if r.collecting_issue:
-        comments, why = collected(ctx, library, since)
-        out += [f"reports: {why}; nothing done for the collecting issue this run"] if why else []
+    numbers, why = collecting_issues(ctx, library, since) if r.collecting_label else ([], "")
+    out += [f"reports: {why}; nothing done for the collecting issues this run"] if why else []
+    for number in numbers:
+        comments, why = issue_comments(ctx, library, number, since)
+        out += [f"reports: {why}; nothing done for it this run"] if why else []
         for c in comments:
             who, assoc = (c.get("user") or {}).get("login") or "?", str(c.get("author_association") or "NONE")
             if assoc not in r.collecting_associations:
