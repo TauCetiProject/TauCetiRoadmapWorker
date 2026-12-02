@@ -15,7 +15,7 @@ from tauceti_roadmap_worker.board import Board, new_job
 from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.lanes import Context
 
-from .fakes import FakeBoard, FakeClaims, FakeIssuesGH, example_config, job_issue
+from .fakes import FakeBoard, FakeClaims, FakeIssuesGH, FakeTransport, example_config, job_issue
 
 SHA = "a" * 40
 LIBRARY = "https://github.com/TauCetiProject/TauCeti"
@@ -230,12 +230,12 @@ def comment(cid: int, body: str = BODY, assoc: str = "MEMBER", login: str = "tau
             "user": {"login": login}, "author_association": assoc}
 
 
-def context(gh, jobs=(), dry_run=False, **over):
+def context(gh, jobs=(), dry_run=False, transport=None, **over):
     cfg = example_config()
     cfg.reports.enabled = True
     for key, value in over.items():
         setattr(cfg.reports, key, value)
-    return SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), dry_run=dry_run)
+    return SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), dry_run=dry_run, transport=transport)
 
 
 NOW = dt.datetime(2026, 11, 24, 12, 0, tzinfo=dt.UTC)
@@ -546,3 +546,81 @@ def test_no_labelled_issue_is_quiet_and_too_many_do_nothing():
     assert out == ["reports: more than 5 issues carry the collecting label; nothing done for the collecting issues "
                    "this run", "reports: nothing new"]
     assert not any("/comments" in c for c in gh.calls)
+
+
+# --- collecting issues on Forgejo ------------------------------------------------------------------------------
+
+FORGEJO_BASE = "https://git.taucetiproject.org"
+FORGEJO_API = f"{FORGEJO_BASE}/api/v1/repos/TauCetiProject/TauCeti"
+
+
+def forgejo(issues=(), threads=None) -> FakeTransport:
+    """The Forgejo instance: its labelled issues (`issues`: numbers, or dicts; None: the listing fails) and
+    each one's comments (`threads`: number -> comments)."""
+    t = FakeTransport()
+    listing = (f"{FORGEJO_API}/issues?type=issues&state=all&since=2026-11-21T00%3A00%3A00Z&labels={LABEL}"
+               "&limit=6")
+    if issues is not None:
+        t.add(listing, json.dumps([i if isinstance(i, dict) else {"number": i} for i in issues]).encode())
+    for number, comments in (threads or {}).items():
+        t.add(f"{FORGEJO_API}/issues/{number}/comments?since=2026-11-21T00%3A00%3A00Z", json.dumps(comments).encode())
+    return t
+
+
+def fcomment(cid: int, number: int, body: str = BODY, login: str = "frederic-mahe-bot") -> dict:
+    return {"id": cid, "html_url": f"{FORGEJO}/issues/{number}#issuecomment-{cid}", "body": body,
+            "user": {"login": login, "restricted": False}}
+
+
+def test_a_comment_on_a_forgejo_collecting_issue_files_a_job_marked_unreviewed():
+    t = forgejo([5], {5: [fcomment(1, 5)]})
+    ctx = context(ReportsGH([], issues=[]), transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE)
+    reports.sync_reports(ctx, now=NOW)
+    [(job, _s, preamble)] = ctx.board.created
+    assert job.inputs["sources"] == [f"{FORGEJO}/issues/5#issuecomment-1"] and job.inputs["via"] == "collecting-issue"
+    assert reports.UNREVIEWED in preamble
+
+
+def test_the_forgejo_logins_narrow_who_counts():
+    t = forgejo([5], {5: [fcomment(1, 5, login="Stranger"), fcomment(2, 5, body=marker(anchor="diagonal chains"),
+                                                                     login="Bot-1")]})
+    ctx = context(ReportsGH([], issues=[]), transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE,
+                  forgejo_logins=["bot-1"])
+    out = reports.sync_reports(ctx, now=NOW)
+    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{FORGEJO}/issues/5#issuecomment-2"]]
+    assert (f"reports: {FORGEJO}/issues/5#issuecomment-1: Stranger (not in forgejo_logins) is not an accepted "
+            "author; not read") in out
+
+
+def test_a_forgejo_rotation_reads_both_issues_and_never_a_pull_request():
+    t = forgejo([7, {"number": 6, "state": "closed"}, {"number": 8, "pull_request": {"merged": False}}],
+                {7: [fcomment(1, 7)], 6: [fcomment(2, 6, body=marker(anchor="diagonal chains"))],
+                 8: [fcomment(3, 8, body=marker(anchor="rank one are equivalent"))]})
+    ctx = context(ReportsGH([], issues=[]), transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE)
+    reports.sync_reports(ctx, now=NOW)
+    assert sorted(j.inputs["sources"][0] for j, _s, _p in ctx.board.created) == [
+        f"{FORGEJO}/issues/6#issuecomment-2", f"{FORGEJO}/issues/7#issuecomment-1"]
+    assert not any("/issues/8/" in u for u in t.requests)
+
+
+def test_forgejo_failing_leaves_the_other_sources_working_and_no_option_reads_nothing():
+    gh = ReportsGH([item(1)], comments=[comment(2, body=marker(anchor="diagonal chains"))])
+    t = forgejo(None)
+    ctx = context(gh, transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert sorted(j.inputs["sources"][0] for j, _s, _p in ctx.board.created) == [
+        f"{LIBRARY}/issues/{ISSUE}#issuecomment-2", f"{LIBRARY}/pull/1"]
+    assert any(line.startswith(f"reports: Forgejo: {FORGEJO_API}/issues?") and "(HTTP 404)" in line for line in out)
+    t = forgejo([5], {5: [fcomment(1, 5)]})
+    reports.sync_reports(context(ReportsGH([], issues=[]), transport=t, collecting_label=LABEL), now=NOW)
+    reports.sync_reports(context(ReportsGH([], issues=[]), transport=t, forgejo=FORGEJO_BASE), now=NOW)
+    assert t.requests == []
+
+
+def test_a_report_on_both_forges_issues_is_one_job_with_two_sources():
+    t = forgejo([5], {5: [fcomment(1, 5)]})
+    ctx = context(ReportsGH([], comments=[comment(9)]), transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE)
+    reports.sync_reports(ctx, now=NOW)
+    [(job, _s, _p)] = ctx.board.created
+    assert job.inputs["sources"] == [f"{LIBRARY}/issues/{ISSUE}#issuecomment-9", f"{FORGEJO}/issues/5#issuecomment-1"]
+    assert ctx.board.posted == [(job.number, f"Reported again in {FORGEJO}/issues/5#issuecomment-1.")]

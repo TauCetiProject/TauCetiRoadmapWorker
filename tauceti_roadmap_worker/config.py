@@ -449,6 +449,12 @@ class Reports:
     # The label of the library's collecting issues (empty: none), where a worker whose round opened no pull
     # request comments its report, and the author associations whose comments there count.
     collecting_label: str = ""
+    # The library's Forgejo instance (its https base URL; empty: not read) and repository there (empty: the
+    # same OWNER/NAME), whose issues with `collecting_label` are read too. Forgejo has no author association:
+    # every account's comment counts (the instance's registration is closed), or only these logins when listed.
+    forgejo: str = ""
+    forgejo_repository: str = ""
+    forgejo_logins: list[str] = field(default_factory=list)
     collecting_associations: list[str] = field(default_factory=lambda: ["OWNER", "MEMBER", "COLLABORATOR",
                                                                         "CONTRIBUTOR"])
 
@@ -716,6 +722,10 @@ def validate(cfg: Config) -> None:
         problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
     if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
         problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
+    if cfg.reports.forgejo and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/?", cfg.reports.forgejo):
+        problems.append("reports.forgejo must be the https base URL of a Forgejo instance")
+    if cfg.reports.forgejo_repository and not REPO_RE.match(cfg.reports.forgejo_repository):
+        problems.append(f"reports.forgejo_repository must be OWNER/NAME, got {cfg.reports.forgejo_repository!r}")
     for assoc in cfg.reports.collecting_associations:
         if assoc not in ASSOCIATIONS:
             problems.append(f"reports.collecting_associations: unknown association {assoc!r} "

@@ -352,6 +352,13 @@ per_run = 5
 # rotated out), from these author associations only; such a job says it is unreviewed.
 collecting_label = ""
 collecting_associations = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]
+# The library's Forgejo instance (https base URL; empty: not read) and its repository there (empty: the
+# same OWNER/NAME). Its issues carrying `collecting_label` are read the same way, without a token. Forgejo
+# reports no author association: every account's comment counts, which relies on the instance's
+# registration being closed (re-check that); list logins here to count only theirs.
+forgejo = ""
+forgejo_repository = ""
+forgejo_logins = []
 
 [sources]
 # Hosts that are refused outright (pirate mirrors). The sandbox proxy refuses them as well, through

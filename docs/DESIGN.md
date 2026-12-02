@@ -207,9 +207,9 @@ checkout, submits a PR to the board, and the intake advances the state.
     repository's main and which the board has no REPORT job for; a further source of a report it has
     is noted once on that job. A worker whose round opened no pull request comments its report on the
     library's collecting issue, an issue carrying `[reports] collecting_label`; the comments of the
-    labelled issues are read the same way, from accepted author associations only, and their jobs say
-    the report is unreviewed. No lane takes these jobs yet: a person reads one, corrects the roadmap or
-    not, and closes it (OPERATORS.md, "Roadmap reports").
+    labelled issues on GitHub, and on the library's Forgejo instance when `[reports] forgejo` names it,
+    are read the same way, and their jobs say the report is unreviewed. No lane takes these jobs yet: a
+    person reads one, corrects the roadmap or not, and closes it (OPERATORS.md, "Roadmap reports").
 
 Lanes are the `work --only` kinds, so an operator can pin a worker to reviewing, to porting, or
 let `--loop` pick.

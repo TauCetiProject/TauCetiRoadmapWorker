@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from . import board, prbatch
+from . import board, fetcher, prbatch
 from .gh import GHError
 
 MARKER = "<!--tauceti-roadmap-report:v1 "
@@ -279,6 +279,39 @@ def issue_comments(ctx, library: str, number: int, since: str) -> tuple[list[dic
     return [], f"more than {PAGES * 100} comments on collecting issue #{number} in {ctx.cfg.reports.lookback_days} days"
 
 
+def forgejo_get(ctx, path: str, query: dict) -> tuple[list | None, str]:
+    """A JSON list from the Forgejo instance's API (`[reports] forgejo`; no token: the library is public)."""
+    r = ctx.cfg.reports
+    repo = r.forgejo_repository or r.library or ctx.cfg.repositories.library
+    url = f"{r.forgejo.rstrip('/')}/api/v1/repos/{repo}/{path}?{urlencode(query)}"
+    transport = getattr(ctx, "transport", None) or fetcher.UrllibTransport(timeout=60, max_bytes=20 << 20)
+    try:
+        got = transport.request(url, {"Accept": "application/json"})
+        data = json.loads(got.body.decode("utf-8")) if got.status == 200 else None
+    except (fetcher.FetchError, ValueError) as exc:
+        return None, f"{url} could not be read ({str(exc)[:120]})"
+    if not isinstance(data, list):
+        return None, f"{url} could not be read ({f'HTTP {got.status}' if got.status != 200 else 'not a list'})"
+    return data, ""
+
+
+def forgejo_collecting_issues(ctx, since: str) -> tuple[list[int], str]:
+    """As `collecting_issues`, on the Forgejo instance (`type=issues` leaves pull requests out)."""
+    data, why = forgejo_get(ctx, "issues", {"type": "issues", "state": "all", "since": f"{since}T00:00:00Z",
+                                           "labels": ctx.cfg.reports.collecting_label, "limit": MAX_COLLECTING + 1})
+    if why or len(data) > MAX_COLLECTING:
+        return [], why or f"more than {MAX_COLLECTING} issues carry the collecting label"
+    return [int(i["number"]) for i in data if isinstance(i, dict) and not i.get("pull_request")], ""
+
+
+def forgejo_issue_comments(ctx, number: int, since: str) -> tuple[list[dict], str]:
+    """As `issue_comments`, on the Forgejo instance (one read: its comment listing is not paged)."""
+    data, why = forgejo_get(ctx, f"issues/{number}/comments", {"since": f"{since}T00:00:00Z"})
+    if why or len(data) > PAGES * 100:
+        return [], why or f"more than {PAGES * 100} comments on collecting issue #{number}"
+    return data, ""
+
+
 def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     """`board sync`: file the library's new roadmap reports as REPORT jobs (module doc)."""
     cfg, r = ctx.cfg, ctx.cfg.reports
@@ -291,17 +324,28 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
     # (source link, text, the merge commit or '' for a comment on the collecting issue)
     entries = [(source(c), str((c.get("commit") or {}).get("message") or ""), str(c.get("html_url") or ""))
                for c in items]
-    numbers, why = collecting_issues(ctx, library, since) if r.collecting_label else ([], "")
-    out += [f"reports: {why}; nothing done for the collecting issues this run"] if why else []
-    for number in numbers:
-        comments, why = issue_comments(ctx, library, number, since)
-        out += [f"reports: {why}; nothing done for it this run"] if why else []
-        for c in comments:
-            who, assoc = (c.get("user") or {}).get("login") or "?", str(c.get("author_association") or "NONE")
-            if assoc not in r.collecting_associations:
-                out.append(f"reports: {c.get('html_url')}: {who} ({assoc}) is not an accepted author; not read")
-            else:
-                entries.append((str(c.get("html_url") or ""), str(c.get("body") or ""), ""))
+    # Each forge's collecting issues: (log prefix, list them, read one's comments, why a comment does not count).
+    logins = {x.lower() for x in r.forgejo_logins}
+    forges = [("", lambda: collecting_issues(ctx, library, since), lambda n: issue_comments(ctx, library, n, since),
+               lambda c: "" if c.get("author_association") in r.collecting_associations
+               else str(c.get("author_association") or "NONE"))]
+    if r.forgejo:
+        forges.append(("Forgejo: ", lambda: forgejo_collecting_issues(ctx, since),
+                       lambda n: forgejo_issue_comments(ctx, n, since),
+                       lambda c: "" if not logins or str((c.get("user") or {}).get("login")).lower() in logins
+                       else "not in forgejo_logins"))
+    for forge, listing, comments_of, refused in forges if r.collecting_label else []:
+        numbers, why = listing()
+        out += [f"reports: {forge}{why}; nothing done for the collecting issues this run"] if why else []
+        for number in numbers:
+            comments, why = comments_of(number)
+            out += [f"reports: {forge}{why}; nothing done for it this run"] if why else []
+            for c in comments:
+                who, no = (c.get("user") or {}).get("login") or "?", refused(c)
+                if no:
+                    out.append(f"reports: {c.get('html_url')}: {who} ({no}) is not an accepted author; not read")
+                else:
+                    entries.append((str(c.get("html_url") or ""), str(c.get("body") or ""), ""))
     jobs = ctx.board.kind_jobs("report")
     found = {report_of(j).identity: j for j in sorted(jobs, key=lambda j: j.number) if report_of(j)}
     rounds = {}

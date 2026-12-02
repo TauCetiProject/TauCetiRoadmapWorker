@@ -2102,6 +2102,20 @@ open a new issue, give it the label, and close the old one (keeping its label). 
 read until it has gone `lookback_days` without an update, so reports posted just before the rotation
 are not lost; workers find the open issue with the label.
 
+Rounds that work on the library's Forgejo instance report the same way on a collecting issue there.
+To turn this on, create a label of the same name on the Forgejo repository, open an issue there, apply
+the label, and set `[reports] forgejo` to the instance's https base URL (`forgejo_repository` only when
+the repository's OWNER/NAME differs from the library's on GitHub). Every `board sync` then also lists
+that repository's issues with the label (`type=issues`, so pull requests are left out; at most 5) and
+reads their comments edited within the window, without a token, through the same pipeline; rotation
+works as on GitHub. Forgejo reports no author association, so on Forgejo every account's comment
+counts. That rests on two things: only people with write access can apply the label, and the
+instance's registration is closed, so every account is one the project provisioned. Re-check the
+second whenever the instance's sign-up settings change (an external login that creates accounts
+counts as open registration); to narrow it, list the logins that may report in `forgejo_logins`. A
+Forgejo read that fails is logged and skips that source for the run; the commit search and the GitHub
+issues go on.
+
 No worker lane takes REPORT jobs yet. A person reads the job, checks the statement against the
 roadmap and the cited declarations, and either corrects the roadmap with a pull request on the
 roadmap repository or decides the report is wrong, then closes the issue with a comment saying
@@ -2248,6 +2262,9 @@ reach) is not built yet.
 * **The configuration and the prompts** are CODEOWNERS-protected; changes go through review.
 
 ## Known limits of this version
+
+* Comments on a Forgejo collecting issue count from any account unless `[reports] forgejo_logins` lists
+  some: this assumes the instance's registration stays closed (see "Roadmap reports").
 
 * The harness runs standalone; running the lanes as TauCetiWorker `only=` kinds, with its quota
   pacing, dashboard and Bubble sandbox, is the intended integration.
