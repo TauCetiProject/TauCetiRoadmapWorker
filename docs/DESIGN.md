@@ -205,8 +205,10 @@ checkout, submits a PR to the board, and the intake advances the state.
     commits of main of the last few days (one search, no stored mark) and files a
     `REPORT-<Leaf>~k` job for each report whose anchor is in the named file on the roadmap
     repository's main and which the board has no REPORT job for; a further source of a report it has
-    is noted once on that job. No lane takes these jobs yet: a person reads one, corrects the roadmap
-    or not, and closes it (OPERATORS.md, "Roadmap reports").
+    is noted once on that job. A worker whose round opened no pull request comments its report on one
+    collecting issue of the library (`[reports] collecting_issue`); those comments are read the same way,
+    from accepted author associations only, and their jobs say the report is unreviewed. No lane takes
+    these jobs yet: a person reads one, corrects the roadmap or not, and closes it (OPERATORS.md, "Roadmap reports").
 
 Lanes are the `work --only` kinds, so an operator can pin a worker to reviewing, to porting, or
 let `--loop` pick.

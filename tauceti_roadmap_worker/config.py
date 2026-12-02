@@ -446,6 +446,11 @@ class Reports:
     library: str = ""                 # the library on GitHub (empty: `[repositories] library`)
     lookback_days: int = 3            # commits of main made this many days back are read, every run
     per_run: int = 5                  # REPORT jobs filed per run; the rest by later runs
+    # The library's collecting issue (0: none), where a worker whose round opened no pull request comments its
+    # report, and the author associations whose comments there count.
+    collecting_issue: int = 0
+    collecting_associations: list[str] = field(default_factory=lambda: ["OWNER", "MEMBER", "COLLABORATOR",
+                                                                        "CONTRIBUTOR"])
 
 
 @dataclass
@@ -709,8 +714,12 @@ def validate(cfg: Config) -> None:
         problems.append("prreview.parent_roadmaps must list roadmap folder names")
     if cfg.reports.library and not REPO_RE.match(cfg.reports.library):
         problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
-    if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
-        problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
+    if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0 or cfg.reports.collecting_issue < 0:
+        problems.append("reports.lookback_days must be at least 1, reports.per_run and collecting_issue 0 or more")
+    for assoc in cfg.reports.collecting_associations:
+        if assoc not in ASSOCIATIONS:
+            problems.append(f"reports.collecting_associations: unknown association {assoc!r} "
+                            f"(known: {', '.join(ASSOCIATIONS)})")
     if cfg.worker.idle_seconds < 30:
         problems.append("worker.idle_seconds must be at least 30")
     if cfg.worker.writes_per_minute < 0 or cfg.worker.writes_per_hour < 0:

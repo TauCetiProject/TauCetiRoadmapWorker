@@ -2077,6 +2077,21 @@ a REPORT job for (the same roadmap, file and anchor, open or closed) gets one no
 the new source, and nothing else. A marker that is not valid, or whose anchor main does not hold, is
 logged and skipped.
 
+A worker whose round ends with no pull request, because the statement it was given is wrong, has no
+description to carry its report. It comments the same `### Roadmap report` section and marker on one
+standing issue of the library instead (workers cannot post on the board). To turn this on, open that
+issue on the library by hand and put its number in `[reports] collecting_issue`. Every `board sync`
+then also reads the issue's comments created or edited in the last `lookback_days` days (at most 300;
+a read that fails or overflows is logged and skips this source for the run, never the commit
+search). Only comments whose author association is in `collecting_associations` count (default
+`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`: anyone can comment on a public issue); any other
+is logged and skipped. A comment's report goes through the same checks, with the comment's link as
+its source. Its job says, in its body, that the report comes from a round that opened no pull request
+and that nothing in it has been reviewed, and its spec records `via = "collecting-issue"`. A report
+seen both in a merged commit and on the issue is one job with two sources: the body is the one written
+when the job was filed, and the later source gets the usual one-line note. An edited comment is read
+again and changes nothing.
+
 No worker lane takes REPORT jobs yet. A person reads the job, checks the statement against the
 roadmap and the cited declarations, and either corrects the roadmap with a pull request on the
 roadmap repository or decides the report is wrong, then closes the issue with a comment saying

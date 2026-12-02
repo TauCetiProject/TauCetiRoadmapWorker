@@ -345,6 +345,12 @@ library = ""
 lookback_days = 3
 # REPORT jobs filed per run; the rest are filed by later runs.
 per_run = 5
+# The number of a standing issue on the library (0: none) where a worker whose round opened no pull
+# request comments its report (the same `### Roadmap report` section and marker). `board sync` reads its
+# comments updated within `lookback_days`, from these author associations only; such a job says it is
+# unreviewed.
+collecting_issue = 0
+collecting_associations = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]
 
 [sources]
 # Hosts that are refused outright (pirate mirrors). The sandbox proxy refuses them as well, through

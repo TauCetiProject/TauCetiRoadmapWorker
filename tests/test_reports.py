@@ -180,8 +180,9 @@ class ReportsGH:
     """GitHub for the step: the commit search of the library, the content branch's ref and the roadmap's files
     by GraphQL blobs."""
 
-    def __init__(self, search=(), files=None, incomplete=False):
+    def __init__(self, search=(), files=None, incomplete=False, comments=()):
         self.search, self.incomplete = list(search), incomplete
+        self.comments = None if comments is None else list(comments)
         self.files = dict(files if files is not None else {README: "intro\n- Two forms of rank one are equivalent\n"
                                                            "  iff their diagonal   chains are equal.\n"})
         self.calls: list[str] = []
@@ -192,6 +193,11 @@ class ReportsGH:
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             return {"total_count": len(self.search), "incomplete_results": self.incomplete,
                     "items": self.search[(page - 1) * 100:page * 100]}
+        if path.startswith(f"repos/TauCetiProject/TauCeti/issues/{ISSUE}/comments?"):
+            if self.comments is None:
+                raise GHError(f"GET {path}: HTTP 502")
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            return self.comments[(page - 1) * 100:page * 100]
         if path.endswith("/git/ref/heads/main"):
             return {"object": {"sha": "c" * 40, "type": "commit"}}
         raise GHError(f"GET {path}: not faked")
@@ -203,6 +209,15 @@ class ReportsGH:
             text = self.files.get(path)
             out[alias] = None if text is None else {"text": text, "isTruncated": False}
         return {"repository": out}
+
+
+ISSUE = 77
+
+
+def comment(cid: int, body: str = BODY, assoc: str = "MEMBER", login: str = "tauceti-ai-for-science") -> dict:
+    """A comment on the library's collecting issue, as GitHub lists it."""
+    return {"id": cid, "html_url": f"{LIBRARY}/issues/{ISSUE}#issuecomment-{cid}", "body": body,
+            "user": {"login": login}, "author_association": assoc}
 
 
 def context(gh, jobs=(), dry_run=False, **over):
@@ -331,8 +346,9 @@ def test_a_dry_run_writes_nothing():
 def test_a_search_that_is_not_whole_does_nothing(incomplete, count):
     gh = ReportsGH([item(i, body=marker(anchor="diagonal chains")) for i in range(count)], incomplete=incomplete)
     ctx = context(gh)
-    [line] = reports.sync_reports(ctx, now=NOW)
-    assert line.startswith("reports: ") and line.endswith("; nothing done this run")
+    line, nothing = reports.sync_reports(ctx, now=NOW)
+    assert line.startswith("reports: ") and line.endswith("; nothing done for the commits this run")
+    assert nothing == "reports: nothing new"
     assert ctx.board.created == [] and all(c.startswith("search/") for c in gh.calls)
 
 
@@ -340,8 +356,8 @@ def test_a_search_that_is_not_whole_does_nothing(incomplete, count):
 def test_three_full_pages_are_a_whole_search_only_when_nothing_is_left(count):
     gh = ReportsGH([item(i, body="no marker") for i in range(count)])
     out = reports.sync_reports(context(gh), now=NOW)
-    assert out == (["reports: more than 300 commits in 3 days; nothing done this run"] if count > 300
-                   else ["reports: nothing new"])
+    assert out == (["reports: more than 300 commits in 3 days; nothing done for the commits this run"] * (count > 300)
+                   + ["reports: nothing new"])
     assert len(gh.calls) == 3
 
 
@@ -353,7 +369,9 @@ def test_the_step_is_off_by_default_and_its_configuration_is_checked():
     text = (config.paths.HERE / "tauceti-roadmap.toml.example").read_text(encoding="utf-8")
     assert config.parse(text).reports.enabled is False
     for old, new, why in (('library = ""', 'library = "TauCeti"', "reports.library"),
-                          ("lookback_days = 3", "lookback_days = 0", "reports.lookback_days")):
+                          ("lookback_days = 3", "lookback_days = 0", "reports.lookback_days"),
+                          ('collecting_associations = ["OWNER"', 'collecting_associations = ["FRIEND"',
+                           "reports.collecting_associations: unknown association 'FRIEND'")):
         assert text.count(old) == 1
         with pytest.raises(config.ConfigError, match=why):
             config.parse(text.replace(old, new))
@@ -433,3 +451,58 @@ def test_the_origin_upkeep_leaves_report_jobs_alone():
     assert [jid for jid, _spec in fb.specs] == ["DESIGN-Foo"]
 
 
+
+
+# --- the collecting issue ------------------------------------------------------------------------------------
+
+def test_a_comment_on_the_collecting_issue_files_a_job_marked_unreviewed():
+    gh = ReportsGH([], comments=[comment(1), comment(2, body=marker(anchor="diagonal chains"), assoc="NONE",
+                                                              login="passer-by")])
+    ctx = context(gh, collecting_issue=ISSUE)
+    out = reports.sync_reports(ctx, now=NOW)
+    [(job, _state, preamble)] = ctx.board.created
+    url = f"{LIBRARY}/issues/{ISSUE}#issuecomment-1"
+    assert job.inputs["sources"] == [url] and job.inputs["via"] == "collecting-issue"
+    assert f"- Reported in {url}. {reports.UNREVIEWED}" in preamble and "@someone" in preamble
+    assert (f"reports: {LIBRARY}/issues/{ISSUE}#issuecomment-2: passer-by (NONE) is not an accepted author; "
+            "not read") in out
+    q = parse_qs(urlsplit(next(c for c in gh.calls if "/comments?" in c)).query)
+    assert q["since"] == ["2026-11-21T00:00:00Z"]
+    # An edited comment is listed again (the `since` filter is by update time): nothing more happens.
+    filed_job(ctx)
+    assert reports.sync_reports(ctx, now=NOW) == [out[0], "reports: nothing new"]
+    assert ctx.board.created == [] and ctx.board.posted == []
+
+
+@pytest.mark.parametrize("assoc, counts", [("OWNER", True), ("COLLABORATOR", True), ("CONTRIBUTOR", True),
+                                           ("FIRST_TIME_CONTRIBUTOR", False), ("NONE", False)])
+def test_only_the_accepted_associations_count(assoc, counts):
+    ctx = context(ReportsGH([], comments=[comment(1, assoc=assoc)]), collecting_issue=ISSUE)
+    reports.sync_reports(ctx, now=NOW)
+    assert len(ctx.board.created) == counts
+
+
+def test_a_report_filed_from_a_commit_and_repeated_on_the_issue_is_one_job_with_two_sources():
+    gh = ReportsGH([item(1)], comments=[])
+    ctx = context(gh, collecting_issue=ISSUE)
+    reports.sync_reports(ctx, now=NOW)
+    filed_job(ctx)
+    gh.comments = [comment(5, body="Again.\n" + marker() + "\n" + reports.MARKER + "{bad}-->")]
+    out = reports.sync_reports(ctx, now=NOW)
+    url = f"{LIBRARY}/issues/{ISSUE}#issuecomment-5"
+    job = ctx.board.jobs[0]
+    assert ctx.board.posted == [(job.number, f"Reported again in {url}.")] and ctx.board.created == []
+    assert job.inputs["sources"] == [f"{LIBRARY}/pull/1", url] and job.inputs["via"] == "commit"
+    assert f"reports: {url}: marker 2: not valid JSON; not read" in out
+
+
+def test_an_unreadable_collecting_issue_leaves_the_commits_working_and_off_reads_nothing():
+    gh = ReportsGH([item(1)], comments=None)
+    ctx = context(gh, collecting_issue=ISSUE)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert [j.inputs["sources"] for j, _s, _p in ctx.board.created] == [[f"{LIBRARY}/pull/1"]]
+    assert out[0].startswith("reports: the collecting issue could not be read (GET ")
+    assert out[0].endswith("; nothing done for the collecting issue this run")
+    gh = ReportsGH([], comments=[comment(1)])
+    reports.sync_reports(context(gh), now=NOW)
+    assert not any("/comments" in c for c in gh.calls)
