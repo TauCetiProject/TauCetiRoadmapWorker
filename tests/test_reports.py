@@ -624,3 +624,29 @@ def test_a_report_on_both_forges_issues_is_one_job_with_two_sources():
     [(job, _s, _p)] = ctx.board.created
     assert job.inputs["sources"] == [f"{LIBRARY}/issues/{ISSUE}#issuecomment-9", f"{FORGEJO}/issues/5#issuecomment-1"]
     assert ctx.board.posted == [(job.number, f"Reported again in {FORGEJO}/issues/5#issuecomment-1.")]
+
+
+@pytest.mark.parametrize("count", [299, 300, 301])
+def test_three_full_pages_of_comments_are_whole_only_when_nothing_is_left(count):
+    gh = ReportsGH([], comments=[comment(i, body="no marker") for i in range(count)])
+    out = reports.sync_reports(context(gh, collecting_label=LABEL), now=NOW)
+    over = [f"reports: more than 300 comments on collecting issue #{ISSUE} in 3 days; nothing done for it this run"]
+    assert out == over * (count > 300) + ["reports: nothing new"]
+
+
+@pytest.mark.parametrize("count", [300, 301])
+def test_a_forgejo_issue_of_exactly_300_comments_is_whole(count):
+    t = forgejo([5], {5: [fcomment(i, 5, body="no marker") for i in range(count)]})
+    ctx = context(ReportsGH([], issues=[]), transport=t, collecting_label=LABEL, forgejo=FORGEJO_BASE)
+    out = reports.sync_reports(ctx, now=NOW)
+    assert out == ["reports: Forgejo: more than 300 comments on collecting issue #5; nothing done for it this run"] * (
+        count > 300) + ["reports: nothing new"]
+
+
+@pytest.mark.parametrize("count", [5, 6])
+def test_five_labelled_issues_are_read_and_six_are_too_many(count):
+    gh = ReportsGH([], issues=[{"number": n, "state": "open"} for n in range(count)])
+    out = reports.sync_reports(context(gh, collecting_label=LABEL), now=NOW)
+    assert ("reports: more than 5 issues carry the collecting label; nothing done for the collecting issues this run"
+            in out) is (count > 5)
+    assert sum("/comments?" in c for c in gh.calls) == (5 if count == 5 else 0)

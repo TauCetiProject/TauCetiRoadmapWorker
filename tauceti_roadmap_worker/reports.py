@@ -263,9 +263,10 @@ def collecting_issues(ctx, library: str, since: str) -> tuple[list[int], str]:
 
 
 def issue_comments(ctx, library: str, number: int, since: str) -> tuple[list[dict], str]:
-    """(the comments of issue `number` created or updated since `since`, ''), or ([], why not)."""
+    """(the comments of issue `number` created or updated since `since`, ''), or ([], why not). After PAGES full
+    pages, one more read tells a whole listing (an empty page) from an overflow."""
     items = []
-    for page in range(1, PAGES + 1):
+    for page in range(1, PAGES + 2):
         try:
             data = ctx.gh.api(f"repos/{library}/issues/{number}/comments?"
                               + urlencode({"since": f"{since}T00:00:00Z", "per_page": 100, "page": page}))
@@ -273,6 +274,8 @@ def issue_comments(ctx, library: str, number: int, since: str) -> tuple[list[dic
             return [], f"collecting issue #{number} could not be read ({str(exc).splitlines()[0][:120]})"
         if not isinstance(data, list):
             return [], f"collecting issue #{number} could not be read (no list of comments)"
+        if page > PAGES and data:
+            break
         items += data
         if len(data) < 100:
             return items, ""
