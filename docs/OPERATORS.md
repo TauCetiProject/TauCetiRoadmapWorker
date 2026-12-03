@@ -1770,6 +1770,8 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # roadmap folder and new head of every open roadmap
                                                    # PR, ai-found-no-errors upkeep;
                                                    # the errata register (submitted ERRATA jobs → done)
+                                                   # with [reports] enabled: REPORT jobs from the
+                                                   # roadmap reports in the commits of the library's main
 tauceti-roadmap --conf $CONF board sync --prune-order --yes   # first remove from the merge order every
                                                    # roadmap on the content repository's main
 tauceti-roadmap --conf $CONF board intake --yes    # take in submissions (designs and packages stay open
@@ -2050,6 +2052,75 @@ in the state directory, and an intention a board job already names is never impo
 that file is lost. The intention's text is quoted into the job as data; the triage decides whether
 it asks for a new roadmap, a Part II, or is owned already.
 
+### Roadmap reports
+
+A Tau Ceti worker that finds a roadmap statement wrong (false, missing a hypothesis, a pinned
+`Suggested.lean` statement it cannot prove, ...) says so in its library pull request: a `### Roadmap
+report` section and a marker `<!--tauceti-roadmap-report:v1 {...}-->` naming the roadmap, the file, the
+roadmap commit it read, a verbatim anchor, the kind and the Tau Ceti declarations that refute or
+replace the statement.
+
+A pull request merged on either forge, GitHub or Forgejo, lands on the library's one `main` as a
+single commit whose message carries its description, markers included, and a `Source-PR:` trailer
+naming it. With `[reports] enabled = true`, every `board sync` runs one GitHub commit search on that
+main for the marker, for commits made in the last `lookback_days` days (default 3, so a run every day
+or two misses nothing; a merge-queue commit is dated when the queue made it, which can be a little
+before it lands, and three days cover that). Being on main is the merge, so nothing else is checked.
+It keeps no state. A search GitHub marks incomplete, or one with more than 300 results, files nothing
+that run (logged). A report's source is the pull request its commit's `Source-PR:` trailer names (a
+GitHub or Forgejo link), or the commit when it has none. The worker's account is the commit message's
+`### Roadmap report` section, up to the next heading, marker, signature or trailer. For each valid
+marker whose anchor is in the named file on the roadmap repository's main (active or completed
+directory), the board files a `REPORT-<Leaf>~k` job, at most `per_run` a run, with the report's
+fields, the source link and the worker's own account quoted as data. A report the board already has
+a REPORT job for (the same roadmap, file and anchor, open or closed) gets one note on that job naming
+the new source, and nothing else. A marker that is not valid, or whose anchor main does not hold, is
+logged and skipped.
+
+A worker whose round ends with no pull request, because the statement it was given is wrong, has no
+description to carry its report. It comments the same `### Roadmap report` section and marker on the
+library's collecting issue instead (workers cannot post on the board). An issue is a collecting issue
+because it carries a label, and only people with triage rights on the library can apply one, so nobody
+else can make one. To turn this on, create the label on the library (`roadmap-reports`, say), open an
+issue that tells workers what to post, apply the label to it, and put the label's name in `[reports]
+collecting_label`. Every `board sync` then lists the library's issues carrying the label, open or
+closed, updated in the last `lookback_days` days (pull requests with it are ignored), and reads each
+one's comments created or edited in that window. At most 5 issues and 300 comments an issue are read;
+a listing that fails or finds more issues does nothing for this source that run, an issue whose
+comments cannot be read is skipped that run, and the commit search goes on either way (all logged).
+Only comments whose author association is in `collecting_associations` count (default `OWNER`,
+`MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`: anyone can comment on a public issue); any other is logged and
+skipped. A comment's report goes through the same checks, with the comment's link as its source. Its
+job says, in its body, that the report comes from a round that opened no pull request and that nothing
+in it has been reviewed, and its spec records `via = "collecting-issue"`. A report seen both in a merged
+commit and on an issue is one job with two sources: the body is the one written when the job was
+filed, and the later source gets the usual one-line note. An edited comment is read again and changes
+nothing.
+
+GitHub limits how many comments one issue holds. When the collecting issue nears that limit, rotate:
+open a new issue, give it the label, and close the old one (keeping its label). The old issue is still
+read until it has gone `lookback_days` without an update, so reports posted just before the rotation
+are not lost; workers find the open issue with the label.
+
+Rounds that work on the library's Forgejo instance report the same way on a collecting issue there.
+To turn this on, create a label of the same name on the Forgejo repository, open an issue there, apply
+the label, and set `[reports] forgejo` to the instance's https base URL (`forgejo_repository` only when
+the repository's OWNER/NAME differs from the library's on GitHub). Every `board sync` then also lists
+that repository's issues with the label (`type=issues`, so pull requests are left out; at most 5) and
+reads their comments edited within the window, without a token, through the same pipeline; rotation
+works as on GitHub. Forgejo reports no author association, so on Forgejo every account's comment
+counts. That rests on two things: only people with write access can apply the label, and the
+instance's registration is closed, so every account is one the project provisioned. Re-check the
+second whenever the instance's sign-up settings change (an external login that creates accounts
+counts as open registration); to narrow it, list the logins that may report in `forgejo_logins`. A
+Forgejo read that fails is logged and skips that source for the run; the commit search and the GitHub
+issues go on.
+
+No worker lane takes REPORT jobs yet. A person reads the job, checks the statement against the
+roadmap and the cited declarations, and either corrects the roadmap with a pull request on the
+roadmap repository or decides the report is wrong, then closes the issue with a comment saying
+which. The board never closes a REPORT job itself and never decides that a report is fixed.
+
 ## The state directory
 
 `$TAUCETI_PROJECT_STATE`, else `$XDG_STATE_HOME/tauceti/projects/<project>/`, else
@@ -2191,6 +2262,9 @@ reach) is not built yet.
 * **The configuration and the prompts** are CODEOWNERS-protected; changes go through review.
 
 ## Known limits of this version
+
+* Comments on a Forgejo collecting issue count from any account unless `[reports] forgejo_logins` lists
+  some: this assumes the instance's registration stays closed (see "Roadmap reports").
 
 * The harness runs standalone; running the lanes as TauCetiWorker `only=` kinds, with its quota
   pacing, dashboard and Bubble sandbox, is the intended integration.

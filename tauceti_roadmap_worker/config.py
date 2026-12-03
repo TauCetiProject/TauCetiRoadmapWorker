@@ -438,6 +438,28 @@ class PRReview:
 
 
 @dataclass
+class Reports:
+    # Roadmap reports: the markers Tau Ceti workers leave in the library's pull requests when a roadmap
+    # statement is wrong, read from the commits that merged them into its main (either forge). With `enabled`,
+    # `board sync` files a REPORT job per new report (`reports.py`).
+    enabled: bool = False
+    library: str = ""                 # the library on GitHub (empty: `[repositories] library`)
+    lookback_days: int = 3            # commits of main made this many days back are read, every run
+    per_run: int = 5                  # REPORT jobs filed per run; the rest by later runs
+    # The label of the library's collecting issues (empty: none), where a worker whose round opened no pull
+    # request comments its report, and the author associations whose comments there count.
+    collecting_label: str = ""
+    # The library's Forgejo instance (its https base URL; empty: not read) and repository there (empty: the
+    # same OWNER/NAME), whose issues with `collecting_label` are read too. Forgejo has no author association:
+    # every account's comment counts (the instance's registration is closed), or only these logins when listed.
+    forgejo: str = ""
+    forgejo_repository: str = ""
+    forgejo_logins: list[str] = field(default_factory=list)
+    collecting_associations: list[str] = field(default_factory=lambda: ["OWNER", "MEMBER", "COLLABORATOR",
+                                                                        "CONTRIBUTOR"])
+
+
+@dataclass
 class Worker:
     # Seconds a `--loop` worker sleeps when no job is eligible; every poll is a board listing on the
     # operator's GitHub quota. After a failure, and once the board answers a job the worker parked
@@ -507,6 +529,7 @@ class Config:
     claims: Claims = field(default_factory=Claims)
     review: Review = field(default_factory=Review)
     prreview: PRReview = field(default_factory=PRReview)
+    reports: Reports = field(default_factory=Reports)
     path: str = ""
     warnings: list[str] = field(default_factory=list)
     overlay_path: str = ""
@@ -695,6 +718,18 @@ def validate(cfg: Config) -> None:
     if any(not isinstance(a, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*(/[A-Z][A-Za-z0-9]*)*", a)
            for a in cfg.prreview.parent_roadmaps):
         problems.append("prreview.parent_roadmaps must list roadmap folder names")
+    if cfg.reports.library and not REPO_RE.match(cfg.reports.library):
+        problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
+    if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
+        problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
+    if cfg.reports.forgejo and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/?", cfg.reports.forgejo):
+        problems.append("reports.forgejo must be the https base URL of a Forgejo instance")
+    if cfg.reports.forgejo_repository and not REPO_RE.match(cfg.reports.forgejo_repository):
+        problems.append(f"reports.forgejo_repository must be OWNER/NAME, got {cfg.reports.forgejo_repository!r}")
+    for assoc in cfg.reports.collecting_associations:
+        if assoc not in ASSOCIATIONS:
+            problems.append(f"reports.collecting_associations: unknown association {assoc!r} "
+                            f"(known: {', '.join(ASSOCIATIONS)})")
     if cfg.worker.idle_seconds < 30:
         problems.append("worker.idle_seconds must be at least 30")
     if cfg.worker.writes_per_minute < 0 or cfg.worker.writes_per_hour < 0:
