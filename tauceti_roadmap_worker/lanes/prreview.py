@@ -658,14 +658,20 @@ def merged_base(ctx: Context, job: Job) -> str:
 REPAIRED = ("repaired at", "answered the review")      # how `repair_steps` reports a repair that was answered
 
 def minor_note(record: dict) -> str:
-    """The reply's sentence on a review that ends with its repair (`carry_record`)."""
+    """The reply's paragraph on a review that ends with its repair (`carry_record`). It opens with the outcome,
+    in bold and naming the head: no review comment follows such a round, so without it the last verdict line
+    of the thread (often "CHANGES NEEDED") reads as where the review stands."""
     lines = record["lines"]
+    head = f"`{record['head'][:7]}`"
     what = (f"the repair changes {lines} line{'' if lines == 1 else 's'} of the folder" if record["head"] != record["from"]
             else "the answer changes nothing in the folder")
     if record.get("corrections"):
-        return (f"This review accepted the head; its small corrections are applied here and {what}, so the "
+        return (f"**Outcome of the AI review: accepted for this folder at {head}.** "
+                f"This review accepted the head; its small corrections are applied here and {what}, so the "
                 "acceptance carries to this head and no further review of this folder is filed for it.")
-    return f"Every finding of this review is P3 and {what}, so no further review of this folder is filed for this head."
+    return (f"**Outcome of the AI review: nothing is left open for this folder at {head}; this reply supersedes the "
+            "verdict line of the review above.** "
+            f"Every finding of this review is P3 and {what}, so no further review of this folder is filed for this head.")
 
 
 # The repair brief's paragraph after a review of a change (`remarks_brief`).

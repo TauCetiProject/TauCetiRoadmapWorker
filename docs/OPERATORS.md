@@ -1119,8 +1119,12 @@ lines of the folder, the worker writes `carried` into the review's verdict recor
 reviewed), `head` (the head the repair left), `findings`, `lines`, `folders` (the pull request's
 roadmap folders the push changed), `onto` (the head the repair was carried onto, when the pull
 request moved meanwhile) and `outside` (the push changed a file outside those folders: a merge of
-the base branch, a family index). The reply says so (`Every finding of this review is P3 and …, so
-no further review of this folder is filed for this head.`). `board sync` then counts the folder as
+the base branch, a family index). The reply says so, opening with the outcome in bold and the head
+it holds at (`**Outcome of the AI review: nothing is left open for this folder at …; this reply
+supersedes the verdict line of the review above.** Every finding of this review is P3 and …, so no
+further review of this folder is filed for this head.`), because no review comment follows such a
+round and the thread's last verdict line would otherwise read as the review's standing. `board sync`
+then counts the folder as
 settled at `head`: it files no review of it there, and no dispute round when the answer changed
 nothing. A folder settled at an earlier head (accepted there, or brought there by such a repair)
 stays settled across the P3-only repairs of the pull request's other folders that list neither it
