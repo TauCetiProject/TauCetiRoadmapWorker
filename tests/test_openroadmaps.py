@@ -73,6 +73,73 @@ def test_refresh_lists_open_roadmap_work_and_reuses_a_fresh_index(world):
     assert openroadmaps.rows(index)[0].startswith("#7  ThetaSeries (new)  @alice")
 
 
+def test_a_pull_request_whose_head_ref_github_lacks_is_left_out_not_fatal(world, monkeypatch):
+    cfg, gh = world
+    listing = gh.graphql
+
+    def with_a_headless_one(query, **variables):
+        data = listing(query, **variables)
+        nodes = data["repository"]["pullRequests"]["nodes"]
+        nodes.append({"number": 9, "title": "No head ref", "isDraft": False, "headRefOid": "0" * 40,
+                      "author": {"login": "dan"},
+                      "files": {"nodes": [{"path": "TauCetiRoadmap/Headless/README.md"}]}})
+        return data
+    monkeypatch.setattr(gh, "graphql", with_a_headless_one, raising=False)
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["prs"]] == [7] and index["unfetched"] == [9]
+    assert openroadmaps.read(cfg.state_dir(), index, openroadmaps.pr_ref(7), "ThetaSeries").startswith("# Roadmap: theta")
+    # Any other fetch failure still raises.
+    monkeypatch.setattr(gitops, "url", lambda repo: "/nonexistent/origin")
+    monkeypatch.setattr(openroadmaps, "mirror", lambda state: state / "fresh-mirror" / "content.git")
+    with pytest.raises(gitops.GitError):
+        openroadmaps.refresh(gh, cfg, force=True)
+
+
+def headless_pull_request(tmp_path, number, files):
+    """In the fixture's origin: a branch with `files`, and GitHub's test merge of it into main under
+    refs/pull/<number>/merge, with no refs/pull/<number>/head. Returns the head commit."""
+    origin = tmp_path / "origin"
+    main = git(origin, "rev-parse", "main").strip()
+    git(origin, "checkout", "-q", "-b", f"headless{number}", main)
+    head = commit(origin, files, f"headless {number}")
+    git(origin, "checkout", "-q", "--detach", main)
+    git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "test merge", head)
+    git(origin, "update-ref", f"refs/pull/{number}/merge", "HEAD")
+    git(origin, "checkout", "-q", "main")
+    return head
+
+
+def test_a_missing_head_ref_is_read_from_the_test_merge_when_it_has_the_listed_head(world, tmp_path, monkeypatch):
+    cfg, gh = world
+    files = {"TauCetiRoadmap/Headless/README.md": "# Roadmap: headless\n"}
+    head = headless_pull_request(tmp_path, 9, files)
+    listing = gh.graphql
+    listed_head = {"sha": head}
+
+    def with_the_headless_one(query, **variables):
+        data = listing(query, **variables)
+        data["repository"]["pullRequests"]["nodes"].append(
+            {"number": 9, "title": "No head ref", "isDraft": False, "headRefOid": listed_head["sha"],
+             "author": {"login": "dan"}, "files": {"nodes": [{"path": path} for path in files]}})
+        return data
+    monkeypatch.setattr(gh, "graphql", with_the_headless_one, raising=False)
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["prs"]] == [7, 9] and index["unfetched"] == []
+    assert openroadmaps.read(cfg.state_dir(), index, openroadmaps.pr_ref(9), "Headless") == "# Roadmap: headless\n"
+    mirror = openroadmaps.mirror(cfg.state_dir())
+    assert git(mirror, "for-each-ref", "--format=%(refname)", "refs/open-merge/") == ""        # the scratch ref is gone
+    # A test merge of another head than the one GitHub lists is not used: the pull request is left out.
+    listed_head["sha"] = "1" * 40
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["prs"]] == [7] and index["unfetched"] == [9]
+    # The read-only checkout of such a pull request comes from the same place.
+    dest = tmp_path / "checkout"
+    assert gitops.checkout_pr("o/r", dest, 9) == head
+    assert (dest / "TauCetiRoadmap/Headless/README.md").read_text() == "# Roadmap: headless\n"
+    with pytest.raises(gitops.GitError):
+        gitops.checkout_pr("o/r", dest, 99)                                                    # neither ref: still an error
+
+
 def test_grep_searches_open_heads_first_then_main(world):
     cfg, gh = world
     index = openroadmaps.refresh(gh, cfg)
@@ -228,3 +295,130 @@ def test_a_name_on_several_lines_is_reported_at_its_first(world):
     index = openroadmaps.refresh(gh, cfg)
     readme = "`Foo.made_up_name` here\nand `Foo.made_up_name` again\n"
     assert openroadmaps.name_problems(cfg.state_dir(), index, readme, "", set())[0].startswith("README 1: Foo.made_up_name")
+
+
+# --- aggregate pull requests: what they carry is found and read, and they stay out of `prs` ----------
+
+MEMBER_FOO = {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n### 1.1 Weil pairing\n",
+              "TauCetiRoadmap/Foo/Suggested.lean": "def foo : Nat := 0\n"}
+ONLY_BAR = {"TauCetiRoadmap/Fam/Bar/README.md": "# Roadmap: bar\n\n### 1.1 Weil pairing on curves\n",
+            "TauCetiRoadmap/Fam/Bar/Suggested.lean": "def bar : Nat := 0\n"}
+
+
+@pytest.fixture
+def aggregated(world, tmp_path, monkeypatch):
+    """The world, plus #12 by alice adding Foo, and the aggregate #99 by bob carrying Foo and the nested
+    Fam/Bar, whose own pull request was closed in the aggregate's favour (so only #99 carries Bar)."""
+    cfg, gh = world
+    origin = tmp_path / "origin"
+    git(origin, "checkout", "-q", "-b", "foo", "main")
+    foo = commit(origin, MEMBER_FOO, "foo")
+    git(origin, "update-ref", "refs/pull/12/head", foo)
+    git(origin, "checkout", "-q", "-b", "aggregate", "main")
+    whole = commit(origin, {**MEMBER_FOO, **ONLY_BAR}, "foo and bar")
+    git(origin, "update-ref", "refs/pull/99/head", whole)
+    git(origin, "checkout", "-q", "main")
+    listing = gh.graphql
+
+    def with_the_aggregate(query, **variables):
+        data = listing(query, **variables)
+        data["repository"]["pullRequests"]["nodes"] += [
+            {"number": 12, "title": "Foo", "isDraft": False, "headRefOid": foo, "author": {"login": "alice"},
+             "files": {"nodes": [{"path": p} for p in MEMBER_FOO]}},
+            {"number": 99, "title": "Foo and Bar in one piece", "isDraft": False, "headRefOid": whole,
+             "author": {"login": "bob"}, "files": {"nodes": [{"path": p} for p in {**MEMBER_FOO, **ONLY_BAR}]}}]
+        return data
+    monkeypatch.setattr(gh, "graphql", with_the_aggregate, raising=False)
+    cfg.prreview.aggregate_prs = [99]
+    return cfg, gh
+
+
+def test_an_aggregate_is_indexed_apart_and_what_it_alone_carries_is_found_and_read(aggregated):
+    cfg, gh = aggregated
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["prs"]] == [7, 12] and index["unfetched"] == []     # `prs` as before
+    [entry] = index["aggregates"]
+    assert entry["pr"] == 99 and entry["aggregate"] is True and entry["roadmaps"] == ["Foo", "Bar"]
+    assert entry["folders"]["Bar"] == "TauCetiRoadmap/Fam/Bar" and entry["adds"] == ["Foo", "Bar"]
+    mirror = openroadmaps.mirror(cfg.state_dir())
+    assert "refs/open/99" in git(mirror, "for-each-ref", "--format=%(refname)", "refs/open/").split()
+    # Where each roadmap can be read: main and the pull requests first, then the aggregate.
+    assert openroadmaps.sources_for(index, "Bar") == [("#99 (aggregate)", "refs/open/99")]
+    assert openroadmaps.sources_for(index, "Foo") == [("#12", "refs/open/12"), ("#99 (aggregate)", "refs/open/99")]
+    assert openroadmaps.sources_for(index, "Bar", aggregates=False) == []
+    # A nested roadmap only the aggregate carries is read in its folder there.
+    assert openroadmaps.read(cfg.state_dir(), index, "refs/open/99", "Bar").startswith("# Roadmap: bar")
+    assert openroadmaps.read(cfg.state_dir(), index, "refs/open/99", "Bar", "Suggested.lean") == "def bar : Nat := 0\n"
+    # The listing: one line for the aggregate after the others, Bar marked as carried only there.
+    lines = openroadmaps.rows(index)
+    assert lines[1].startswith("#12  Foo (new)  @alice") and len(lines) == 3
+    assert lines[2].startswith("#99 (aggregate)  Foo, Bar (only here)  @bob  ")
+    # grep: Bar is searched in the aggregate; Foo only in its member, so no hit is reported twice.
+    assert openroadmaps.grep(cfg.state_dir(), index, "Weil pairing", fixed=True) == [
+        "#12 Foo (@alice): TauCetiRoadmap/Foo/README.md:3: ### 1.1 Weil pairing",
+        "#99 (aggregate) Bar (@bob): TauCetiRoadmap/Fam/Bar/README.md:3: ### 1.1 Weil pairing on curves"]
+    # The resolver finds Bar and its ids and Lean names at the aggregate's head.
+    readme = "Bar §1.1 exists; Bar §9.9 does not.\nNames: `TauCetiRoadmap.Bar.bar`, `TauCetiRoadmap.Bar.nope`.\n"
+    assert openroadmaps.citation_problems(cfg.state_dir(), index, readme, own="Mine") == [
+        "1: Bar §9.9: Bar has no 9.9 (checked #99 (aggregate))"]
+    assert openroadmaps.name_problems(cfg.state_dir(), index, readme, "", None) == [
+        "README 2: TauCetiRoadmap.Bar.nope: not in Bar's Suggested.lean on main or at an open head"]
+    assert "2 open roadmap pull requests and 1 aggregate at their heads" in openroadmaps.report([], [], "", index, "x")
+
+
+def test_an_aggregate_whose_head_cannot_be_fetched_is_left_out(aggregated, monkeypatch):
+    cfg, gh = aggregated
+    listing = gh.graphql
+
+    def with_a_headless_aggregate(query, **variables):
+        data = listing(query, **variables)
+        data["repository"]["pullRequests"]["nodes"].append(
+            {"number": 98, "title": "Headless aggregate", "isDraft": False, "headRefOid": "0" * 40,
+             "author": {"login": "carol"}, "files": {"nodes": [{"path": "TauCetiRoadmap/Gone/README.md"}]}})
+        return data
+    monkeypatch.setattr(gh, "graphql", with_a_headless_aggregate, raising=False)
+    cfg.prreview.aggregate_prs = [98, 99]
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["aggregates"]] == [99] and index["unfetched"] == []
+    assert [p["pr"] for p in index["prs"]] == [7, 12]
+
+
+def test_no_aggregate_leaves_the_index_as_it_was(aggregated):
+    cfg, gh = aggregated
+    cfg.prreview.aggregate_prs = []
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    assert [p["pr"] for p in index["prs"]] == [7, 12, 99] and "aggregates" not in index
+    assert openroadmaps.sources_for(index, "Bar") == [("#99", "refs/open/99")]
+
+
+def test_the_command_lists_and_shows_what_an_aggregate_carries(aggregated, tmp_path, capsys):
+    from tauceti_roadmap_worker.board import new_job
+    from tauceti_roadmap_worker.lanes import base, lane_for
+    cfg, gh = aggregated
+    index = openroadmaps.refresh(gh, cfg, force=True)
+    conf = str(HERE / "tauceti-roadmap.toml.example")
+    assert cli.main(["--conf", conf, "roadmaps", "list"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("2 open roadmap pull requests and 1 aggregate (") and "#99 (aggregate)  Foo, Bar (only here)" in out
+    assert cli.main(["--conf", conf, "roadmaps", "show", "Bar"]) == 0
+    assert capsys.readouterr().out.startswith("<!-- Bar/README.md at #99 (aggregate) -->\n# Roadmap: bar")
+    assert cli.main(["--conf", conf, "roadmaps", "show", "Foo"]) == 0
+    assert capsys.readouterr().out.startswith("<!-- Foo/README.md at #12 -->")
+    assert cli.main(["--conf", conf, "roadmaps", "show", "Foo", "--pr", "99", "--file", "Suggested.lean"]) == 0
+    assert capsys.readouterr().out == "<!-- Foo/Suggested.lean at #99 (aggregate) -->\ndef foo : Nat := 0\n"
+    assert cli.main(["--conf", conf, "roadmaps", "grep", "curves"]) == 0
+    assert capsys.readouterr().out.startswith("#99 (aggregate) Bar (@bob): TauCetiRoadmap/Fam/Bar/README.md:3:")
+    with pytest.raises(SystemExit, match="no roadmap Bar on main"):     # overlap facts: per pull request
+        cli.main(["--conf", conf, "roadmaps", "overlaps", "Bar"])
+    # A brief whose index has an aggregate says how to read what it carries; one with none does not.
+    lane = lane_for(new_job("REV-PKG-Mine~2"))
+    ws = base.Workspace(job_dir=tmp_path / "j", scratch=tmp_path / "j" / "scratch", board=tmp_path, content=tmp_path,
+                        workdir=tmp_path, report=tmp_path / "r.md", branch="b", job_id="REV-PKG-Mine~2")
+
+    class Ctx:
+        def cli(self, *args):
+            return "tauceti-roadmap " + " ".join(args)
+    ws.extra["open_index"] = index
+    assert "listed as an aggregate carries roadmaps of a family in one piece" in lane.tools_text(Ctx(), ws)
+    ws.extra["open_index"] = {**index, "aggregates": []}
+    assert "aggregate" not in lane.tools_text(Ctx(), ws)

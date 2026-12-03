@@ -1,7 +1,7 @@
 import re
 import textwrap
 
-from tauceti_roadmap_worker import gates
+from tauceti_roadmap_worker import gates, overlaps
 from tauceti_roadmap_worker.gates import GateOptions, scan_folder
 
 from .fakes import example_config
@@ -141,6 +141,26 @@ def test_mechanical_agreement():
     empty = "/-! ## Layer 1: a -/\n\n/-! ## Layer 2: b -/\ntheorem t : True := trivial\n"
     assert [h.text for h in gates.empty_lean_sections(empty)] == ["Layer 1: a"]
     assert gates.round_labels("label continuation-2 and gate3") and not gates.round_labels("analytic continuation")
+
+
+def test_a_completed_item_names_the_library_declarations_that_realise_it():
+    # A roadmap keeps its completed items and names, on an `*In Tau Ceti:*` line, the pinned Tau Ceti's
+    # declarations that realise each one (prompts/sections/record.md). Those names share a namespace with
+    # Suggested.lean's declarations, so read as claims about Suggested.lean they were counted as missing.
+    item = ("### 1.2 Orders multiply\n\nProve that the order of a product of finite groups is the product of the "
+            "orders (Author, *Example Book*, Thm I.2.4, p. 25).\n")
+    realised = item + "*In Tau Ceti:* `Toy.order_prod`, `Toy.order_mul_comm`.\n"
+    readme = CLEAN_README.replace("### Dependencies", realised + "\n### Dependencies")
+    assert gates.readme_identifiers_missing(readme, CLEAN_LEAN) == []
+    assert scan_folder("Toy", readme, CLEAN_LEAN, opts()).ok
+    for label in ("**In Tau Ceti:**", "_In Tau Ceti_:", "Prove it. *In Tau Ceti:*"):
+        line = realised.replace("*In Tau Ceti:*", label)
+        assert gates.readme_identifiers_missing(CLEAN_README + line, CLEAN_LEAN) == [], label
+    # The same name in an API bullet is still a claim that Suggested.lean declares it.
+    bullet = readme + "\n- `Toy.order_prod` is multiplicative.\n"
+    assert gates.readme_identifiers_missing(bullet, CLEAN_LEAN) == ["Toy.order_prod"]
+    assert gates.readme_identifiers_missing(item + "In Tau Ceti we have `Toy.order_prod`.\n", CLEAN_LEAN) == \
+        ["Toy.order_prod"]
 
 
 def test_no_gate_asks_for_lean_counterparts_of_checks_or_counts_declarations():
@@ -311,6 +331,10 @@ def test_layer_ids():
     assert gates.scan_layer_ids(good) == []
     assert gates.scan_layer_ids("### L0A — sheaves\n\n### S1: the site\n") == []
     assert gates.scan_layer_ids("# Roadmap\n\nNo layers here.\n") == []
+    assert gates.readme_layers(bad + "\n## Layer 1: valuations again\n") == [
+        ("Layer 0 Discrete convexity", "Layer 0 Discrete convexity", 1), ("Layer 1", "Layer 1: valuations", 5),
+        ("Layer 2 Coefficients", "Layer 2 Coefficients, Gauss values", 7)]
+    assert gates.readme_layers("## Layer 3: rings (p odd)\n")[0][:2] == ("Layer 3", "Layer 3: rings")
     r = scan_folder("Toy", CLEAN_README.replace("## Layer 1: orders", "## Layer 1 orders"), CLEAN_LEAN, opts())
     assert r.counts["layer-ids"] == 1 and not r.ok, r.details
 
@@ -393,6 +417,34 @@ def test_strip_anchors_leaves_a_readme_without_tags_alone():
     assert fixed.text == text and fixed.removed == 0 and fixed.rewritten == 0
     wrapped = gates.strip_anchors('A <a id="t">Theorem</a> named.\n')
     assert wrapped.text == "A Theorem named.\n" and wrapped.removed == 1
+
+
+def test_an_anchor_tag_another_roadmap_links_to_is_kept():
+    # A revision renames `## A2. Schemes` to `## Layer 2: Schemes`; Beta, on main, links to the old id.
+    readme = ("# Alpha\n\n<a id=\"a2-schemes\"></a>\n\n## Layer 2: Schemes\n\nText.\n\n"
+              "<a id=\"nobody-links-here\"></a>\n\n### 2.1 Points\n\n<a id=\"layer-3-maps\"></a>\n\n## Layer 3: Maps\n\n"
+              "An inline <a id=\"a2-schemes\"></a> tag.\n\n```\n<a id=\"a2-schemes\"></a>\n```\n")
+    others = [("main", "Beta", "See [Alpha A2](../Alpha/README.md#a2-schemes) and [maps](../Alpha/README.md#layer-3-maps)."),
+              ("#7", "Gamma", "[points](../Alpha/README.md#Nobody-Links-Here-Either), [x](../Delta/README.md#nobody-links-here)"),
+              ("main", "Alpha", "[self](../Alpha/README.md#nobody-links-here)")]
+    linked = gates.linked_anchors("Alpha", others)
+    assert linked == {"a2-schemes", "layer-3-maps", "nobody-links-here-either"}       # its own links do not count
+    # A reference-style link names its target on a line of its own: it counts as the inline form does.
+    by_reference = [("main", "Beta", "See [Alpha A2][alpha].\n\n[alpha]: ../Alpha/README.md#a2-schemes\n[x]: <../Alpha/README.md#In-Angles>\n")]
+    assert gates.linked_anchors("Alpha", by_reference) == {"a2-schemes", "in-angles"}
+    assert gates.kept_anchor_lines(readme, gates.linked_anchors("Alpha", by_reference)) == {2}
+    pinned = [("main", "Beta", "[x]: https://github.com/someone/Fork/blob/5164eb00764fb2e/TauCetiRoadmap/Alpha/README.md#a2-schemes\n")]
+    assert gates.linked_anchors("Alpha", pinned) == set()                 # the file at one commit: nothing to keep
+    assert gates.kept_anchor_lines(readme, linked) == {2}
+    # Residue still: the tag nobody links to, the tag whose id the heading has anyway, the inline tag, the fenced one.
+    assert [h.line for h in gates.scan_process_residue(readme, linked)] == [9, 13, 17, 20]
+    assert len(gates.scan_process_residue(readme)) == 5                               # without the links: every tag
+    fixed = gates.strip_anchors(readme, linked)
+    assert fixed.removed == 4 and "<a id=\"a2-schemes\"></a>\n\n## Layer 2: Schemes" in fixed.text
+    assert "nobody-links-here" not in fixed.text and "<a id=\"layer-3-maps\">" not in fixed.text
+    assert gates.strip_anchors(readme).removed == 5                                    # without the links: every tag
+    opts = gates.GateOptions(open_readmes=others)
+    assert [h.line for h in gates.scan_folder("Alpha", readme, "import Mathlib\n", opts).details["residue"]] == [9, 13, 17, 20]
 
 
 def test_target_ids():
@@ -519,3 +571,22 @@ def test_a_stacked_pull_request_changes_only_its_own_folder_against_its_base(tmp
     problems, result = lane_gate.gate_problems(ctx, ws, "Child", "Child", opts())    # fetches the base first
     assert result.counts["outside-folder"] == 0 and not any(p.startswith("outside-folder") for p in problems)
     assert lane_base.pr_base(ctx, Workspace(**{**ws.__dict__, "extra": {}})) == "origin/main"
+
+
+def test_a_nested_roadmaps_link_to_its_parent_readme_is_read_as_a_link_to_the_parent():
+    # A roadmap below another linked `../README.md#m01-assets`; a revision of the parent renamed that heading, and
+    # neither the removals check nor the gate's kept anchors saw the link, because it names no folder.
+    child = ("See [M0.1](../README.md#m01-assets) and [the scope](./../README.md#scope).\n"
+             "[ref]: ../README.md#by-reference\n"
+             "[sib](../Sibling/README.md#s1) [self](README.md#x) [up](../../README.md#top)\n")
+    folders = {"TauCetiRoadmap/Alpha", "TauCetiRoadmap/Alpha/Child", "TauCetiRoadmap/Alpha/Sibling"}
+    named = overlaps.named_links(child, "TauCetiRoadmap/Alpha/Child", folders)
+    assert "](../../Alpha/README.md#m01-assets)" in named and "](../../Alpha/README.md#scope)" in named
+    assert "[ref]: ../../Alpha/README.md#by-reference" in named
+    assert "(../Sibling/README.md#s1)" in named and "(README.md#x)" in named and "(../../README.md#top)" in named
+    want = {"m01-assets", "scope", "by-reference"}
+    assert gates.linked_anchors("Alpha", [("main", "Child", named)]) == want
+    assert gates.linked_anchors("Alpha", [("main", "Child", child)]) == set()           # what was read before
+    assert {c.id for c in overlaps.citations(named, {"Alpha"}, citer="Child") if c.kind == "anchor"} == want
+    # a top-level roadmap's `../README.md` is the index of the roadmap directory, not a roadmap: left as it is
+    assert overlaps.named_links(child, "TauCetiRoadmap/Alpha", folders) == child

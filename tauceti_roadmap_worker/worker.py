@@ -244,6 +244,8 @@ def for_job(ctx: Context, job: Job, paused: dict[str, dt.datetime] | None = None
     leaves a job that needs another model; one pinned with `--agent` only lets the lane pick it. A
     family in `paused` (a usage limit, until when) is left until then."""
     cfg = ctx.cfg
+    if no_review(cfg, job):       # the operator's own choice, before anything the job names
+        return None, "this host takes no review of this author's pull requests"
     agent = ctx.agent if ctx.agent_fixed else (job.requires_agent or cfg.lane_agent(job.kind)[0])
     if job.requires_agent and job.requires_agent != agent:
         return None, f"needs agent {job.requires_agent}"
@@ -267,6 +269,22 @@ def for_job(ctx: Context, job: Job, paused: dict[str, dt.datetime] | None = None
     if agent != ctx.agent and not shutil.which(agent):
         return None, "its agent is not installed here"
     return dataclasses.replace(ctx, agent=agent, model=model), ""
+
+
+def no_review(cfg, job: Job) -> bool:
+    """Whether a job is a review of a pull request by one of this host's `[worker] no_review_authors` that
+    its `no_review_except` does not name: no worker of the host takes it."""
+    own = getattr(cfg, "worker", None)
+    authors = {str(a).lower() for a in getattr(own, "no_review_authors", None) or []}
+    if job.kind != "prreview" or not authors:
+        return False
+    try:
+        number = int(job.inputs.get("pr") or 0)
+    except (TypeError, ValueError):
+        number = 0
+    if number in {int(n) for n in getattr(own, "no_review_except", None) or []}:
+        return False
+    return str(job.inputs.get("owner") or "").lower() in authors
 
 
 def author_model(cfg, job: Job) -> str:
@@ -342,10 +360,36 @@ def named_job(base: Context, job_id: str, only: tuple[str, ...] | None, jobs: li
 
 
 ORIGINS_TTL = 30 * 60      # seconds one reading of the whole board's origins is reused by the workers of a host
+ORIGINS_RETRY = 5 * 60     # seconds after a reading that failed before a worker of the host tries again
 
 
 def origins_path(ctx: Context) -> Path:
     return ctx.state / "board-origins.json"
+
+
+def kept_origins(path: Path, now=time.time) -> tuple[dict[str, str], float | None, float | None]:
+    """(the origins of the reading kept in `path`, its age in seconds, the seconds since a reading last
+    failed): an age of None when there is no usable reading, a None last when none is recorded."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        kept, at = dict(data["origins"]), float(data["at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}, None, None
+    try:
+        failed = now() - float(data["failed"])
+    except (KeyError, TypeError, ValueError):
+        failed = None
+    return kept, (now() - at if at else None), failed
+
+
+def keep_origins(path: Path, data: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except (OSError, AttributeError):
+        pass
 
 
 def board_origins(ctx: Context, jobs: list[Job], now=time.time) -> dict[str, str]:
@@ -356,29 +400,55 @@ def board_origins(ctx: Context, jobs: list[Job], now=time.time) -> dict[str, str
     quota on listings. One reading is kept in `<state>/board-origins.json` and reused by every
     worker of the host for ORIGINS_TTL: an origin does not change once it is set, and a roadmap
     newer than the reading ranks as imported until the next one. A reading that fails leaves the
-    older one in use; a state directory that cannot be written costs a reading a round, as before."""
+    older one in use; a state directory that cannot be written costs a reading a round, as before.
+
+    One worker of the host reads at a time (a lock beside the file, never waited for: the others rank
+    with the older reading meanwhile), and after a reading that failed none tries again for
+    ORIGINS_RETRY. 2026-11-24: a board of 22,000 issues is 220 pages a reading; when the kept reading
+    ran out, the workers that started a round in the minutes one reading takes each made their own,
+    and once GitHub's limit was hit every reading failed part-way and every round began another: nine
+    workers spent the hour's quota of the App and then of the operator on listings."""
     known = board.origins(jobs)
     if all(board.origin_of(j, known) for j in jobs):
         return known
-    path, kept, age = None, {}, None
     try:
         path = origins_path(ctx)
-        data = json.loads(path.read_text(encoding="utf-8"))
-        kept, age = dict(data["origins"]), now() - float(data["at"])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    if age is None or not 0 <= age < ORIGINS_TTL:
+    except AttributeError:
+        path = None
+    kept, age, failed = kept_origins(path, now) if path is not None else ({}, None, None)
+
+    def due(age: float | None, failed: float | None) -> bool:
+        return (age is None or not 0 <= age < ORIGINS_TTL) and not (failed is not None and 0 <= failed < ORIGINS_RETRY)
+
+    if not due(age, failed):
+        return {**kept, **known}
+    lock = None
+    try:
+        if path is not None:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = open(path.with_name(path.name + ".lock"), "a", encoding="utf-8")      # noqa: SIM115
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {**kept, **known}            # another worker of the host is reading the board now
+            except OSError:
+                lock = None                         # no lock can be had here: a reading a round, as before
+            else:
+                kept, age, failed = kept_origins(path, now)      # a reading that ended while this one was deciding
+                if not due(age, failed):
+                    return {**kept, **known}
         try:
-            kept = board.origins(ctx.board.all_jobs())
+            read = board.origins(ctx.board.all_jobs())
         except (GHError, AttributeError):
+            if path is not None:
+                keep_origins(path, {"at": (now() - age) if age is not None else 0, "origins": kept, "failed": now()})
             return {**kept, **known}
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"at": now(), "origins": kept}) + "\n", encoding="utf-8")
-            os.replace(tmp, path)
-        except (OSError, AttributeError):
-            pass
+        kept = read
+        if path is not None:
+            keep_origins(path, {"at": now(), "origins": kept})
+    finally:
+        if lock is not None:
+            lock.close()
     return {**kept, **known}
 
 
@@ -441,6 +511,10 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
                                                        if waiting else ""))
 
 
+class NotAvailable(Exception):
+    """The job's issue was not `state:available` any more when this worker went to claim it."""
+
+
 # Outcomes after which the job goes back to `state:available`: the lane stopped before it submitted
 # or parked the job (a submission holds it as `submitted`, a request as `needs-references`).
 # `setup-failed` is an exception before any agent ran (a brief that does not render, a checkout):
@@ -459,16 +533,23 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
     try:
         if not ctx.dry_run:
             try:
-                ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by worker `{ctx.worker_id}` "
-                                                    f"(`{ctx.operator}`, {ctx.agent}).")
+                # The listing a job is picked from lags the board by seconds: the claim is written only
+                # while the issue is still `state:available`, so a job the board has since closed
+                # (`done`) or another worker has claimed is never put back into circulation.
+                claimed = ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by worker `{ctx.worker_id}` "
+                                                              f"(`{ctx.operator}`, {ctx.agent}).", expect="available")
             except GHError:
-                pass  # no write access to the board: the lease is the claim; `board sync` mirrors it
+                claimed = True  # no write access to the board: the lease is the claim; `board sync` mirrors it
+            if not claimed:
+                raise NotAvailable(f"{job.id} is no longer `state:available`")
         log(f"start {job.id} ({lane.__class__.__name__}, {ctx.agent} {ctx.model})")
         prune_job_dirs(ctx, log, keep=(job.id,))
         ttl, every = ctx.cfg.claims.job_ttl_seconds, ctx.cfg.claims.renew_seconds
         with claims.Heartbeat(None if ctx.dry_run else ctx.claims, key, ttl, every, held=held, gh=ctx.gh, log=log):
             result = lane.run(job, ctx)
         result.agent = result.agent or ctx.agent
+    except NotAvailable as exc:
+        result = LaneResult(job.id, "taken", str(exc))
     except LaneBlocked as exc:
         result = LaneResult(job.id, "blocked", str(exc))
     except GHHalt as exc:
@@ -488,6 +569,9 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
     if result.status in ("halted", "github-limited"):
         # Nothing more is sent: `board sync` puts the job back once its lease is gone.
         return result
+    if result.status == "taken":
+        log(f"skip {job.id}: no longer available (closed or claimed since it was listed)")
+        return result   # the issue is as the board or the other worker left it: nothing is written
     release(ctx, job, result, log)
     request_board_run(ctx, result, log)
     if interrupt is not None:
@@ -656,8 +740,11 @@ def blind_limit(result: LaneResult) -> bool:
     return result.status == "limited" and not result.retry_at and result.worked < LIMIT_WORK_NOTED
 
 
+CONF_POLL = 300   # seconds between two looks at the configuration by a looping worker
+
+
 def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=print, sleep=time.sleep,
-              build: str = "") -> str:
+              build: str = "", conf=None, conf_started: str = "", clock=time.monotonic) -> str:
     """Rounds until interrupted: sleep through idle periods and usage limits. A usage limit pauses
     only the family that hit it (until its reset plus five minutes): the worker goes on with jobs
     of its other families and leaves that family's jobs alone until then; a worker whose every
@@ -669,7 +756,14 @@ def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=p
     worker parked for references (looked up every QUICK_POLL seconds of idle time, for at most
     PARKED_WATCH seconds per job). A board that cannot be read counts as an idle round. With `build`
     (the build it started on), every round boundary compares it with the installed build and
-    returns "restart" when they differ. GitHub's refusal of the account (`GHHalt`), here or on another
+    returns "restart" when they differ. With `conf` (a function giving the fingerprint of the
+    configuration a worker starting now would load, `config.fingerprint`) and `conf_started` (the one
+    this worker loaded), a round boundary also compares those two, at most every CONF_POLL seconds,
+    and returns "restart" when they differ: a worker holds the configuration it started with, so a
+    change of the project's file or of the operator's overlay would otherwise reach it only at its
+    next restart (2026-11-24: `[prreview] review_changes_of_merged` was switched on, and every
+    running worker went on reviewing in full). A configuration that cannot be read, or that does not
+    validate, has no fingerprint and restarts nothing. GitHub's refusal of the account (`GHHalt`), here or on another
     worker of the host (`halt.json`), returns "halted"; a spent primary rate limit sleeps until it
     resets."""
     idle = idle_sleep or ctx.cfg.worker.idle_seconds
@@ -679,6 +773,7 @@ def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=p
     paused: dict[str, dt.datetime] = {}   # agent family -> end of its usage limit
     noted: dict[str, dt.datetime] = {}    # pauses already logged by work_once
     blind: dict[str, int] = {}            # agent family -> its limits in a row with no reset time and no work
+    conf_seen: float | None = None        # when the configuration was last looked at
     while True:
         for family in [f for f, until in paused.items() if until <= now()]:
             del paused[family]
@@ -690,6 +785,14 @@ def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=p
                 log(f"{now():%Y-%m-%dT%H:%MZ} the installed build cannot be read (being replaced?); going on with {build}")
             elif installed != build:
                 log(f"{now():%Y-%m-%dT%H:%MZ} installed build changed ({build} → {installed}); exiting for restart")
+                return "restart"
+        at = clock() if conf and conf_started else 0.0
+        if conf and conf_started and (conf_seen is None or at - conf_seen >= CONF_POLL):
+            conf_seen = at
+            present = conf()
+            if present and present != conf_started:
+                log(f"{now():%Y-%m-%dT%H:%MZ} the configuration changed ({conf_started} → {present}); "
+                    "exiting for restart")
                 return "restart"
         if halt := halt_record(ctx):
             log(f"{now():%Y-%m-%dT%H:%MZ} halted: {halt.get('detail', '')} ({halt_path(ctx)}, {halt.get('at', '')})")

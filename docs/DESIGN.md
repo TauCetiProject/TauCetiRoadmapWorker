@@ -155,7 +155,7 @@ checkout, submits a PR to the board, and the intake advances the state.
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
     other roadmap folders named as its own, and the worker posts one comment per folder (`Verdict:
     APPROVE`, `CHANGES NEEDED` or `REJECT`) and records the verdict on the board. The pull request
-    carries the `ai-approved` label exactly while an accepted review of its current head covers every
+    carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders (the lane adds it when the last folder accepts, `board sync` otherwise;
     a head that only moved, with every roadmap folder's git tree that of an accepted head, counts as
     that head: a rebase or a merge of the base branch costs neither the label nor a review; and on a
@@ -173,7 +173,13 @@ checkout, submits a PR to the board, and the intake advances the state.
     accounts for every earlier finding (repaired, partly repaired or not repaired), reviews only the
     changed passages and what depends on them, carries the earlier adversarial rows for untouched
     statements, runs the gate, and says so in its comment and marker; a larger change gets a full
-    review. On a pull request whose author is in `[roadmap] pool`, a review that asks for changes
+    review. With `[prreview] review_changes_of_merged` on (off by default), a review that would be
+    full, of a roadmap folder that is on the pull request's base branch, reviews the change instead
+    (mode `change`): its text there was reviewed when it merged, so the agent gets the folder's change
+    since the merge base, reviews every passage it adds or changes and every untouched one it
+    affects, and lists a defect in other untouched text as a non-blocking `Untouched text:` remark for
+    a separate pull request, which a repair leaves alone; acceptance and the label are a full
+    review's. On a pull request whose author is in `[roadmap] pool`, a review that asks for changes
     (never a rejection), by a pool operator with `[prreview] repair_pool` on (the default), goes on
     in the same job, after its comment and before its board submission: the gate lane's steps
     answer that comment on the same worktree (the gate brief, its checks, the push with the lease on
@@ -253,16 +259,57 @@ Agents fetch what they need themselves, within rules:
   is in `[roadmap] pool`: then any pool member's worker may take the gate round, a pool
   member's reply counts as the author's, and the repair is pushed onto the PR's own branch in
   its head repository. Reviews and red-team passes run under any other operator.
+- What a README looks like (the owner's rule of 2026-11-18): it opens with an overview a
+  mathematician can read cold (what the roadmap builds, its two to four headline theorems with their
+  real hypotheses, the two to five neighbours that place it in Tau Ceti, a guide to the layers),
+  then the conventions and the layers, then scope and ownership and the exact supplier contracts,
+  and the references last (`prompts/sections/readme-shape.md`). Checks are sanity checks for key
+  definitions and theorems, with no quota. Tools find every section by its heading, wherever it
+  stands; roadmaps written in the older order are brought into this one by a pure reordering
+  (`layout`), with their openings rewritten by a checked pass (`overview`), and neither changes the
+  AI acceptance; a review never raises the older order.
+- What a revision keeps (the owner's rule of 2026-11-21): a roadmap on main is also the record of
+  what the library contains (the project site's structure page and each roadmap's generated
+  `STATUS.md`, whose coverage block is keyed by the layer ids, read its layers). Completed layers,
+  definitions, theorems, Checks and worked examples stay in the README with their readable
+  statements, under stable layer ids (no id renumbered to another subject, none reused), and a
+  completed item names the Tau Ceti declarations that realise it on an `*In Tau Ceti:*` line.
+  "Cite, do not restate" applies to what Mathlib has, to what another roadmap owns, and to a new
+  roadmap's intended statements that Tau Ceti already has, never to an existing roadmap's own
+  items; `Suggested.lean` still does not restate with `sorry` what the pins prove
+  (`prompts/sections/record.md`). A revision that removes a layer or item the README on main has,
+  changes the subject of a layer id, or reduces a completed item to a declaration name is a finding
+  (P1) whose repair is to restore it under its id with its statement; the pull-request review reads
+  the layers at the merge base beside the head's (`lanes.prreview.layers_section`), and the
+  `readme-ids-missing` count skips the names on an `*In Tau Ceti:*` line.
+- What a review is (the owner's rule of 2026-11-18): a referee's report with three kinds of remark,
+  findings (P1, P2: they alone decide the verdict), small corrections and format notes (numbered
+  apart, never blocking), written in plain words (`prompts/sections/remarks.md`). The gate's
+  failures are evidence the reviewer weighs, each rule classified as substance or form; nothing is
+  relayed into a review automatically. The posted comment opens with a summary and folds what was
+  checked into one block; the evidence stays in the board's report.
+- What the acceptance label says (the owner's rule of 2026-11-21): "if a pull request that says the
+  AI found no errors gets a new review pointing out errors, it loses the label until fixed, whoever
+  wrote the review". `ai-found-no-errors` is on exactly when the AI reviews accept the current head (or
+  an acceptance carries to it) and no review by someone other than the author's side that points out
+  errors waits for an answer (`replies.unanswered_errors`: a review in state CHANGES_REQUESTED, an
+  inline comment its thread has not answered, or words that state an error or ask for a correction,
+  `[replies] error_cues`, negated forms aside). One function decides it (`intake.errors_hold`), read by
+  both steps of `board sync` and by the review lane, so none undoes another. An answer brings the label
+  back at the next sync with no new review when the head did not move. A review that says it found no
+  errors and asks a question, or lists gaps against its source, is not one: a gap against a source is
+  not an error of the text.
 - What `Suggested.lean` holds (the maintainer's rule of 2026-10-22): it is the roadmap's
   acceptance test, not an API catalogue. It states the headline theorems, the deep results the
   finished roadmap will prove, against the pins with `sorry` (a roadmap toward Fermat's Last
   Theorem states FLT), plus the few simple definitions with real bodies they need; a headline not
   statable at the pins is named in the module docstring and nothing stands in for it. There is no
   minimum size. API lemmas, boundary cases, Lean counterparts of README Checks and value-computing
-  examples are padding: reviews report them as P3 deletions, and a statable headline that is absent
-  as P2. README API bullets and Checks state their facts in prose and carry a backticked Lean name
+  examples are padding: reviews of our own packages report them as small corrections asking for
+  their deletion, and a statable headline that is absent as a finding (P2). README API bullets and Checks state their facts in prose and carry a backticked Lean name
   only for a declaration of `Suggested.lean`, so a name is a claim and `readme-ids-missing` checks
-  every one. No gate counts declarations or examples; the text gate still refuses an admitted
+  every one (a name on a completed item's `*In Tau Ceti:*` line is a library declaration, not a
+  claim). No gate counts declarations or examples; the text gate still refuses an admitted
   `example`.
 - Lean imports in `Suggested.lean`: the single line `import Mathlib` followed only by the
   individual `TauCeti.*` modules actually used; never `Mathlib.<submodule>` lines (the maintainer's

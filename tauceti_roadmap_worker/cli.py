@@ -7,7 +7,7 @@
     tauceti-roadmap status [--all]                       the board's jobs by state, ages and claimants
     tauceti-roadmap roadmaps refresh | list | grep <regex> | show <Name> [--file F] | resolve <README.md>
     tauceti-roadmap roadmaps overlaps [<Name> | <README.md>] [--pr N]
-    tauceti-roadmap roadmaps dependency-labels [--label NAME] [--yes]
+    tauceti-roadmap roadmaps dependency-labels [--label NAME] [--approval-label NAME] [--yes]
     tauceti-roadmap usage [--worker-id ID] [--by lane|kind|job|agent|model|worker|day|label] [--since DATE]
     tauceti-roadmap gate <worktree> <Name> [--base origin/main] [--json] [--out FILE]
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
@@ -17,7 +17,7 @@
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
     tauceti-roadmap sources fetch <DOI | arXiv id | URL | "Authors, Title, Year"> [--manifest sources.toml] [--id KEY]
     tauceti-roadmap sources cache <sources.toml> | ocr <file.pdf>
-    tauceti-roadmap board intake [--pr N] | references | sync [--prune-order | --reviews-only] | stale [--release]   (board bot / maintainer; --yes to write)
+    tauceti-roadmap board intake [--pr N] | references | sync [--prune-order | --reviews-only [--wait-lock S]] | stale [--release]   (board bot / maintainer; --yes to write)
     tauceti-roadmap board errata seed [--limit N] [--yes]
     tauceti-roadmap board import-explorer --from <explorer checkout> [--kinds package,design,target] [--names A,B] [--yes]
     tauceti-roadmap targets file-many --from <targets.toml | targets.jsonl> [--yes]
@@ -55,6 +55,7 @@ from . import (
     openroadmaps,
     overlaps,
     paths,
+    prbatch,
     prompts,
     references,
     sources,
@@ -454,7 +455,10 @@ def work(args) -> int:
         signal.signal(signal.SIGTERM, _stop)
         if args.loop:
             try:
-                ended = work_loop(ctx, only, lambda: _order(ctx), log=log, build=started)
+                overlay = getattr(args, "overlay", None)
+                ended = work_loop(ctx, only, lambda: _order(ctx), log=log, build=started,
+                                  conf=lambda: config.fingerprint(args.conf, overlay),
+                                  conf_started=config.fingerprint(args.conf, overlay))
             except KeyboardInterrupt:
                 return 130
             except SandboxUnavailable as exc:
@@ -478,7 +482,7 @@ def work(args) -> int:
 # The exit status of a one-shot `work` round, by outcome; anything else (failed, setup-failed) is 1. A
 # supervisor that starts one round at a time tells waiting from failing without reading the log.
 # 75-78 are TauCetiWorker's codes for no progress, an admission wait, a GitHub wait and a halt.
-ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "dry-run": 0, "idle": 75, "skipped": 75,
+ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "dry-run": 0, "idle": 75, "skipped": 75, "taken": 75,
               "limited": 76, "github-limited": 77, "halted": 78, "interrupted": 130}
 
 
@@ -669,6 +673,84 @@ def summary_cmd(args) -> int:
     return 1 if any("refused" in line or "failed" in line for line in lines) else 0
 
 
+def layout_cmd(args) -> int:
+    """Reorder a README's sections (`layout.reorder`): a local file, or the READMEs of open roadmap pull
+    requests (`relayout.run`; a dry run unless --yes)."""
+    from . import relayout
+    if args.readme:
+        if args.pr or args.author or args.pool:
+            print("layout: give a README or pull requests, not both", file=sys.stderr)
+            return 2
+        line, code = relayout.local(args.readme, write=args.write)
+        print(line)
+        return code
+    if not (args.pr or args.author or args.pool or (args.ask and args.others)):
+        print("layout: name pull requests with --pr, authors with --author, or pass --pool (with --ask: --others)",
+              file=sys.stderr)
+        return 2
+    if args.pace < 0 or args.limit < 0:
+        print("layout: --pace and --limit are never negative", file=sys.stderr)
+        return 2
+    cfg = _load(args)
+    write = args.yes and not args.dry_run
+    ctx = _bot_context(args, cfg, not write)
+    if args.ask:
+        from . import layout, layoutask
+        if args.withdraw:
+            if not args.pr or args.author or args.others:
+                print("layout --ask --withdraw: name the pull requests with --pr", file=sys.stderr)
+                return 2
+            layoutask.withdraw(ctx, args.pr, write=write, report=lambda line: print(line, flush=True))
+            return 0
+        kinds = [k.strip() for k in args.needs.split(",") if k.strip()] if args.needs else list(layout.NEEDS)
+        if args.pool or any(k not in layout.NEEDS for k in kinds):
+            print(f"layout --ask: not with --pool; --needs takes {', '.join(layout.NEEDS)}", file=sys.stderr)
+            return 2
+        lines = layoutask.run(ctx, numbers=args.pr, authors=args.author, others=args.others, kinds=kinds, write=write,
+                              pace=args.pace, limit=args.limit, again=args.again,
+                              report=lambda line: print(line, flush=True))
+        return 1 if any(line.startswith("stopped") or ": not asked:" in line for line in lines) else 0
+    lines = relayout.run(ctx, numbers=args.pr, authors=args.author, pool=args.pool, write=write, pace=args.pace,
+                         limit=args.limit, accepted_only=args.accepted_only, report=lambda line: print(line, flush=True))
+    return 1 if any(line.startswith("stopped") or ": not pushed:" in line for line in lines) else 0
+
+
+def overview_cmd(args) -> int:
+    """Rewrite the opening of the READMEs of open roadmap pull requests as an overview, with the sections
+    in the new order (`overview.run`; proposals only unless --yes)."""
+    from . import overview
+    if not (args.pr or args.author or args.pool):
+        print("overview: name pull requests with --pr, authors with --author, or pass --pool", file=sys.stderr)
+        return 2
+    if args.pace < 0 or args.limit < 0:
+        print("overview: --pace and --limit are never negative", file=sys.stderr)
+        return 2
+    cfg = _load(args)
+    write = args.yes and not args.dry_run
+    ctx = _bot_context(args, cfg, not write)
+    agent = args.agent or "claude"
+    model = args.model or (cfg.agents.codex_model if agent == "codex" else cfg.agents.claude_model)
+    lines = overview.run(ctx, numbers=args.pr, authors=args.author, pool=args.pool, write=write, pace=args.pace,
+                         limit=args.limit, accepted_only=args.accepted_only, listing=args.list, force=args.force,
+                         agent=agent, model=model, report=lambda line: print(line, flush=True))
+    return 1 if any(line.startswith("stopped") or ": not pushed:" in line for line in lines) else 0
+
+
+def reformat_reviews_cmd(args) -> int:
+    """Rebuild the latest AI review of each roadmap folder of the open roadmap pull requests in the
+    posted layout (`reformat.run`; a dry run unless --yes)."""
+    from . import reformat
+    if args.pace < 0 or args.limit < 0:
+        print("reformat-reviews: --pace and --limit are never negative", file=sys.stderr)
+        return 2
+    cfg = _load(args)
+    write = args.yes and not args.dry_run
+    ctx = _bot_context(args, cfg, not write)
+    lines = reformat.run(ctx, numbers=args.pr, logins=args.login, write=write, pace=args.pace, limit=args.limit,
+                         report=lambda line: print(line, flush=True))
+    return 1 if any(line.startswith("stopped") or " not edited: " in line for line in lines) else 0
+
+
 def sources_cmd(args) -> int:
     cfg = _load(args)
     s = cfg.sources
@@ -825,7 +907,8 @@ def overlaps_text(state: Path, index: dict, args) -> str:
     if args.target.endswith(".md") and readme.is_file():
         name = args.name or readme.parent.name
         return overlaps.report(state, index, name, readme.read_text(encoding="utf-8"), pr=args.pr)[0]
-    places = openroadmaps.sources_for(index, args.target)
+    # Overlap facts are made pull request by pull request: an aggregate is not one of them.
+    places = openroadmaps.sources_for(index, args.target, aggregates=False)
     if args.pr:
         places = [(label, ref) for label, ref in places if label == f"#{args.pr}"]
     if not places:
@@ -839,6 +922,13 @@ def overlaps_text(state: Path, index: dict, args) -> str:
     return overlaps.report(state, index, args.target, text, pr=pr)[0]
 
 
+def aggregates_text(index: dict) -> str:
+    """` and N aggregates (...)` for the count lines of `roadmaps refresh` and `list`: '' with none."""
+    n = len(index.get("aggregates", []))
+    return (f" and {n} aggregate{'s' if n != 1 else ''} (each carries, in one piece, roadmaps its members add)"
+            if n else "")
+
+
 def roadmaps_cmd(args) -> int:
     """The open roadmap pull requests: refresh the host's index, list, search, show a file, resolve a
     README's citations, list their overlaps, keep the dependency label (`dependency-labels`). Only
@@ -850,18 +940,20 @@ def roadmaps_cmd(args) -> int:
         label = args.label or cfg.prreview.dependency_label
         if not label:
             raise SystemExit("roadmaps dependency-labels: give --label, or set [prreview] dependency_label")
-        for line in deplabels.run(_bot_context(args, cfg, dry=not args.yes), label):
+        approval = args.approval_label or cfg.prreview.approval_label
+        for line in deplabels.run(_bot_context(args, cfg, dry=not args.yes), label, approval):
             print(line)
         return 0
     if args.action == "refresh":
         index = openroadmaps.refresh(GH(), cfg, force=True)
-        print(f"{len(index['prs'])} open roadmap pull requests indexed at {index['at']} (main {index['main'][:7]})")
+        print(f"{len(index['prs'])} open roadmap pull requests{aggregates_text(index)} indexed at {index['at']} "
+              f"(main {index['main'][:7]})")
         return 0
     index = openroadmaps.load(state)
     if not index:
         raise SystemExit("no index of the open roadmap pull requests on this host: run `roadmaps refresh`")
     if args.action == "list":
-        print(f"{len(index['prs'])} open roadmap pull requests, index of {index['at']}:")
+        print(f"{len(index['prs'])} open roadmap pull requests{aggregates_text(index)}, index of {index['at']}:")
         print("\n".join(openroadmaps.rows(index)))
         return 0
     if args.action == "overlaps":
@@ -883,8 +975,8 @@ def roadmaps_cmd(args) -> int:
         return 0
     if args.action == "show":
         places = openroadmaps.sources_for(index, args.target)
-        if args.pr:
-            places = [(label, ref) for label, ref in places if label == f"#{args.pr}"]
+        if args.pr:      # by its ref: an aggregate's label is `#N (aggregate)`
+            places = [(label, ref) for label, ref in places if ref == openroadmaps.pr_ref(args.pr)]
         if not places:
             raise SystemExit(f"no roadmap {args.target} on main or in an open roadmap pull request"
                              + (f" #{args.pr}" if args.pr else ""))
@@ -942,21 +1034,28 @@ def api_budget(gh, repo: str) -> list[str]:
 
 
 def board_cmd(args) -> int:
-    """A board maintenance run, ending with the REST requests it made and the token's budget."""
+    """A board maintenance run, ending with the REST requests it made and the token's budget. Its
+    reads of git objects at full commit shas go through the object cache in the state directory
+    (`prbatch.use_cache`; it stays off when the file cannot be opened), and it ends with what that
+    cache answered."""
     if args.step and args.action != "errata":
         raise SystemExit(f"board {args.action}: unexpected argument {args.step!r}")
     if args.prune_order and args.action != "sync":
         raise SystemExit("--prune-order goes with `board sync`")
     if args.reviews_only and (args.action != "sync" or args.prune_order):
         raise SystemExit("--reviews-only goes with `board sync`, without --prune-order")
+    if args.wait_lock and not args.reviews_only:
+        raise SystemExit("--wait-lock goes with `board sync --reviews-only`")
     cfg = _load(args)
     ctx = _bot_context(args, cfg, dry=args.dry_run or not args.yes)
     ctx.board.incremental = True        # one run reads the board many times: after the first, only what changed
+    prbatch.use_cache(cfg.state_dir() / "git-objects.sqlite")
     try:
         return board_run(args, cfg, ctx)
     finally:
-        for line in api_budget(ctx.gh, cfg.repositories.board_repo()):
+        for line in api_budget(ctx.gh, cfg.repositories.board_repo()) + prbatch.cache_lines():
             print(line)
+        prbatch.use_cache(None)
 
 
 def board_run(args, cfg, ctx) -> int:
@@ -981,7 +1080,7 @@ def board_run(args, cfg, ctx) -> int:
     if not write or (args.action == "stale" and not args.release):
         return _board_steps(args, cfg, ctx, intake, write)
     if args.reviews_only:
-        return _reviews_only(cfg, ctx, intake, intake.board_lock(cfg, ctx))
+        return _reviews_only(cfg, ctx, intake, intake.board_lock(cfg, ctx), wait=max(0, args.wait_lock))
     lock, key = intake.board_lock(cfg, ctx), intake.lock_key(cfg.project.name)
     status, line = intake.take_lock(lock, cfg.project.name)
     if status == claims.HELD and args.action == "sync" and cfg.prreview.enabled:
@@ -1001,13 +1100,33 @@ def board_run(args, cfg, ctx) -> int:
         lock.release(key)
 
 
-def _reviews_only(cfg, ctx, intake, lock) -> int:
+REVIEWS_LOCK_POLL = 20.0      # seconds between two tries for a reviews lock another run holds (`--wait-lock`)
+
+
+def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     """`board sync` while another run holds the board, or with `--reviews-only`: the pull-request
     reviews alone, under the reviews lock (`intake.take_reviews_lock`), which a full sync takes for
     the same step. That step reads the board and the content repository, sets the review label, and
-    closes or files PRREVIEW jobs, which no other board step creates."""
+    closes or files PRREVIEW jobs, which no other board step creates.
+
+    `wait` (`--wait-lock`): seconds to wait for a lock another run holds before leaving the step to
+    that run. The hosted workflow's token writes to the board repository only: its pass files and
+    closes the rounds but cannot set the review label on the content repository (it logs `... not
+    added (... HTTP 403)`). On a busy board hosted runs hold the lock one after another, so a run
+    that can label and yields every time leaves accepted pull requests unlabelled (2026-11-19: three
+    ticks in a row yielded to hosted passes, half an hour of the hour that four accepted pull
+    requests waited for their label). Such a run waits its turn."""
     key = intake.reviews_key(cfg.project.name)
-    status, line = intake.take_reviews_lock(lock, cfg.project.name)
+    deadline, told = time.monotonic() + wait, False
+    while True:
+        status, line = intake.take_reviews_lock(lock, cfg.project.name)
+        left = deadline - time.monotonic()
+        if status != claims.HELD or left <= 0:
+            break
+        if not told:
+            print(line.removesuffix("; left to that run") + f"; waiting up to {wait} s for it")
+            told = True
+        time.sleep(min(REVIEWS_LOCK_POLL, left))
     if line:
         print(line)
     if status != claims.ACQUIRED:
@@ -1211,6 +1330,63 @@ def parser() -> argparse.ArgumentParser:
     sm.add_argument("--agent", choices=["claude", "codex"], default="claude")
     sm.add_argument("--model", default="", help="default: the configured model of the agent")
 
+    lo = sub.add_parser("layout", help="move a roadmap README's scope and supplier contracts to the end, as a pure "
+                                       "reordering of its sections: a local README, or the READMEs of open pull "
+                                       "requests (a dry run unless --yes)")
+    lo.add_argument("readme", nargs="?", default="", help="a README.md to reorder (rewritten with --write)")
+    lo.add_argument("--write", action="store_true", help="with a README: rewrite the file")
+    lo.add_argument("--pr", type=int, action="append", default=[], help="a pull request (repeatable; in this order)")
+    lo.add_argument("--author", action="append", default=[], metavar="LOGIN",
+                    help="every open roadmap pull request of this author (repeatable)")
+    lo.add_argument("--pool", "--all-mine", dest="pool", action="store_true",
+                    help="every open roadmap pull request of the authors in [roadmap] pool")
+    lo.add_argument("--accepted-only", action="store_true",
+                    help="only the pull requests that carry the AI review label ([prreview] label)")
+    lo.add_argument("--pace", type=float, default=2.0, metavar="SECONDS", help="pause between two pushes (default 2)")
+    lo.add_argument("--limit", type=int, default=0, help="push to at most this many pull requests (0: all)")
+    lo.add_argument("--yes", action="store_true", help="push and post the notes (default: a dry run)")
+    lo.add_argument("--ask", action="store_true",
+                    help="do not push: suggest to the author, in one comment, to bring the READMEs into the README "
+                         "layout, with the AI review's label off meanwhile (for pull requests outside the pool)")
+    lo.add_argument("--others", action="store_true",
+                    help="with --ask: every open roadmap pull request of an author outside the pool")
+    lo.add_argument("--needs", default="", metavar="KINDS",
+                    help="with --ask: what to ask for, of overview,sections,order (default: all three)")
+    lo.add_argument("--again", action="store_true",
+                    help="with --ask: also a pull request already asked, or one whose author declined")
+    lo.add_argument("--withdraw", action="store_true",
+                    help="with --ask and --pr: take the suggestion back (the author replied that the README stays as "
+                         "it is); the label then follows the reviews again, and the suggestion is not made again")
+
+    ov = sub.add_parser("overview", help="rewrite the opening of the READMEs of open roadmap pull requests as a "
+                                         "readable overview, with the sections in the new order; checked "
+                                         "mechanically, the AI acceptance kept (proposals only unless --yes)")
+    ov.add_argument("--pr", type=int, action="append", default=[], help="a pull request (repeatable; in this order)")
+    ov.add_argument("--author", action="append", default=[], metavar="LOGIN",
+                    help="every open roadmap pull request of this author (repeatable)")
+    ov.add_argument("--pool", "--all-mine", dest="pool", action="store_true",
+                    help="every open roadmap pull request of the authors in [roadmap] pool")
+    ov.add_argument("--accepted-only", action="store_true",
+                    help="only the pull requests that carry the AI review label ([prreview] label)")
+    ov.add_argument("--pace", type=float, default=2.0, metavar="SECONDS", help="pause between two pushes (default 2)")
+    ov.add_argument("--limit", type=int, default=0, help="push to at most this many pull requests (0: all)")
+    ov.add_argument("--list", action="store_true", help="say which READMEs would be rewritten; run no agent")
+    ov.add_argument("--force", action="store_true", help="also a pull request that carries an overview record")
+    ov.add_argument("--agent", choices=["claude", "codex"], default="claude")
+    ov.add_argument("--model", default="", help="default: the configured model of the agent")
+    ov.add_argument("--yes", action="store_true", help="push the checked READMEs and post the notes (default: "
+                                                       "propose only, into the state directory)")
+
+    rr = sub.add_parser("reformat-reviews", help="rebuild the latest AI review of each roadmap folder of the open "
+                                                 "roadmap pull requests in the posted layout, without a model and "
+                                                 "without changing what it says (a dry run unless --yes)")
+    rr.add_argument("--pr", type=int, action="append", default=[], help="only this pull request (repeatable)")
+    rr.add_argument("--login", action="append", default=[], metavar="LOGIN",
+                    help="also rebuild reviews this login posted (repeatable; the token must be allowed to edit them)")
+    rr.add_argument("--pace", type=float, default=1.0, metavar="SECONDS", help="pause between two edits (default 1)")
+    rr.add_argument("--limit", type=int, default=0, help="edit at most this many comments (0: all)")
+    rr.add_argument("--yes", action="store_true", help="edit the comments (default: a dry run)")
+
     s = sub.add_parser("sources", help="fetch a legal source, check a manifest, classify a URL, cache a manifest's "
                                        "texts, OCR a scan, render a needs-references request")
     s.add_argument("action", choices=["fetch", "check", "classify", "cache", "ocr", "request"])
@@ -1254,7 +1430,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--readme-only", action="store_true")
     r.add_argument("--lean-only", action="store_true")
     r.add_argument("--limit", type=int, default=200, help="grep: at most this many lines")
-    r.add_argument("--pr", type=int, default=0, help="show, overlaps: this pull request's copy")
+    r.add_argument("--pr", type=int, default=0,
+                   help="show, overlaps: this pull request's copy (show: an aggregate's too)")
     r.add_argument("--file", default="README.md", choices=["README.md", "Suggested.lean"], help="show: which file")
     r.add_argument("--name", default="", help="resolve, overlaps: the roadmap's own name (default: the README's "
                                               "folder)")
@@ -1263,6 +1440,9 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default="", help="resolve, overlaps: also write the report here")
     r.add_argument("--yes", action="store_true", help="dependency-labels: write the labels (default: a dry run)")
     r.add_argument("--label", default="", help="dependency-labels: the label (default: [prreview] dependency_label)")
+    r.add_argument("--approval-label", default="",
+                   help="dependency-labels: the label of an accepted pull request that waits for nothing and "
+                        "needs only a human approval (default: [prreview] approval_label; none when empty)")
 
     u = sub.add_parser("usage", help="the agent runs' token usage on this host, summed by lane, job, agent, ...")
     u.add_argument("--worker-id", default="", help="only this worker's runs")
@@ -1285,6 +1465,10 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--reviews-only", action="store_true",
                    help="sync: only the pull-request reviews (the review label, superseded and new rounds), "
                         "without the board lock; safe beside a running intake")
+    b.add_argument("--wait-lock", type=int, default=0, metavar="SECONDS",
+                   help="sync --reviews-only: wait up to this long for the reviews lock when another run holds it, "
+                        "instead of leaving the step to that run (for a run whose token can label the content "
+                        "repository, beside hosted runs whose token cannot)")
     b.add_argument("--prune-order", action="store_true",
                    help="sync: first remove from the merge order every roadmap on the content repository's main "
                         "(dry run unless --yes)")
@@ -1295,7 +1479,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     handlers = {"doctor": doctor, "targets": targets, "work": work, "gate": gate, "merge-order": merge_order,
                 "summary": summary_cmd, "sources": sources_cmd, "board": board_cmd, "tail": tail_cmd, "status": status_cmd,
-                "usage": usage_cmd, "roadmaps": roadmaps_cmd, "throttle": throttle_cmd}
+                "usage": usage_cmd, "roadmaps": roadmaps_cmd, "throttle": throttle_cmd, "layout": layout_cmd,
+                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd}
     try:
         return handlers[args.command](args)
     except GHRateLimited as exc:

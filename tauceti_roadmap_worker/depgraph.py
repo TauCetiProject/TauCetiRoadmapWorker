@@ -3,7 +3,8 @@
 Ported from the maintainer's decycle/depcheck_units.py, depcheck.py and merge_order.py, as pure
 functions over README texts (no /tmp lists, no hard-coded pull requests or bundles):
 
-* `units(text)` yields the README lines and clauses that name suppliers: `*Needs:*` clauses (cut
+* `units(text)` yields the README lines and clauses that name suppliers (never a prose sentence of
+  the opening, the overview before the first `##` heading, which names consumers too): `*Needs:*` clauses (cut
   at their first sentence end), lines saying "Supplied by", "supplier", "prerequisites are", rows
   of supplier tables, supplier-contract bullets, `### From <Name>` headings and the sentences of a
   `### Dependencies` section, minus anything that describes consumers: a consumers section
@@ -47,7 +48,29 @@ DEPCONS = re.compile(
     r"consum|consumes?\b|used by|asks? for|not a prerequisite|re-?export|export|downstream|outbound|belongs? to|owned by|"
     r"kept as a hypothesis|are [A-Z][A-Za-z0-9]+ [A-Z0-9.–-]+'s", re.I)
 NAME = re.compile(r"\b([A-Z][A-Za-z0-9]+(?:PartII|PartIII|PartIV)?)\b")
+# The roots of the pinned libraries' file paths and module names: a CamelCase component of
+# `TauCeti/Algebra/AlgebraicGroup/FunctorOfPoints.lean` or of `TauCeti.CategoryTheory.Sites.Foo` names a
+# file or a namespace, not the roadmap of the same name (2026-11-19: a supplier table that located a
+# declaration in `.../FunctorOfPoints.lean` made its pull request wait for the FunctorOfPoints roadmap).
+LIBRARY_ROOTS = frozenset({"TauCeti", "Mathlib", "Batteries", "Std", "Lean", "Aesop", "Qq", "Plausible"})
+PATH_BEFORE = re.compile(r"[\w./]+$")
 HEADING = re.compile(r"(#{1,6})(?:\s|$)")
+
+
+def cited_names(unit: str) -> set[str]:
+    """The CamelCase names of a supplier unit that can name a roadmap: every `NAME` match that is not
+    a component of a library file path or module name (the path or dotted name it stands in starts
+    with one of `LIBRARY_ROOTS`, or the name is that of a `.lean` file). `TauCetiRoadmap/Foo` and
+    `TauCetiRoadmap.Foo` do name the roadmap `Foo`."""
+    out = set()
+    for m in NAME.finditer(unit):
+        if unit.startswith(".lean", m.end()):
+            continue
+        before = PATH_BEFORE.search(unit[:m.start()])
+        if before and re.split(r"[./]", before.group(0).lstrip("./"), maxsplit=1)[0] in LIBRARY_ROOTS:
+            continue
+        out.add(m.group(1))
+    return out
 CONSUMER_HEADING = re.compile(r"consum|export|outbound|downstream", re.I)
 # The section that lists a roadmap's consumers (`## Downstream consumers`, by convention), whose
 # nested headings belong to it too. Other headings that say "consume" or "export" ("What this roadmap
@@ -120,10 +143,17 @@ def _units(text: str, name: str = ""):
     lines = text.split("\n")
     sec_supplier = sec_consumer = sec_deplist = False
     consumer_level = 0            # the level of the consumers heading whose section this is (0: none)
+    # The opening (everything before the first `##` heading) is an overview in prose. It names the
+    # roadmap's neighbours of both kinds in one breath ("A supplies X, and B uses Y"), so a sentence
+    # there never declares a supplier: the supplier contracts, the `*Needs:*` lines and the
+    # Dependencies sections do.
+    opening = any(heading_level(x) == 2 for x in lines if x.startswith("#"))    # (a text with no `##` heading has none)
     buf: list[tuple[int, str]] = []
     for i, line in enumerate(lines):
         if line.startswith("#"):
             level = heading_level(line)
+            if 2 <= level <= 6:
+                opening = False
             if consumer_level and level > consumer_level:
                 continue          # a heading nested in a consumers section: still consumers
             sec_consumer = bool(CONSUMER_HEADING.search(line))
@@ -149,7 +179,7 @@ def _units(text: str, name: str = ""):
                 buf = []
             continue
         if re.search(r"\*Needs:\*|^\s*Needs:|Supplied by|\| *Supplied|supplies|supplier|prerequisites? (?:are|is|:)", line) \
-                and "*Needs:*" not in line:
+                and "*Needs:*" not in line and not opening:
             if re.match(r"\s*\|", line) or EXCL.search(line):
                 yield i + 1, line, True       # a table row, or a line EXCL refuses: judged whole
             else:
@@ -198,7 +228,7 @@ def supplier_edges(readmes: dict[str, str], known: set[str] | None = None,
         for line_no, unit, prose in _units(text, consumer):
             if EXCL.search(unit):
                 continue
-            for supplier in set(NAME.findall(unit)):
+            for supplier in cited_names(unit):
                 if supplier in names and supplier != consumer and not (prose and supplier in declared):
                     graph[consumer][supplier].add(line_no)
     return graph

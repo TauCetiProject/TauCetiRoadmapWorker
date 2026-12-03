@@ -576,11 +576,15 @@ def scan_pr_numbers(readme: str) -> list[Hit]:
 # tempered packets and wave-packets are mathematics (2026-10-29: 29 false hits on one automorphic README).
 PROCESS_WORDS = (r"\(removed\)|\b(?:explorer'?s?|sources?|handoff|hand-off|review|fix|repair|context) packets?\b|"
                  r"\bpackets?/|packet\.json|\bcheckpoint\b|\bhandoff\b|lean-check|\bcatalogue\b|\bstand-in\b|\bso far\b|"
-                 r"to be checked|<a id=|\bTODO\b|\bXXX\b|\*\*T\d{3,4}\*\*|\bjob id\b|\breview round\b")
+                 r"to be checked|\bTODO\b|\bXXX\b|\*\*T\d{3,4}\*\*|\bjob id\b|\breview round\b")
 
 
-def scan_process_residue(readme: str) -> list[Hit]:
-    return _hits(PROCESS_WORDS, readme, re.I)
+def scan_process_residue(readme: str, linked: frozenset[str] = frozenset()) -> list[Hit]:
+    """Process words, and `<a id=` anchor tags other than the ones that keep a link working
+    (`kept_anchor_lines`; `linked`: the fragments by which other roadmaps link to this README)."""
+    kept = kept_anchor_lines(readme, linked)
+    tags = [h for h in _hits(r"<a id=", readme, re.IGNORECASE) if h.line - 1 not in kept]
+    return sorted(_hits(PROCESS_WORDS, readme, re.I) + tags, key=lambda h: h.line)
 
 
 # --- the one residue repaired mechanically: HTML anchor tags ----------------------------------------
@@ -589,6 +593,11 @@ def scan_process_residue(readme: str) -> list[Hit]:
 # id (its slug), so the tags go; an internal link `](#id)` to a tag is pointed at the slug of the
 # heading the tag precedes (or, for a tag before a paragraph, of the section that holds it). Nothing
 # else of the text changes.
+#
+# One kind of tag stays (`kept_anchor_lines`): the old id of a renamed heading that another roadmap
+# links to. Without it the link opens the README at its top; with it the revision that renames the
+# heading breaks no link and asks nothing of the roadmap that links (`overlaps.anchors` counts the tag,
+# so the overlap check no longer reports the anchor as dropped).
 
 ANCHOR_TAG = re.compile(r"""<a\s+(?:id|name)\s*=\s*(["'])(?P<id>[^"'<>]*)\1\s*>(?P<body>[^<]*)</a>""", re.IGNORECASE)
 ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(?P<text>.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -625,6 +634,60 @@ def github_slug(raw: str) -> str:
     return "".join(out)
 
 
+# A link to a heading of another roadmap's README: inline (`](../Name/README.md#id)`), or the definition of
+# a reference-style link (`[name]: ../Name/README.md#id`, on a line of its own).
+README_LINK = re.compile(r"(?:\]\(\s*<?|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?)"
+                         r"(?:[^)\s#<>]*/)?(?P<name>[A-Za-z][A-Za-z0-9]*)/README\.md#(?P<anchor>[^)\s<>]+)", re.MULTILINE)
+PINNED_LINK = re.compile(r"/(?:blob|tree|raw)/[0-9a-f]{7,40}/")     # the file at one commit: no revision moves its target
+KEPT_ANCHOR = re.compile(r'<a id="(?P<id>[^"<>\s]+)"></a>')
+
+
+def linked_anchors(name: str, readmes) -> frozenset[str]:
+    """The fragments by which the READMEs of other roadmaps link to the README of `name`
+    (`[text](../Name/README.md#fragment)`, or a reference definition `[ref]: ../Name/README.md#fragment`),
+    lower case as GitHub reads them. `readmes`: `(where, roadmap,
+    README)` of every roadmap on main and at the head of every open pull request (`overlaps.readmes`)."""
+    out = set()
+    for _where, citer, text in readmes or ():
+        if citer == name or f"{name}/README.md#" not in text:
+            continue
+        out |= {unquote(m.group("anchor")).lower() for m in README_LINK.finditer(text)
+                if m.group("name") == name and not PINNED_LINK.search(m.group(0))}
+    return frozenset(out)
+
+
+def kept_anchor_lines(readme: str, linked: frozenset[str]) -> set[int]:
+    """The (0-based) lines of the anchor tags that keep a link working. A heading that is renamed loses
+    its GitHub id, and a link another roadmap makes to that id then opens the README at its top. A line
+    that is exactly `<a id="old-id"></a>`, outside fenced code, keeps the link: it stays when another
+    roadmap links to that id (`linked`) and no heading of this README has the id as its own slug. Every
+    other anchor tag is residue (`strip_anchors` removes it)."""
+    if not linked or "<a " not in readme:
+        return set()
+    lines, fenced, found = readme.split("\n"), "", []
+    slugs: set[str] = set()
+    seen: dict[str, int] = {}
+    for i, line in enumerate(lines):
+        fence = FENCE_LINE.match(line)
+        if fenced:
+            fenced = "" if fence and fence.group(1)[0] == fenced[0] and len(fence.group(1)) >= len(fenced) else fenced
+            continue
+        if fence:
+            fenced = fence.group(1)
+            continue
+        heading = ATX_HEADING.match(line)
+        if heading:
+            base = github_slug(heading.group("text") or "")
+            n = seen.get(base, 0)
+            seen[base] = n + 1
+            slugs.add(base if n == 0 else f"{base}-{n}")
+            continue
+        m = KEPT_ANCHOR.fullmatch(line.strip())
+        if m and m.group("id") in linked:
+            found.append((i, m.group("id")))
+    return {i for i, anchor in found if anchor not in slugs}
+
+
 def drop_anchor_tags(line: str) -> str:
     """The line without its anchor tags: a tag wrapping text leaves the text; an empty tag goes, with
     the space after it when a space (or the line's start) precedes it, so that `a <tag> b` reads
@@ -659,8 +722,9 @@ class AnchorRepair:
         return ", ".join(parts)
 
 
-def strip_anchors(readme: str) -> AnchorRepair:
-    """Remove every `<a id="..."></a>` tag (an anchor wrapping text keeps its text) and point the
+def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRepair:
+    """Remove every `<a id="..."></a>` tag but the ones that keep a link from another roadmap working
+    (`kept_anchor_lines`, with `linked`) (an anchor wrapping text keeps its text) and point the
     internal links `](#id)` and `[ref]: #id` at the slug of the heading each tag marked: the heading
     on the tag's line, else the next heading when only blank lines or other tags come between, else
     the heading of the section the tag stands in. Headings are ATX headings outside fenced code;
@@ -672,6 +736,7 @@ def strip_anchors(readme: str) -> AnchorRepair:
     target: dict[str, int | None] = {}      # anchor id -> index of its heading in `slugs`
     waiting: list[str] = []                 # tags on lines of their own, before the next line of text
     removed, drop_blank = 0, False
+    kept = kept_anchor_lines(readme or "", linked)
 
     def heading_slug(text: str) -> int:
         base = github_slug(text)
@@ -680,7 +745,11 @@ def strip_anchors(readme: str) -> AnchorRepair:
         slugs.append(base if n == 0 else f"{base}-{n}")
         return len(slugs) - 1
 
-    for line in lines:
+    for number, line in enumerate(lines):
+        if number in kept:                  # a tag another roadmap links to: it stays where it is
+            out.append(line)
+            drop_blank = False
+            continue
         fence = FENCE_LINE.match(line)
         if fenced:
             fenced = "" if fence and fence.group(1)[0] == fenced[0] and len(fence.group(1)) >= len(fenced) else fenced
@@ -767,9 +836,10 @@ _LAYER_ID = re.compile(rf"^((?:{_LAYER_WORD}|{_LAYER_SHORT})[^:—–,(]*?)\s*(?
 _BARE_LAYER_ID = re.compile(r"\A(?:(?:Layer|Lane|Part|Stage|Milestone) [A-Za-z0-9][A-Za-z0-9.\-]*|[A-Z]\d+[A-Za-z]?)\Z")
 
 
-def scan_layer_ids(readme: str) -> list[Hit]:
-    """Layer headings whose id is more than a label. `## Layer 2 Rings` names its layer `Layer 2 Rings`,
-    and every progress report on the roadmap then fails its check; `## Layer 2: Rings` names it `Layer 2`."""
+def readme_layers(readme: str) -> list[tuple[str, str, int]]:
+    """(id, title, line) of each layer of a README as the progress tools read them (`_LAYER_FORMS`),
+    in order, the first heading of each id only: `## Layer 2: Rings (p odd)` is ("Layer 2", "Layer 2:
+    Rings", its line). The coverage block of a roadmap's STATUS.md is keyed by these ids."""
     found = next((ms for ms in (list(rx.finditer(readme)) for rx in _LAYER_FORMS) if ms), [])
     out, seen = [], set()
     for m in found:
@@ -779,9 +849,15 @@ def scan_layer_ids(readme: str) -> list[Hit]:
         if not title or lid in seen:
             continue
         seen.add(lid)
-        if not _BARE_LAYER_ID.match(lid):
-            out.append(Hit(readme.count("\n", 0, m.start()) + 1, f"layer id {lid[:80]!r}; write `Layer N: title`"))
+        out.append((lid, title, readme.count("\n", 0, m.start()) + 1))
     return out
+
+
+def scan_layer_ids(readme: str) -> list[Hit]:
+    """Layer headings whose id is more than a label. `## Layer 2 Rings` names its layer `Layer 2 Rings`,
+    and every progress report on the roadmap then fails its check; `## Layer 2: Rings` names it `Layer 2`."""
+    return [Hit(line, f"layer id {lid[:80]!r}; write `Layer N: title`")
+            for lid, _title, line in readme_layers(readme) if not _BARE_LAYER_ID.match(lid)]
 
 
 # --- mechanical README/Lean agreement (mech_check.py) ----------------------------------------------
@@ -854,10 +930,17 @@ def lean_names(lean: str) -> set[str]:
     return set(LEAN_DECL_NAME.findall(strip_lean_comments(lean)))
 
 
+# A completed item's realisation line, `*In Tau Ceti:* `Foo.bar`, `Foo.baz`.`, from its label to the end of
+# the line: the names on it are the pinned Tau Ceti's declarations that realise the item, not claims that
+# Suggested.lean declares them (prompts/sections/record.md).
+REALISATION = re.compile(r"(?P<em>\*\*|__|\*|_)In Tau Ceti:?(?P=em):?[^\n]*", re.IGNORECASE)
+
+
 def readme_identifiers_missing(readme: str, lean: str) -> list[str]:
     """Backticked README identifiers that this roadmap would have to declare itself (a dotted name
     under one of its namespaces, or `foo_bar` whose stem is one of its declarations) but that the
-    Lean file never mentions."""
+    Lean file never mentions. A name on a completed item's `*In Tau Ceti:*` line (`REALISATION`) is a
+    library declaration and is not counted there."""
     names = lean_names(lean)
     short = {n.split(".")[-1] for n in names} | names
     short_lower = {s.lower() for s in short}
@@ -865,7 +948,7 @@ def readme_identifiers_missing(readme: str, lean: str) -> list[str]:
     for n in names:
         parts = n.split(".")
         namespaces |= {".".join(parts[:k]) for k in range(1, len(parts))}
-    ids = set(re.findall(r"`([A-Za-z][\w.']*(?:_[\w.']+)+)`", readme))
+    ids = set(re.findall(r"`([A-Za-z][\w.']*(?:_[\w.']+)+)`", REALISATION.sub("", readme)))
 
     def own(i: str) -> bool:
         if len(i.split("_")[0]) <= 2:
@@ -1073,7 +1156,7 @@ def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateRes
     r.add("prnum", scan_pr_numbers(readme))
     r.add("sorry-data", scan_sorry_data(lean))
     r.add("sorry-examples", scan_sorry_examples(lean))
-    r.add("residue", scan_process_residue(readme) + scan_lean_residue(lean))
+    r.add("residue", scan_process_residue(readme, linked_anchors(name, opts.open_readmes)) + scan_lean_residue(lean))
     r.add("private-paths", scan_private_paths(readme) + scan_private_paths(lean))
     r.add("imports", scan_lean_imports(lean, opts.tauceti_sources))
     r.add("mathlib-subimports", scan_mathlib_subimports(lean) if opts.forbid_mathlib_subimports else [])
@@ -1119,7 +1202,8 @@ GATE_RULES = {
     "sorry-data": "no `sorry` in the body of a `def`, `abbrev`, `instance` or `opaque`",
     "sorry-examples": "every `example` is proved: an admitted example tests nothing",
     "residue": "no process residue: in the README none of `(removed)`, packet, checkpoint, handoff, lean-check, "
-               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags, TODO, XXX, bold job numbers like "
+               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags (except a line `<a id=\"old-id\"></a>` "
+               "before a renamed heading whose old id another roadmap links to), TODO, XXX, bold job numbers like "
                "`**T123**`, job id, review round; in Suggested.lean no `#print axioms`, `#eval`, `#synth`, `lemma`, "
                "`: True :=` or `: Prop := sorry`",
     "private-paths": "no machine paths (home directories, temporary folders) in the README or Suggested.lean",
@@ -1154,6 +1238,17 @@ GATE_RULES = {
     "stray-files": "a roadmap folder holds only README.md, Suggested.lean, metadata.toml (`[gates] roadmap_files`), "
                    "other `*.lean` files and the folders of nested roadmaps: delete anything else (SOURCES.md, "
                    "PROGRESS.md, STATUS.md, notes, scratch, other subfolders); sources are the README's references",
+    "target-ids": "a layer's target subsections are numbered `### k.n Title` (digits only), so that the tools that "
+                  "count and sample the targets find them",
+    "missing-files": "the roadmap folder holds its README.md and its Suggested.lean",
+    "dirty": "the checkout the gate ran in has no uncommitted change",
+    "outside-folder": "the pull request changes nothing outside the roadmap folder (and the other folders it carries)",
+    "git": "the gate could compare the head with its base (a failure here is the worker's, not the head's: what it "
+           "would have checked is unverified)",
+    "source-material": "no copy of a source (a PDF, a scan, an extracted text, a long passage in a data file) is "
+                       "committed: sources are cited, never copied",
+    "build": "the roadmap's Lean files, and the files that import them, build at the pins with `sorry` as the only "
+             "warning",
     "depcheck": "every supplier the README names comes before this roadmap in the merge order (an UPWARD edge or a "
                 "CYCLE is a design defect: break it by moving ownership), and the roadmap is listed there; a roadmap "
                 "on the content repository's main is a supplier available to all, never upward; the merge-order "
@@ -1164,6 +1259,52 @@ GATE_RULES = {
                 "case stays where it is: an acyclic merge order comes before citing the more general form), and "
                 "never ask another pull request to change",
 }
+
+
+# What each rule protects, for a review of someone else's head (spec: no forced relay of the gate).
+# A real failure of a SUBSTANCE rule touches the mathematics, the sources or the integrity of the
+# folder: it is a finding (or, when it misleads without touching a stated result, a small
+# correction). A real failure of a FORMAT rule is a matter of form: at most a format note, which never
+# blocks. A false positive of either is set aside. The worker's own pushes still pass every rule.
+SUBSTANCE, FORMAT = "substance", "format"
+RULE_KINDS = {
+    "build": SUBSTANCE,                 # the folder does not elaborate
+    "depcheck": SUBSTANCE,              # a cycle or an upward supplier: no merge order exists
+    "sorry-data": SUBSTANCE,            # a definition with no content defines nothing
+    "sorry-examples": SUBSTANCE,        # an admitted example tests nothing
+    "set_option": SUBSTANCE,            # changes what the statements mean or how they are checked
+    "statement-hygiene": SUBSTANCE,     # statements that say less, or other, than they appear to
+    "private-paths": SUBSTANCE,         # private material in public files
+    "forbidden": SUBSTANCE,             # the project's own list of statements that must not enter
+    "dropped": SUBSTANCE,               # a citation of a roadmap the project dropped
+    "outside-folder": SUBSTANCE,        # a change the review of this folder does not cover
+    "stray-files": SUBSTANCE,           # a file that does not belong in a roadmap folder
+    "dirty": SUBSTANCE,                 # the head checked is not the head committed
+    "missing-files": SUBSTANCE,         # no README or no Suggested.lean: nothing to review
+    "source-material": SUBSTANCE,       # copied sources: a licence matter
+    "git": SUBSTANCE,                   # nothing compared: the comparison is unverified
+    "latex": FORMAT,
+    "tex": FORMAT,
+    "prnum": FORMAT,
+    "residue": FORMAT,                  # process words: the text is timeless, but that is form
+    "round-labels": FORMAT,
+    "long-fences": FORMAT,              # a passage copied into one is judged as copying, by the reviewer
+    "layer-ids": FORMAT,
+    "target-ids": FORMAT,
+    "empty-sections": FORMAT,
+    "imports": FORMAT,                  # an import that breaks the build fails the build
+    "mathlib-subimports": FORMAT,
+    "no-import-mathlib": FORMAT,
+    "lean-lines": FORMAT,
+    "metadata": FORMAT,
+    "blob": FORMAT,
+    "readme-ids-missing": FORMAT,       # names in code font that are declared nowhere: say they are proposed
+}
+
+
+def rule_kind(key: str) -> str:
+    """`substance` or `format` (`RULE_KINDS`); a rule not in the table counts as substance."""
+    return RULE_KINDS.get(key, SUBSTANCE)
 
 
 def outside_folder(changed: list[str], folder: str, allow: list[str]) -> list[str]:

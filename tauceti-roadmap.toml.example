@@ -249,13 +249,19 @@ comment_reviewers = []
 # roadmap folders. A human still approves and merges. The operators' tokens need write access to the
 # content repository for the comment and the label.
 enabled = false
-label = "ai-approved"
+label = "ai-found-no-errors"
 # The label `roadmaps dependency-labels` keeps when it is given no `--label`: on an open roadmap pull
 # request exactly while it waits for another pull request (a supplier roadmap its README names that is
 # not on main, an open revision whose numbering it cites, a pull request its description names as a
 # dependency that has not merged), recomputed from the current heads, descriptions and main on every
 # run, and off merged pull requests. `board sync` does not touch it. Empty: no default label.
 dependency_label = ""
+# The label the same run keeps (when it is given no `--approval-label`) on an open roadmap pull request
+# exactly while a human approval is all it still needs: it carries `label` and not `[replies]
+# awaiting_author`, waits for nothing, is no draft, has no approving review and no requested changes,
+# is not in the merge queue and does not conflict with its base branch. `board sync` takes it off when
+# it puts `awaiting_author` on. Empty: the run keeps no such label.
+approval_label = ""
 per_run = 3
 # Each roadmap folder of an accepted pull request whose title and description are not what its review
 # read (they changed since, or the review predates the check of the text against the change: its
@@ -284,11 +290,19 @@ max_folders = 10
 # earlier finding and reviews the changed passages and what depends on them; otherwise it is a full
 # review. The reviewer gets the folder's diff since that head, cut at `diff_cap_lines` lines.
 small_change_lines = 150
+# A review that would be full, of a roadmap folder already on the pull request's base branch, reviews
+# the change since the merge base instead: what it adds or changes and the untouched text it affects;
+# a defect in other untouched text is a non-blocking remark for a separate pull request. Off by default.
+# review_changes_of_merged = true
 # A review whose every finding is P3 ends with its repair (no further review of that folder for the
 # repaired head; the label follows once every folder is settled), and a repair may settle a finding
 # as `outside this folder`, recorded once in the verdict and not raised again. Both off by default.
 # carry_minor = true
 # defer_outside = true
+# A roadmap folder whose README only had its top-level sections reordered (each section byte for byte,
+# every other file of the folder unchanged; the `layout` command) holds the same files as before: the
+# acceptance of the earlier head carries, however many lines moved. On by default.
+# carry_layout = true
 # Authors whose pull requests' reviews are taken after every other job, and their exceptions.
 # late_authors = []
 # late_except = []
@@ -421,6 +435,11 @@ housekeeping_prefixes = ["Red-team repairs at", "Scope change at", "Supplier cha
 # answers; everything else it posts on its own pull requests stays a reply.
 maintainer_logins = []
 maintainer_review_prefix = "Maintainer review"
+# `error_cues`: the words of a review that state an error or ask for a correction. While such a review
+# (or one in state CHANGES_REQUESTED, or one with an inline comment its thread has not answered) by
+# someone other than the author's side waits for an answer, `[prreview] label` is off the pull request.
+# Left unset here: the worker's default list applies (docs/OPERATORS.md, "A review that points out
+# errors takes the label off"); `error_cues = []` leaves the state and the threads alone.
 
 [prompts]
 # Optional file (in the packages repository) of project-specific rules appended to every brief.

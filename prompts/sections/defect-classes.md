@@ -1,6 +1,8 @@
 ## Defect classes that reviewers keep finding
 
-Test every class on every target.
+Test every class on every target. A class says what to look for, not how much it weighs: whether a
+hit is a finding, a small correction or a format note is decided by what it does to the mathematics
+(the section on writing remarks).
 
 1. **Missing finiteness, flatness or smoothness hypotheses**: a finite set of places, a Noetherian
    base, proper and flat rather than merely proper, the whole group scheme smooth rather than its
@@ -14,7 +16,9 @@ Test every class on every target.
 4. **Sign and normalisation**: residue versus period factors of 2πi, Chern-class signs, modulus
    characters in adjunctions, duals of Tate modules, the direction of a comparison map.
 5. **Unowned prerequisites**: a proof plan uses a result that no layer, no named supplier section
-   and no pinned declaration provides; a standard theorem restated instead of cited.
+   and no pinned declaration provides; a standard theorem that Mathlib has, or another roadmap owns,
+   restated instead of cited. An item of a roadmap on main that the pinned Tau Ceti now proves is
+   neither: it stays and names the declaration (the section on the roadmap as a record).
 6. **Supplier drift**: a cited supplier declaration or section that does not exist where it is
    cited (a roadmap's section on main or at its open head, a library declaration at the pin), a
    supplier cited for a statement it does not make, two owners for one object (including
@@ -25,8 +29,8 @@ Test every class on every target.
    versus ℕ with junk values, additive versus multiplicative normalisations, different hypotheses
    for the same notion.
 8. **Checks**: a Check that is false, vacuous (it also holds for the wrong object), or a
-   restatement of the definition; fewer than three Checks for a definition; a Check about a carrier
-   that does not exist in the file.
+   restatement of the definition; a Check about a carrier that does not exist in the file. (How many
+   Checks a definition has is not a defect.)
 9. **Lean signature defects**: a truncated type, a sorry'd data field, a Lean statement at a
    different generality from the README (a missing Noetherian, topological-group or open-subgroup
    hypothesis), arbitrary-topology carriers that make a statement vacuous or false; a `def` or
@@ -35,13 +39,21 @@ Test every class on every target.
    the junk value matters; `ULift` used to move morphisms where objects had to change universe.
 10. **Source locators**: the wrong chapter or page, a source whose hypothesis the target drops, a
     misprint in the source copied into the roadmap, a locator into a text that does not contain the
-    statement, a survey cited for a theorem that needs the primary source.
+    statement, a survey cited for a theorem that needs the primary source; a locator only the
+    worker can resolve (`<source id> line N` of its text extraction) in the README or a docstring,
+    or a line number of a library file after a declaration's name (it drifts with the next commit):
+    the repair is the source's own number or page, and the declaration's name and file alone.
 11. **Build order**: a target that needs a later one, a layer-level dependency that creates a
-    coarse cycle, one `*Needs:*` line covering several theorems with different needs.
+    coarse cycle, one `*Needs:*` line covering several theorems with different needs; a target
+    whose statement, proof plan or Check uses a section its `*Needs:*` line does not list (a
+    forward reference is listed when it creates no cycle, or marked as used by the Check only).
 12. **Policy**: process words or pull-request numbers in the README or docstrings, `lemma`, a target
     without a locator, a `set_option`, an edit outside the roadmap folder.
 13. **Overclaims in prose**: "every", "canonical", "unique", "for any scheme" where the source
-    proves less; a scope paragraph that excludes something the proof plan then uses.
+    proves less; a scope paragraph that excludes something the proof plan then uses; ownership
+    given to a roadmap that does not exist ("Part II owns …" when Part II is neither on main, nor
+    an open pull request, nor a package on the board): say that it is outside this roadmap and
+    planned, and what the planned roadmap would still need that nobody owns.
 14. **Upward dependency**: a `*Needs:*`, supplier-table or "Supplied by" citation of a roadmap later
     in the merge order, or two roadmaps citing each other. Repair by repointing to the earliest
     owner or moving the consumed target down.
@@ -49,6 +61,6 @@ Test every class on every target.
     literature's and Mathlib's name for the object, or define the new one.
 16. **Padding in Suggested.lean**: declarations that restate definitions, follow in one tactic from
     the library, mirror Checks or compute small values (and boundary-case theorems, "controls",
-    examples per definition): a P3 finding whose repair is deleting them (the README keeps the
+    examples per definition): a small correction whose repair is deleting them (the README keeps the
     statement as a target or Check), never proving them in place. And the converse: a headline
     theorem that is statable at the pins but absent (P2).

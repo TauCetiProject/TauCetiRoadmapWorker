@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -249,6 +250,16 @@ class Replies:
     # on a pull request that login owns.
     maintainer_logins: list[str] = field(default_factory=list)
     maintainer_review_prefix: str = "Maintainer review"
+    # The words of an unanswered review (or comment) that state an error or ask for a correction
+    # (`replies.states_errors`): while such a review by someone other than the author's side waits for an
+    # answer, `[prreview] label` is off the pull request (`intake.errors_hold`). Whole words, any case, a
+    # plural or -ly ending allowed; read in the reviewer's prose (code, quoted lines and HTML comments
+    # aside) once the negated forms ("no errors", "did not find any errors", "without error", ...) are
+    # removed. A review in state CHANGES_REQUESTED, or one with an inline comment its thread has not
+    # answered, points out errors whatever its words. [] = the words alone never do.
+    error_cues: list[str] = field(default_factory=lambda: [
+        "incorrect", "wrong", "false", "counterexample", "does not hold", "fails", "missing hypothesis",
+        "missing hypotheses", "please correct", "please fix", "please replace", "reversed", "typo", "error"])
 
 
 @dataclass
@@ -280,11 +291,17 @@ class PRReview:
     # covers yet, and a pull request whose every roadmap folder an AI review of its current head
     # accepts carries `label`. A human still approves and merges.
     enabled: bool = False
-    label: str = "ai-approved"
+    label: str = "ai-found-no-errors"
     # The label `roadmaps dependency-labels` keeps (when it is given no `--label`): on an open roadmap
     # pull request exactly while it waits for another pull request, recomputed from the current heads,
     # descriptions and main on every run (`deplabels`). `board sync` does not touch it.
     dependency_label: str = ""
+    # The label the same run keeps (when it is given no `--approval-label`) on an open roadmap pull
+    # request exactly while a human approval is all it still needs: it carries `label` and not
+    # `[replies] awaiting_author`, waits for nothing, is no draft, has no approving review and no
+    # requested changes, is not in the merge queue and does not conflict with its base branch.
+    # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
+    approval_label: str = ""
     per_run: int = 3                 # new jobs filed per `board sync` run, oldest pull request first
     # Of those, at most this many check rounds of an accepted head's title and description, when the
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
@@ -302,6 +319,17 @@ class PRReview:
     authors: list[str] = field(default_factory=list)        # only these authors' pull requests (empty: all)
     skip_authors: list[str] = field(default_factory=list)   # never these authors' pull requests
     operator_prs: list[int] = field(default_factory=list)   # pull requests whose review rounds an operator files; `board sync` files none for them
+    # Pull requests an operator handed to the maintainers without the acceptance label: the approval label is
+    # on them until an approving review stands, and the label of a review awaiting its author is off them.
+    handed_over_prs: list[int] = field(default_factory=list)
+    # Aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests
+    # (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no
+    # review round, no overlap fact, no merge-order link, no layout request). It carries `label` exactly when every
+    # roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts.
+    aggregate_prs: list[int] = field(default_factory=list)
+    # Title prefixes the project fixes (a series the maintainers find by its title, e.g. "Template update: "): a
+    # pull request whose title begins with one keeps its title through every review and repair.
+    fixed_title_prefixes: list[str] = field(default_factory=list)
     # Authors whose pull requests' reviews a worker takes after every other job it could take, and the
     # pull requests of theirs that keep their ordinary place (those other roadmaps wait for).
     late_authors: list[str] = field(default_factory=list)
@@ -317,6 +345,12 @@ class PRReview:
     small_change_lines: int = 150
     # Lines of the folder's diff since the previous reviewed head the reviewer is given in changes.md.
     diff_cap_lines: int = 2000
+    # A review that is not incremental, of a roadmap folder that is on the pull request's base branch (its
+    # README.md is there), reviews the change instead of the whole folder: the text on the base branch was
+    # reviewed when it merged. The reviewer gets the folder's change since the merge base in changes.md and
+    # reviews every passage it adds or changes and every untouched passage it affects; a defect in other
+    # untouched text is a non-blocking remark for a separate pull request. Off: such a review is full.
+    review_changes_of_merged: bool = False
     # A review that asks for changes on a pull request by a pool author (`[roadmap] pool`), run by a
     # pool operator, goes on in the same job to repair it as a gate round would (push onto its branch,
     # reply finding by finding); the next review of the repaired head is another worker's.
@@ -325,6 +359,13 @@ class PRReview:
     # a worker that reviews with `fable` repair with `claude-opus-5-5` (a model of the same agent). A
     # reviewing model that is not listed repairs with itself.
     repair_models: dict[str, str] = field(default_factory=dict)
+    # Decisions of the project's human reviewers, by pull request number (written as a string: a TOML key). The
+    # reviewing brief quotes each as binding: where a rule leaves a question to the human reviewers, or makes a
+    # finding of what a decision allows (an item of a roadmap on main that the head hands to another roadmap, say),
+    # the review checks that the head does what the decision says and raises no finding. Only the board's
+    # configuration carries them, which a pull request's author cannot write; the text of a pull request never
+    # counts as one.
+    decisions: dict[str, list[str]] = field(default_factory=dict)
     # Such a repair also answers findings about the pull request's title and description, and puts right what
     # its own change makes wrong in them: its agent writes the corrected text, and the worker puts it on the
     # pull request with the push, keeping the generated blocks and markers of the description as they are.
@@ -365,6 +406,18 @@ class PRReview:
     # new head for `label`. Only the folders whose files changed since their last review are read again.
     # Off: every folder of a pull request is reviewed at every head one of its folders' repairs leaves.
     carry_unchanged_folders: bool = True
+    # With the two settings above, a roadmap folder whose README only had its top-level sections
+    # reordered (each section byte for byte, every other file of the folder unchanged: `layout.reorder`,
+    # the `layout` command) holds the same files as before, however many lines moved: the acceptance or
+    # settlement of the earlier head stands, no review is filed, and the pull request gets one
+    # housekeeping note saying that only the order of the sections changed.
+    carry_layout: bool = True
+    # A layout request (`layout --ask`: a comment asking an author outside the pool to bring the READMEs
+    # of a pull request into the README layout) keeps `label` off the pull request while a README at its
+    # head lacks one of these kinds of what was asked: "overview" (the opening begins `**Summary.**`),
+    # "sections" (Conventions, a Layer, Scope and ownership, Exact supplier contracts, References),
+    # "order" (the sections stand in the layout's order). [] = a request is a request only.
+    layout_hold: list[str] = field(default_factory=lambda: ["overview", "sections", "order"])
     # A repair may settle a finding as `outside this folder: <where>` when no edit of the files it may
     # change can act on it. The review's verdict records it (`deferred`), each later review of the folder
     # is told of it, does not raise it again and does not count it against acceptance, and it leaves the
@@ -415,6 +468,11 @@ class Worker:
     late_authors: list[str] = field(default_factory=list)
     late_except: list[int] = field(default_factory=list)
     author_models: dict[str, str] = field(default_factory=dict)
+    # Authors whose pull requests this host's workers do not review at all (their operator reads them, or
+    # asks for a review of one by naming it in `no_review_except`): no worker of the host takes such a
+    # review, whatever agent or model the job names.
+    no_review_authors: list[str] = field(default_factory=list)
+    no_review_except: list[int] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
     # A human reads them first. They count with `[replies] ignore_logins` (`ignored_logins`).
@@ -600,6 +658,11 @@ def validate(cfg: Config) -> None:
         problems.append("prreview.small_change_lines must be >= 0")
     if any(not (isinstance(k, str) and isinstance(v, str) and k and v) for k, v in cfg.prreview.repair_models.items()):
         problems.append("prreview.repair_models maps a reviewing model to the model that repairs: both non-empty strings")
+    if any(not (isinstance(k, str) and k.isdigit() and isinstance(v, list) and v
+                and all(isinstance(x, str) and x.strip() and "<!--" not in x and len(x) <= 1200 for x in v))
+           for k, v in cfg.prreview.decisions.items()):
+        problems.append("prreview.decisions maps a pull request number to the decisions of the human reviewers for "
+                        "it: non-empty sentences of at most 1200 characters, without HTML comments")
     if cfg.prreview.diff_cap_lines < 1:
         problems.append("prreview.diff_cap_lines must be at least 1")
     if cfg.prreview.enabled and not re.fullmatch(r"[^\s,][^,]{0,49}", cfg.prreview.label or ""):
@@ -608,7 +671,11 @@ def validate(cfg: Config) -> None:
         if any(not isinstance(a, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", a)
                for a in getattr(cfg.prreview, key)):
             problems.append(f"prreview.{key} must list GitHub logins")
-    for key in ("operator_prs", "late_except"):
+    if any(not isinstance(x, str) or not x.strip() for x in cfg.prreview.fixed_title_prefixes):
+        problems.append("prreview.fixed_title_prefixes must list non-empty title prefixes")
+    if any(not isinstance(x, str) or not re.fullmatch(r"\w[\w' -]*", x.strip()) for x in cfg.replies.error_cues):
+        problems.append("replies.error_cues must list words or phrases")
+    for key in ("operator_prs", "handed_over_prs", "late_except", "aggregate_prs"):
         if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in getattr(cfg.prreview, key)):
             problems.append(f"prreview.{key} must list pull request numbers")
     login = r"[A-Za-z0-9][A-Za-z0-9-]*"
@@ -616,6 +683,10 @@ def validate(cfg: Config) -> None:
         problems.append("worker.late_authors must list GitHub logins")
     if any(not isinstance(a, str) or not re.fullmatch(login, a) for a in cfg.worker.held_logins):
         problems.append("worker.held_logins must list GitHub logins")
+    if any(not isinstance(a, str) or not re.fullmatch(login, a) for a in cfg.worker.no_review_authors):
+        problems.append("worker.no_review_authors must list GitHub logins")
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_except):
+        problems.append("worker.no_review_except must list pull request numbers")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.late_except):
         problems.append("worker.late_except must list pull request numbers")
     if any(not (isinstance(k, str) and re.fullmatch(login, k) and isinstance(v, str) and v)
@@ -703,6 +774,29 @@ def fetch(url: str, opener=None, sleep=time.sleep, delays: tuple[int, ...] = RET
         except (OSError, ValueError) as exc:   # URLError, HTTPError, timeouts are OSErrors
             last = exc
     raise last if last else OSError(f"{url}: not read")
+
+
+def fingerprint(conf: str | None = None, overlay: str | None = None, opener=None, sleep=time.sleep) -> str:
+    """A hash of the configuration a worker starting now would load: the text behind `conf`, read as
+    `load` reads it (fetched from an https URL, else from the file), and the operator's overlay. '' when
+    the text cannot be read, or does not parse and validate: unknown, never a different configuration,
+    so a network fault or a broken edit of the project's file restarts no worker (`worker.work_loop`).
+    Nothing is cached or written."""
+    try:
+        where = discover(conf)
+        extra, extra_path = read_overlay(overlay)
+        if where.startswith("https://"):
+            text = fetch(where, opener, sleep, delays=())
+        elif where.startswith("http://"):
+            return ""
+        else:
+            text = Path(where).expanduser().read_text(encoding="utf-8")
+        parse(text, where, extra, extra_path)
+    except (ConfigError, OSError, ValueError):
+        return ""
+    digest = hashlib.sha256(text.encode("utf-8"))
+    digest.update(b"\0" + json.dumps(extra, sort_keys=True, default=str).encode("utf-8"))
+    return digest.hexdigest()[:16]
 
 
 def ignored_logins(cfg) -> set[str]:

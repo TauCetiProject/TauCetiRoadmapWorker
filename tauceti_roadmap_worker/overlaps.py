@@ -64,6 +64,11 @@ SUBJECT_TERMS = 400     # the heaviest names, and heading terms, kept for a READ
 
 # A link to a heading of another roadmap's README: `[...](../Name/README.md#anchor)`, at any depth.
 LINK = re.compile(r"\]\((?:[^)\s#]*/)?(?P<name>[A-Za-z][A-Za-z0-9]*)/README\.md#(?P<anchor>[^)\s]+)\)")
+# The same link as the definition of a reference-style link, on a line of its own: `[name]: ../Name/README.md#id`.
+REF_LINK = re.compile(r"^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?(?:[^\s#<>]*/)?(?P<name>[A-Za-z][A-Za-z0-9]*)/README\.md#(?P<anchor>[^\s<>]+)")
+# A link pinned to a commit (`…/blob/<sha>/…/README.md#id`, in this repository or a fork): it shows the file as
+# it was there, so a revision of the roadmap drops nothing it points at.
+PINNED = re.compile(r"/(?:blob|tree|raw)/[0-9a-f]{7,40}/")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 HTML_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -186,7 +191,28 @@ def readmes(state: Path, index: dict) -> list[tuple[str, str, str]]:
     places += [(f"#{p['pr']}", o.pr_ref(p["pr"]), name, folder)
                for p in index.get("prs", []) for name, folder in sorted((p.get("folders") or {}).items())]
     texts = _batch(state, [f"{ref}:{folder}/README.md" for _w, ref, _n, folder in places])
-    return [(where, name, text) for (where, _r, name, _f), text in zip(places, texts, strict=True) if text]
+    folders = {folder for _w, _r, _n, folder in places}
+    return [(where, name, named_links(text, folder, folders))
+            for (where, _r, name, folder), text in zip(places, texts, strict=True) if text]
+
+
+# A nested roadmap's link to the README of the roadmap it sits in names no folder: `](../README.md#id)`, or
+# the same target in a reference definition.
+PARENT_LINK = re.compile(r"(?P<open>\]\(\s*<?|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*<?)(?:\./)?\.\./README\.md#", re.MULTILINE)
+
+
+def named_links(text: str, folder: str, folders) -> str:
+    """`text`, the README of the roadmap in `folder`, with every link to the README one folder up
+    (`../README.md#id`) written through the name of that folder (`../../Parent/README.md#id`, the same
+    file), when that folder is a roadmap's (`folders`). `LINK`, `REF_LINK` and the gate's `README_LINK`
+    read a link's roadmap from the folder name before `/README.md`, so the link a nested roadmap makes
+    to its parent was read by none of them: a revision of the parent could drop the heading and no
+    check said so. The text is for reading links only; nothing writes it back."""
+    parent = folder.rsplit("/", 1)[0] if "/" in folder else ""
+    if not parent or parent not in folders or "../README.md#" not in text:
+        return text
+    name = parent.rsplit("/", 1)[-1]
+    return PARENT_LINK.sub(lambda m: f"{m.group('open')}../../{name}/README.md#", text)
 
 
 # --- citations and anchors ------------------------------------------------------------------------
@@ -223,7 +249,9 @@ def citations(text: str, names, *, where: str = "", citer: str = "") -> list[Cit
             token, layer = o.cited_id(m)
             out.append(Citation(where, citer, number, m.group(1), token, "layer" if layer else "section",
                                 m.group(0).strip()))
-        for m in LINK.finditer(line):
+        for m in (*LINK.finditer(line), *REF_LINK.finditer(line)):
+            if PINNED.search(m.group(0)):
+                continue                  # a link to the file at one commit: no later revision moves its target
             if m.group("name") in names and m.group("name") != citer:
                 out.append(Citation(where, citer, number, m.group("name"), unquote(m.group("anchor")).lower(),
                                     "anchor", m.group(0)))
@@ -244,6 +272,16 @@ def defines(text: str, citation: Citation) -> bool:
 MAP_HEADER = re.compile(r"\b(?:former|formerly|earlier|old|previous|prior)\b", re.IGNORECASE)
 MAP_SENTENCE = re.compile(r"\b(?:is|are)\s+now\b|\breads?\s+as\b|\bresolves?\s+(?:to|as)\b|\bformerly\b"
                           r"|\brenumbered\b|\bwas\s+(?:numbered|called|labell?ed)\b", re.IGNORECASE)
+
+
+# How a revision keeps what it renames citable, as the report tells the agent that repairs it.
+KEEP_IDS = ("Each of these is repaired in this folder, and the roadmaps that cite it need no change. A layer, "
+            "section or item the README on main has (`§1.2`, `A1.2`, `Layer 3`) keeps its id and its subject: "
+            "restore it under that id with its statement (the section on the roadmap as a record); a note such as "
+            "\"A1.2 is now §1.2\" does not replace it. A heading anchor (`#old-heading-slug`) of a heading whose "
+            "words changed while its id stayed stays linkable when the line `<a id=\"old-heading-slug\"></a>` "
+            "stands before the heading, with a blank line between; the gate allows an anchor tag whose id another "
+            "roadmap links to.")
 
 
 def _label(c: Citation) -> re.Pattern:
@@ -738,7 +776,7 @@ def _copy_text(copy: Copy, texts: list[tuple[str, str, str]]) -> list[str]:
               "so another pull request merged it since. The README has "
               f"{len(copy.main.splitlines())} lines on main and {len(copy.head.splitlines())} at this head, which "
               f"has {kept}% of main's lines. The two texts cannot both merge: this one becomes a revision of "
-              "main's (main merged into the branch, every id main defines kept or mapped), or is closed in its "
+              "main's (main merged into the branch, every id main defines kept with its subject), or is closed in its "
               "favour. A head that has nearly all of main's lines was stacked on the pull request that merged, "
               "and merging main into it is the whole repair.")]
     missing: dict[str, list[Removal]] = {}
@@ -812,6 +850,7 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
                 groups.setdefault(r.citation.label(), []).append(r)
             facts += len(groups)
             lines += [f"- {label}: cited by {_citers(rs)}" for label, rs in sorted(groups.items())]
+            lines += ["", KEEP_IDS]
         else:
             lines.append("None.")
         lines.append("")

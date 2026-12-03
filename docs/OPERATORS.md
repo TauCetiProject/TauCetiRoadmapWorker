@@ -99,6 +99,9 @@ for this host's workers alone: the reviews of those authors' pull requests are t
 job, the pull requests named excepted; both tables' lists count), and `author_models`, login to model: a
 review of a pull request by that author, one `late_except` does not name, is taken only by a worker of
 the host that runs that model (started with `--model`), and the host's other workers leave it.
+`no_review_authors` lists authors whose pull requests the host's workers do not review at all, the pull
+requests `no_review_except` names excepted: no worker of the host takes such a review, whatever agent or
+model the job names, so the operator decides when one is reviewed.
 `held_logins` lists logins whose reviews and comments the host answers by hand: its `board sync` files
 no gate round and moves no label for them, and its gate rounds do not count them among the reviews to
 answer, as for the logins of `[replies] ignore_logins`. The
@@ -147,7 +150,11 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
   and `status` prints it. A worker that lists a job whose roadmap none of the listed jobs gives an origin for reads the
   whole board for it, and keeps that reading in `<state>/board-origins.json` for thirty minutes, shared
   by the workers of the host (`worker.board_origins`): on a busy board the reading is over a hundred
-  pages, and one a round on every worker spent the host's hourly GitHub quota.
+  pages, and one a round on every worker spent the host's hourly GitHub quota. One worker of the host
+  reads at a time (a lock beside the file; the others rank with the older reading meanwhile), and
+  after a reading that failed none tries again for five minutes: when the kept reading ran out, nine
+  workers each read a board of 220 pages at once, and with the limit hit every round began another
+  reading that failed part-way.
 * `--agent` pins the agent family. Without it, each job runs on its lane's configured agent
   (`[agents.lanes.<kind>]`, default `[agents] default`), and a red-team pass on the agent it requires,
   if that agent is installed.
@@ -265,10 +272,15 @@ brief, never a failed round):
   now (`overlaps.mapped`: a row of a table whose header names the earlier numbering, "| Former label
   | … | Now |", or a sentence such as "The earlier separate Layer 1.5 is now §1.3"), which keeps a
   citation by the old id valid and asks nothing of the roadmaps that cite it (a heading anchor does
-  not follow a mapping: a link to it lands at the top of the README); the ids it cites that only an open revision
+  not follow a mapping: a link to it lands at the top of the README, unless the head keeps the anchor
+  as a line `<a id="old-anchor"></a>` before the renamed heading, which the gate allows when another
+  roadmap links to that anchor and no heading has it as its own id: `gates.kept_anchor_lines`); the ids it cites that only an open revision
   defines, which make that revision a dependency; when the job is on a pull request of the content
   repository (never a board pull request), the ids it drops from a roadmap on main that other
-  roadmaps cite, on main or at an open head; and the closest roadmaps, where a second owner of the
+  roadmaps cite, on main or at an open head (a mapping keeps their citations valid, but not the
+  revision: a layer, section or item of the README on main keeps its id and subject, so its review
+  raises the drop as a finding and the report's advice is to restore it, `overlaps.KEEP_IDS`); and
+  the closest roadmaps, where a second owner of the
   same objects is likeliest: the five open ones and the three on main closest in vocabulary (tf-idf
   cosine over the README words), and the five, open or on main, closest in the results they name
   and in their headings (`overlaps.subject_neighbours`: capitalised names and heading words, the
@@ -357,7 +369,15 @@ not render, a checkout that fails) is on the operator's side: the job is release
 (`uv tool install --force ...`) under a running worker cannot mix new briefs with old code. At
 every round boundary it compares the installed build with the one it started on; when they differ
 it logs `installed build changed (old → new); exiting for restart` and exits 0, so run workers under
-a service that restarts them (`Restart=always`), or start them again by hand. A job that fails three times on one worker is
+a service that restarts them (`Restart=always`), or start them again by hand.
+
+**A changed configuration.** A worker holds the configuration it loaded when it started. A looping
+worker therefore looks again at every round boundary, at most every five minutes: when the
+project's file or the operator's overlay differs from what it loaded, it logs
+`the configuration changed (old → new); exiting for restart` and exits 0, as for a new build, and
+the service starts it on the new configuration. It never stops in the middle of a job. A
+configuration that cannot be read, or that does not validate, restarts nothing: the worker goes on
+with the one it has. A job that fails three times on one worker is
 skipped by that worker (the count is in `workers/<id>/attempts.json`; delete the job's entry to let
 the worker try it again); other workers may still try it. The design lane is capped per
 operator per day (`[design] daily_cap`), counted in `design-ledger.jsonl` on the host.
@@ -558,7 +578,7 @@ read as an instruction.
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
 | gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers, labels | the PR branch owner | finding sections, clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
-| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-approved` label (on once every folder of the head accepts, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
+| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
 headline theorems the finished roadmap will prove, stated now against the pinned Mathlib and Tau
@@ -566,10 +586,13 @@ Ceti with `sorry`, plus only the simple definitions they need; a headline that i
 the pins is named in the module docstring. The package brief has its agent list the headline
 theorems first; reviews and red-team passes ask whether every statable headline is stated and
 report padding (API lemmas, boundary cases, declarations mirroring README Checks, value-computing
-examples) as P3 deletions. README API bullets and Checks state their facts in prose and carry a
+examples) as small corrections asking for their deletion; a review of someone else's pull request
+asks only for the smallest repair (mark it as a sanity check, or state the comparison it stands for)
+and never deletes a statement the author kept as a sanity check. README API bullets and Checks state their facts in prose and carry a
 backticked Lean name only for a declaration of `Suggested.lean`. The text gates check form only
 (imports, `set_option`, sorry'd data, an admitted `example`, and `readme-ids-missing`: every name of
-the roadmap's own the README claims exists in the file); none counts declarations or examples, and
+the roadmap's own the README claims exists in the file, a name on a completed item's `*In Tau Ceti:*`
+line being a library declaration and not such a claim); none counts declarations or examples, and
 there is no minimum size.
 
 Before the agent of a package fix (or of a red-team fix on a board pull request) runs, the lane runs
@@ -650,8 +673,10 @@ the board needs. The steps for the human who drives it:
 3. Optionally post `reviewing` (one word) first, to claim the review so that no worker starts it.
 4. Post the review as one comment: first line `Review (<agent>) of <sha7>` (for a red-team pass,
    `Red team round <N> pass <x> (<agent>) of <sha7>`), then `Verdict: accepted`, `needs_changes` or
-   `rejected`, then numbered findings `1. **F01** (P1) <title>` with location, claim, witness and
-   repair, then `## Verified sound` (with the adversarial table) and `## Not verifiable`.
+   `rejected`, then a `**Summary.**`, numbered findings `1. **F01** (P1) <the claim>` each with a
+   short paragraph (why it matters, how the reviewer knows, the smallest change), small corrections
+   `1. **C01** …` and format notes `1. **N01** …` under their own headings, then `## Verified sound`
+   (with the adversarial table) and `## Not verifiable`. Only findings ask for changes.
 
 The board reads such comments only from the logins in `[review] comment_reviewers` (and from the
 workers that claimed the job), only of the pull request's current head (a review of an older head is
@@ -807,7 +832,7 @@ head). `per_run` counts jobs; a run files every folder of one pull request befor
 bundle is reviewed as a whole across runs. A review nobody has taken is closed as `superseded` (set
 done, with a comment `Superseded: #N is at <head7>` or `Closed: #N is closed`) when its pull request
 moves on or closes; a claimed or submitted one finishes. The log reads `#N: PRREVIEW-<Leaf>~1
-created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-approved added (...)`, `#N: ai-approved removed
+created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-found-no-errors added (...)`, `#N: ai-found-no-errors removed
 (head moved)`. A head that moved without changing the roadmap folders is not such a move
 (`carry_unchanged`, below).
 
@@ -882,7 +907,10 @@ read as `passed` where it accepts and without the record of a P3-only repair (`i
 nothing is labelled, settled or carried on it, and the lane leaves the label alone and says in its comment
 that the final review follows. When a pass leaves the head where it was (it asked for nothing, or its points
 were answered without a push), or after `pre_passes` of them, the next round is the final review: a full
-review on the lane's review models, which alone decides `label`. Once a review model has reviewed a folder
+review on the lane's review models, which alone decides `label`. On a pull request with several roadmap
+folders the head also moves when another folder is repaired or the base branch is merged; with
+`carry_unchanged_folders`, a folder whose latest pass asked for nothing and which still holds the files
+that pass read gets its final review at the new head, not another pass (`intake.passed_folders`). Once a review model has reviewed a folder
 every later round of it is final (`intake.review_stage`), so pull requests reviewed before the setting was
 turned on are unchanged; another author's pull request gets no pass, since nobody repairs it between the two
 reviewers. A worker takes passes when it runs the pass model on the `prreview` lane (`--model`); a review
@@ -891,8 +919,9 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | file and retire review jobs and keep the label (nothing is read while off) |
-| `label` | `"ai-approved"` | the label an accepted head carries on the content repository |
+| `label` | `"ai-found-no-errors"` | the label an accepted head carries on the content repository |
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
+| `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, oldest pull request first |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
 | `pre_passes` | `0` | passes before the final review of a pull request the pool repairs (below); `0`: none |
@@ -900,6 +929,8 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `authors` | `[]` | only these authors' pull requests (empty: everyone's) |
 | `skip_authors` | `[]` | never these authors' pull requests |
 | `operator_prs` | `[]` | pull request numbers whose review rounds an operator files by hand (a serial chain over a many-folder pull request); `board sync` files none for them |
+| `handed_over_prs` | `[]` | pull request numbers an operator handed to the maintainers without the acceptance label (they merge it on their own reading): the approval label is on them until an approving review stands, `board sync` takes `awaiting-author` off them and files no gate round for them (the approval label, below) |
+| `aggregate_prs` | `[]` | aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no review round, no overlap fact, no merge-order link, no layout request), and carries `label` exactly when every roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts; while a member's review is being finished the aggregate's label is left as it is. While the aggregate is accepted, the intake keeps on it a housekeeping note that records the git tree of each folder (`tauceti-roadmap-aggregate`): a folder that no other open pull request carries stays accepted while it holds recorded files, so the members can be closed once the aggregate is accepted. Only records by the pool, the maintainers and the listed comment reviewers count. A folder that changes after its member is closed is covered again only through a pull request of its own (reopen the member, or open a new one). The index of open roadmap pull requests keeps the aggregates apart (`aggregates`, never in `prs`), with their heads in its mirror, so that a roadmap whose member was closed in the aggregate's favour is still found: `roadmaps list` lists each aggregate after the pull requests, with the roadmaps it alone carries marked `(only here)`, and `roadmaps grep`, `show` (`--pr` the aggregate's number too) and `resolve` read such a roadmap at the aggregate's head, labelled `#N (aggregate)`. A brief says so when the index has an aggregate, so that a reviewer reads such a supplier there instead of reporting it as existing nowhere; merge order, dependency checks, overlap facts and labels still leave aggregates out |
 | `late_authors` | `[]` | authors whose pull requests' reviews a worker takes only after every other job it could take |
 | `late_except` | `[]` | pull request numbers of those authors that keep their ordinary place (the ones other roadmaps wait for) |
 | `parent_roadmaps` | `[]` | roadmap folders that carry sub-roadmaps below them yet are roadmaps in their own right: their README stays under review instead of being read as a family index |
@@ -907,9 +938,11 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `max_folders` | `10` | a pull request editing more roadmap folders than this is a chore and not reviewed, unless it adds the README.md of every one of them |
 | `small_change_lines` | `150` | a re-review whose folder changed by at most this many lines (insertions plus deletions) since the head the previous review read is incremental |
 | `diff_cap_lines` | `2000` | lines of the folder's diff since that head the reviewer gets in `changes.md` |
-| `carry_minor` | `false` | a review whose every finding is P3 ends with its repair: no further review of that folder is filed for the repaired head, and the pull request is labelled once every folder is settled (below) |
+| `review_changes_of_merged` | `false` | a review that is not incremental, of a roadmap folder whose `README.md` is on the pull request's base branch, reviews the change instead of the whole folder (below): `changes.md` holds the folder's change since the merge base, every passage it adds or changes and every untouched passage it affects is reviewed, and a defect in other untouched text is a non-blocking remark (`Untouched text: …`) for a separate pull request, which a repair leaves alone; off: such a review is full |
+| `carry_minor` | `false` | an acceptance with small corrections applies them in one small commit on a pool author's pull request (and, in reviews before 2026-11-18, a review whose every finding is P3 ended with its repair): no further review of that folder is filed for the repaired head, and the pull request is labelled once every folder is settled (below) |
 | `carry_unchanged` | `true` | a head that moved without changing the pull request's roadmap folders (a rebase, a merge of the base branch) keeps the acceptance of the head it came from: the label stays and no review of the new head is filed (below) |
-| `carry_unchanged_folders` | `true` | the same folder by folder, on a pull request with several roadmap folders: a folder whose latest review settled the files it still holds is not reviewed again when another folder's repair moves the head, and counts as accepted there (below) |
+| `carry_unchanged_folders` | `true` | the same folder by folder, on a pull request with several roadmap folders: a folder whose latest review settled the files it still holds is not reviewed again when another folder's repair moves the head, and counts as accepted there; a waiting round of a folder whose files did not change stays on the board (below) |
+| `carry_layout` | `true` | with the two above, a roadmap folder whose README only had its top-level sections reordered, every other file unchanged, holds the same files: the acceptance carries however many lines moved, and the pull request gets one housekeeping note (below) |
 | `defer_outside` | `false` | a repair may settle a finding as `outside this folder: <where>`; the review's verdict records it and later reviews of the folder do not raise it again (below) |
 | `repair_pool` | `true` | a review that asks for changes on a pool author's pull request, by a pool operator, repairs it in the same job |
 | `repair_models` | `{}` | the model such a repair runs on, by the model that reviewed: `{ fable = "claude-opus-5-5" }` has a worker reviewing with `fable` run the repair with `claude-opus-5-5` (a model of the same agent; the usage record names the model that ran). A reviewing model that is not listed repairs with itself |
@@ -934,8 +967,16 @@ The lane reviews one roadmap folder. It checks the head the job names out read-o
 gate on that folder with the targeted build of its Suggested module (`TauCetiRoadmap.<folder,
 dotted>.Suggested`; a nested roadmap may share its family's `metadata.toml`), and gives the agent the
 gate's result and the pull request's title and description as data, followed by the folder's change
-against the pull request's base (whether the roadmap is on the base, the diffstat, and the headings
-and Lean declarations the change removes and adds). The agent reviews the folder's
+against the pull request's base (whether the roadmap is on the base, the diffstat, the headings
+and Lean declarations the change removes and adds, and, for a roadmap on the base, the layers of its
+README at the merge base that the head lacks or retitles, read by id as the progress tools read them,
+with the command that prints that README: `layers_section`). A roadmap on main is also the record of
+what the library contains (`prompts/sections/record.md`): the reviewer compares the README at the
+merge base with the head layer by layer and item by item, and a layer or item the head removes, a
+layer id given another subject, or a completed item reduced to a declaration name is a finding (P1)
+whose repair is to restore it under its id with its statement; "the pinned Tau Ceti already proves
+this target" is no duplication finding for the roadmap's own item, whose repair is to name the
+declaration in it (`*In Tau Ceti:* …`). The agent reviews the folder's
 README and every Lean file in it (Suggested.lean and any `*Targets.lean`) as a package review does;
 the pull request's other roadmap folders, a nested roadmap's family index files, and the index files
 of a family that another of its folders is nested in, are named as its own, not as changes outside
@@ -943,15 +984,76 @@ the folder. It also reads the title and the description's prose
 against that change and the head: a sentence the head contradicts, or a change a reader must know
 of that the text leaves unstated (whether it adds a roadmap or revises one on main, sections removed or
 renumbered, headline theorems or `Suggested.lean` declarations removed, a supplier added or dropped),
-is a P3 finding, so an acceptance means the description matches the head. Generated blocks are
-outside that check. It writes its report (first line `# Review of <Leaf>
-(pull request #N at <head7>)`, then `Folder: <path>/` for a nested roadmap) and verdict
-(`packages/<Leaf>/reports/PRREVIEW-<Leaf>~k.md` and `.json`, the head, pull request and `folder`
-named in the verdict); an acceptance needs the adversarial table, no P1 or P2 finding and a passing
-gate. The worker posts one comment on the pull request per folder, first line `🤖 AI review (<agent>,
-<model>) of <sha>`, then `Verdict: APPROVE` (an acceptance), `Verdict: CHANGES NEEDED` or `Verdict:
-REJECT`, `Reviewed head: <sha>`, `Roadmap folder: <path>/`, the gate's outcome and the findings, with
-a `tauceti-roadmap-prreview` marker.
+is a small correction. Generated blocks are outside that check. It writes its report (first line
+`# Review of <Leaf> (pull request #N at <head7>)`, then `Folder: <path>/` for a nested roadmap) and
+verdict (`packages/<Leaf>/reports/PRREVIEW-<Leaf>~k.md` and `.json`, the head, pull request and
+`folder` named in the verdict).
+
+A rule of the brief may leave a question to the project's human reviewers (whether a roadmap on main may
+hand a layer to a new roadmap under new numbers, say). A review cannot waive such a rule, and until
+it is told what they decided it finds the same thing in every round, and the folder never reaches the
+label. `[prreview] decisions` tells it: a table from the pull request's number (written as a string)
+to the sentences the human reviewers decided, for example
+
+```toml
+[prreview.decisions]
+"3027" = ["Foo: its Layer 6 and sections 5.4 to 5.6 leave it and are Layers 0 to 4 of Bar, under new numbers; the human reviewers allow this move."]
+```
+
+Every review of that pull request quotes them as binding (`lanes.prreview.decisions_text`): what a
+decision allows is not raised, the review checks that the head does what the decision says and no
+more, says under "For the human reviewers" that it was applied, and accounts for an earlier finding
+it settles as repaired. A decision excuses no mathematical error. Only the board's configuration
+carries decisions: the description and the comments of a pull request are its author's text and
+never count as one, so record a decision only when a human reviewer has taken it.
+
+A review is a referee's report with three kinds of remark, numbered apart (`prompts/sections/remarks.md`):
+
+- **findings** (`R01`… in the report, `F01`… in the comment; P1 or P2 only): what makes a stated
+  result false or unsupported, or the plan unsound (a false theorem, a missing hypothesis, a wrong
+  definition, a source that does not prove the claim, copied passages, a cycle or an upward
+  supplier, a build failure, sorry'd data, a `set_option`, a Lean statement that does not say what
+  the README says, private material, a file that does not belong, a change outside the folder),
+  and any sentence that asserts false mathematics, wherever it stands (a Check, an example, a proof
+  sketch, commentary): P2 when it is outside the stated results;
+- **small corrections** (`C01`…): true, verified and minor slips that mislead a reader without
+  touching a stated result and without asserting false mathematics (a wrong label, an out-of-date
+  sentence of commentary, a stale description, a statement true by unfolding the definitions);
+- **format notes** (`N01`…): form only (section order and shape, TeX, pull-request numbers and
+  process words, heading style, namespaces, import style, a suggested Check, wording).
+
+Findings alone decide the verdict: an acceptance has none and may list small corrections and format
+notes; a P3 finding is refused (a point below the bar is a correction or a note). Each remark is
+written as a referee would: the claim as its title, then why it matters, how the reviewer knows and
+the smallest change, without field labels; no remark rests on a scanner's message; what could not be
+verified goes under `## Questions for the author`; a repair never deletes the author's choices; the
+README's shape, the order of its sections and the number of Checks are never findings and never
+small corrections. A roadmap in the order used before the README-shape change (scope and supplier
+contracts near the top) is not raised at all.
+
+The worker's automatic checks are evidence, not findings. Every rule of the gate is classified in
+`gates.RULE_KINDS` as substance (the build, the dependency check, sorry'd data and examples,
+`set_option`, statement hygiene, private paths, the forbidden and dropped lists, changes outside the
+folder, stray files, a dirty checkout, copied source material) or format (LaTeX and TeX, pull-request
+numbers, process residue, round labels, long fences, layer and target ids, empty Lean sections, the
+import rules, the line limit, the metadata rule, commit-pinned links, and names in code font that
+`Suggested.lean` does not declare: those are proposed names, said so or declared, never deleted). The
+reviewer's list of failed checks (`gate.md` in the scratch folder) gives each failed check in plain
+words with its kind and its hits, and no label; the reviewer drops a false positive (and says so in
+one line, `Automatic checks set aside as false positives: …`, for the operator), turns a real failure
+of a substance rule into a finding or a small correction in its own words, and of a format rule into
+a format note. The build failing or a real cycle or upward supplier is always a finding. The lane
+refuses a report whose posted parts name a check's label (`prnum`, `readme-ids-missing`, "gate:
+residue"), a file or folder of the worker, a job id or a local path, and asks for the sentence.
+The worker's own pushes (ports, repairs) still pass every rule, form included.
+
+The worker posts one comment on the pull request per folder, in the posted layout (the section on
+`reformat-reviews` below): the header lines (`🤖 AI review (<agent>, <model>) of <sha>`, then
+`Verdict: APPROVE` (an acceptance), `Verdict: CHANGES NEEDED` or `Verdict: REJECT`, `Reviewed head:
+<sha>`, `Roadmap folder: <path>/`), the report's `**Summary.**`, the findings, small corrections,
+format notes, questions for the author, questions for the human reviewers and source issues, one
+collapsed block of what was checked, and the `tauceti-roadmap-prreview` marker. The adversarial table
+and the provenance lines stay in the report on the board, where the lane checks them.
 An acceptance never reads as a review to answer; a review that asks for changes does, so on a pull
 request the board manages it brings a gate round like any other review. A pull request whose author
 is the worker's operator is left to another operator, except under `[review] separation = "agent"`.
@@ -967,19 +1069,51 @@ full review but checks the updates. It accounts for every finding of the previou
 `## Previous findings` (`- R01 — repaired | partly repaired | not repaired: <passage>`; a repair
 that introduced a problem is a new finding), reviews in full only the passages the diff adds or
 changes and what cites or depends on them (names, section numbers, suppliers, the Lean statements
-touched), runs the gate and the elaboration, carries the previous report's adversarial rows for the
-statements left untouched and adds rows for every changed one, and accepts when no blocking finding
-remains and the gate passes, its verdict notes saying `incremental re-review of <N> changed lines
-since <sha7>`. The title and description are checked against the head in every re-review: a change
-makes them wrong without touching them, so a stale sentence is a finding, not a remark on untouched
-text. The worker refuses a report that leaves an earlier finding unaccounted for
+touched), runs the automatic checks and the elaboration, carries the previous report's adversarial
+rows for the statements left untouched and adds rows for every changed one, and accepts when no
+finding remains, its verdict notes saying `incremental re-review of <N> changed lines since <sha7>`.
+The title and description are checked against the head in every re-review: a change makes them
+wrong without touching them, so a stale sentence is a small correction. The worker refuses a report that leaves an earlier finding unaccounted for
 (`incremental re-review: finding R03 of the previous report is not accounted for`). Every other
 rule of the report and the verdict is that of a full review. A larger change, a previous head that
 cannot be read, or a previous report not on the board yet gives a full review, with `changes.md`
 offered as context. The first line of an incremental re-review's comment ends `(incremental re-review
-since <sha7>)`, and every review's marker carries `mode`: `incremental` or `full`.
+since <sha7>)`, and every review's marker carries `mode`: `incremental`, `change` or `full`.
 
-With `carry_minor`, a review that finds P3 points only ends the loop for its folder. When its repair
+With `review_changes_of_merged` (off by default), a review that would be full, of a roadmap folder
+that is on the pull request's base branch (that branch, as the job's worktree knows it, has the
+folder's `README.md`), is a review of the change instead (`mode` `change`): the text on the base
+branch was reviewed and accepted when it merged, so a short change to a long merged roadmap is not
+reviewed as the whole roadmap again. The worker reads the merge base of the head with the base branch
+and writes `changes.md` as the folder's change since that commit (the same summary, diff and outside
+files as above). The agent reviews in full every passage the change adds or changes (statements,
+routes, citations, Lean declarations) and every untouched passage it affects (one that cites a
+changed or removed section, depends on a changed statement, or is contradicted by the change); a
+defect in other untouched text is not a finding but a small correction or format note whose title
+begins `Untouched text:`, with its place, for a separate pull request. The whole folder is in the
+worktree as context, and the automatic checks still cover all of it (a build failure, a cycle or an
+upward supplier stays a finding wherever it lies). The report's summary opens with the review of the
+change against the base branch, its number of changed lines and the merge base's short sha; its
+verdict notes say `review of the change against <branch>: <N> changed lines since <sha7>`. A
+re-review that is not incremental is such a review too, and first checks the previous findings
+finding by finding, as a full review does. Everything else is a full review's: the rules of the
+report, the acceptance and the label. A repair after such a review (`repair_pool`) leaves alone the
+untouched text the `Untouched text:` remarks point at, and an acceptance whose only small corrections
+are such remarks applies nothing (`carry_minor`). A roadmap the pull request adds gets a full review,
+an incremental re-review stays incremental, and a git failure while reading the base branch or the
+merge base gives a full review, never a failed job; with the setting on, the round's log says which
+mode it chose and, for a full review, why (`review mode: full (… not compared with origin/main: …)`).
+
+With `carry_minor`, a review that accepts with small corrections ends the loop for its folder on a
+pool author's pull request: the same job applies the corrections (the repair brief asks for them and
+nothing else; format notes alone never push) in one commit of at most `small_change_lines` lines of
+the folder (a larger one is not pushed, and the head reviewed keeps its acceptance and the label);
+the verdict records `carried` with `corrections: true`, the reply says `This review accepted the
+head; its small corrections are applied here …`, the label waits for that head rather than going on
+the head reviewed and coming off again, and `board sync` settles the folder at the new head as below.
+When a review asks for changes, its repair applies the small corrections and the format notes too.
+The same record was written before 2026-11-18 for a review that found P3 points only, which still
+reads as before. When such a repair
 was pushed and answered (or answered without a change) and changed at most `small_change_lines`
 lines of the folder, the worker writes `carried` into the review's verdict record: `from` (the head
 reviewed), `head` (the head the repair left), `findings`, `lines`, `folders` (the pull request's
@@ -991,7 +1125,7 @@ settled at `head`: it files no review of it there, and no dispute round when the
 nothing. A folder settled at an earlier head (accepted there, or brought there by such a repair)
 stays settled across the P3-only repairs of the pull request's other folders that list neither it
 nor `outside`. The pull request gets `label` once every folder is settled at its head; the log line
-reads `ai-approved added (every roadmap folder is settled at <sha7>: …)`. The repaired head is
+reads `ai-found-no-errors added (every roadmap folder is settled at <sha7>: …)`. The repaired head is
 checked by the repair's gate and not read again by a reviewer; a review with one P1 or P2 finding
 is followed by a re-review as before, and so is any later push.
 
@@ -1003,9 +1137,9 @@ with its tree at the earlier heads that could have been accepted (the last three
 folder has a finished review, the heads P3-only repairs left under `carry_minor`, and on a labelled
 pull request the heads its carried records name under `carry_accept`): one GraphQL query per pull
 request whose head has no accepting review of its own. When all trees agree with an earlier head
-that was accepted, the label stays (`ai-approved kept (the roadmap folders at <sha7> are those of
+that was accepted, the label stays (`ai-found-no-errors kept (the roadmap folders at <sha7> are those of
 <sha7>, whose acceptance stands: the head only moved, no review filed)`), or is put back when an
-earlier run took it off (`ai-approved added (the roadmap folders …)`), the reviews of the new head
+earlier run took it off (`ai-found-no-errors added (the roadmap folders …)`), the reviews of the new head
 that nobody took are closed as superseded, and none is filed. A finished review of the new head that
 asks for changes stands, and a review of it that is under way is left to finish and decides for its
 folder, while the other folders get no review. So does a folder's latest finished review when it read
@@ -1013,7 +1147,7 @@ these same files at another head and asked for changes: an acceptance is never c
 review of the same files. A folder that differs at all (the base branch changed
 a roadmap the pull request also edits, or the rebase resolved a conflict in it) is reviewed as any
 new head is. When GitHub does not give the trees, nothing is changed in that run: the log reads
-`ai-approved not checked (the roadmap folders at <sha7> could not be compared with those of an
+`ai-found-no-errors not checked (the roadmap folders at <sha7> could not be compared with those of an
 earlier head)`, the label is left as it is and no review is filed. The build of the unchanged
 folders on the new base is not read again by a reviewer: the content repository's own checks run on
 the new head.
@@ -1024,7 +1158,7 @@ finished review settled it (accepted it, or under `carry_minor` found P3 points 
 repair) is compared, by git tree, with what that review read or left: when the folder holds the same
 files at the new head, no review of it is filed there, and for the label it counts as accepted. Only
 the folders whose files changed since their last review are read again, so the label comes when the
-last of those is accepted (`ai-approved added (every roadmap folder at <sha7> holds the files its
+last of those is accepted (`ai-found-no-errors added (every roadmap folder at <sha7> holds the files its
 last review settled)`), and a review of an unchanged folder that was filed for the new head and
 not yet taken is closed as superseded. The review that counts for a folder is its latest finished one: a later
 review that asked for changes is never passed over for an earlier acceptance, and a folder with a
@@ -1033,6 +1167,39 @@ folder after a sibling folder changed: a citation from the accepted folder into 
 checked by the repaired folder's own review and by the gate, not by a new review of the accepted
 folder. Set `carry_unchanged_folders = false` to have every folder reviewed at every head again. The
 operator's own filing (`operator_prs`) should apply the same test: `intake.unchanged_folders`.
+
+The same test keeps the rounds that are waiting. A review nobody has taken, filed for a head the pull
+request has since left, stays on the board when its folder holds at the new head the files it held at
+the head the job names: it is neither closed nor filed again, and `board sync` says `N reviews nobody
+took kept at <sha7>`. A worker takes such a round and reviews the head the job names, as a review
+under way when the head moves does, and the review counts at the new head by the rule above. A round
+whose folder's files did change is closed as superseded and filed at the new head, as every round is
+with the switch off. So is a round filed before a change outside the active directory, such as a merge
+of the base branch: the repair of a review is never carried over such a move, so the round is filed
+again at the head that has it. Rounds that read the pull request's text or an answer given at their head
+(`text_check`, `operator_check`, `text_rereview`, `dispute_rereview`) belong to that head and are
+always closed when it moves. Without this, a pull request of many roadmap folders has all its waiting
+rounds closed and filed again at each repair of one folder, and no worker can take one in between.
+
+With `carry_layout` (on by default), a folder whose README only had its top-level sections reordered
+counts as holding the same files, for both rules above. The test is made on the two heads' files and
+nothing else: the folder's entries at both heads agree except `README.md`, and the two READMEs hold the
+same opening and the same `##` sections, each byte for byte, in another order
+(`layout.section_permutation`; the blank lines between sections are not text). There is no limit on
+the lines moved. Any other difference in the folder, a word in a section, a new section, a change to
+`Suggested.lean`, is a change, and the folder is reviewed as before. The comparison costs reads only
+where an acceptance would otherwise be lost: it is made when a folder's tree differs from that of an
+accepted (or settled) earlier head, with one GraphQL query for the folder entries and, when only the
+README differs, one for the two READMEs. When the acceptance carries this way the log reads
+`ai-found-no-errors kept (the roadmap folders at <sha7> are those of <sha7>, up to the order of the README
+sections of Foo, whose acceptance stands: …)`, and `board sync` posts one housekeeping note on the pull
+request (`Housekeeping at <sha7>: only the order of the README's sections changed in Foo/ since
+<sha7>. …`, with a `tauceti-roadmap-layout` record), unless a comment already records that head (the
+`layout` command posts the same note after its push). The note opens with a housekeeping prefix and
+says that no further change is needed, so no reading of the timeline takes it for a review. A token
+that cannot write to the content repository leaves it unposted and says so. Only an acceptance is
+carried: the head of a pull request whose last review asked for changes is reviewed as any new head
+is, since the records that settle a disputed or answered review are kept per head.
 
 With `defer_outside`, the repair brief offers one more disposition, `outside this folder: <where
 the change belongs>`, for a point that no edit of the files the repair may change can settle
@@ -1072,17 +1239,27 @@ change of its own the text leaves unstated, by writing `scratch/description.md`:
 `Title: <the title>`, a blank line, then the whole description as prose. The worker refuses a text
 that is not in that form, is over 200 characters of title or 12000 of description, carries an HTML
 comment, a path of the machine or an @-mention, or would read as a review; the refusal goes to the
-repair's second pass like any failed check. After the push (or with no push, when the files needed
+repair's second pass like any failed check. For a description whose prose is already near or over
+12000 characters the limit is that prose and 2000 more (`description_limit`; never more than
+GitHub's 65536 leave beside the generated blocks), and the brief says that nothing of the present
+text is to be shortened to make room: under the fixed limit, the repairs of a pull request of 92
+folders, at 11,905 characters, each shortened what stood about other folders, and two at once
+rewrote the same lines. After the push (or with no push, when the files needed
 no change) and before the reply, the worker writes the title and the description onto the pull
 request: the summary block when the description has one (it stays first), the agent's prose, then,
 verbatim and in their order, every other generated block of the present
 description (`<!-- name -->` … `<!-- /name -->`: a dependency task list, the merge-order paragraph),
-every other HTML comment (the worker's marker) and the attribution line it ends with. Prose outside
-those blocks is replaced. A description whose prose is no longer the one the repair read (another
-folder's repair rewrote it meanwhile, or the author did) is left as it is, since the repair's text
-would undo that change. That, like a write GitHub refuses, is noted (`title and description not
-written: <why>`) and not retried; the files' repair and its reply stand. The round's summary says `title and
-description rewritten` (or which of the two).
+every other HTML comment (the worker's marker) and, as the last line, the attribution line (the last
+line of the prose when it opens with 🤖, wherever the blocks stand, and also when the agent copied it
+into its own prose). Prose outside those blocks is replaced. A description whose prose is no longer the one the repair read (another
+folder's repair rewrote it meanwhile, or the author did) gets the two changes merged, line by line,
+and where both fall in one line (a paragraph is one line) sentence by sentence, keeping two sentences
+added at the same place, the present description's first (`merged_prose`): on a pull request with
+several roadmap folders the repairs of two folders often run at once, and each rewrites or adds its
+own sentence. When both changed the same sentence the description is left as it is, since the
+repair's text would undo the other change. That, like a write GitHub refuses, is noted (`title and
+description not written: <why>`) and not retried; the files' repair and its reply stand. The
+round's summary says `title and description rewritten` (or which of the two).
 
 The summary block that opens a description (`<!-- roadmap-summary -->`, written once by
 `tauceti-roadmap summary`) is the one generated block a repair may answer for, since nothing else
@@ -1153,7 +1330,64 @@ has a finished review of its head, the most recent first, stopping at the first 
 accept. A human still approves and merges; the AI never does, and the awaiting-author and
 awaiting-review labels are left to the gate lane and `board sync`.
 
-**The dependency label.** `tauceti-roadmap roadmaps dependency-labels [--label NAME] [--yes]` (module
+**A review that points out errors takes the label off** (the owner's rule of 2026-11-21: a pull request
+that says the AI found no errors loses that label when a new review points out errors, until it is
+fixed, whoever wrote the review). While a review or comment by someone other than the author's side
+waits for an answer and points out errors, the label is off the pull request, whatever the AI reviews
+say (`intake.errors_hold`). Such a review is one that waits for an answer by the reading that puts
+`awaiting-author` on the pull requests the workers manage (`replies.unanswered`: a login of `[replies]
+ignore_logins` or of this host's `[worker] held_logins`, an answerer's housekeeping note, a reply, an
+approval and the author's own words never count), on any roadmap pull request the AI reviews cover, and
+that
+
+- is a GitHub review in state CHANGES_REQUESTED;
+- is, or has, an inline comment that no later comment in its thread by the author's side answers; or
+- states an error or asks for a correction in its own words: one of `[replies] error_cues` (default
+  `incorrect`, `wrong`, `false`, `counterexample`, `does not hold`, `fails`, `missing hypothesis`,
+  `missing hypotheses`, `please correct`, `please fix`, `please replace`, `reversed`, `typo`, `error`;
+  whole words in any case, a plural or `-ly` ending allowed) in its prose (code spans, code blocks,
+  quoted lines and HTML comments aside), once the negated forms are removed ("no errors", "found no
+  error", "did not find any errors", "did not see anything wrong", "no issues", "without error",
+  "nothing wrong", "is not wrong", "error-free", "Errors: none") and the mathematical terms "error term", "error bound", "error estimate" and "error
+  function". `error_cues = []` leaves the state and the threads alone.
+
+The text test is meant to be conservative. A review that says it found no errors and asks the author a
+question keeps the label, and so does one that says it found no errors and lists gaps against the source
+(what the source's definition mentions and the roadmap's does not) and asks whether an assumption could
+go: a gap against a source is not an error of the text. Such a review still waits for an answer
+(`awaiting-author`), as before. An inline comment of an approving review belongs to the approval.
+
+Both steps of `board sync` and the review lane ask the same function with the same reviews, so none
+undoes another: the pull-request step takes the acceptance label (and the approval label) off
+(`#N: ai-found-no-errors removed (a review that points out errors waits for an answer: review-71 by
+<login>, changes requested, and 2 more)`), the review step takes it off too (also while a review of the
+head is being finished) and does not put it back (`#N: ai-found-no-errors not added (...)`, every run
+while the head is accepted and the review waits), and the lane does not label an accepted head
+(`not labelled ai-found-no-errors: ...` in its summary; one already on comes off). The reviews and the
+rounds go on as if the label were there: an accepted head stays accepted and gets no new review, and on
+a pull request the workers manage a gate round is filed for the review as for any other (on another
+author's pull request, the author's own comment answers it, as it would `awaiting-author`).
+
+The label comes back once the review is answered (a reply in reply form, or a fix and its reply, as
+for `awaiting-author`) and the AI reviews accept the current head again, at the next `board sync`:
+
+- answered without a push, the accepted head is still the head, and the label is back with no new
+  review (`#N: ai-found-no-errors added (the AI review of <sha7> accepts it)`);
+- answered by a push, the label waits for the new head's acceptance: its review (filed as for any new
+  head), or an acceptance carried to it (a head that only moved, `carry_unchanged`; P3-only repairs,
+  `carry_minor`; a carried record, `carry_accept`). With `carry_accept` a carried record counts on a
+  pull request such a review may have taken the label off as on a labelled one (the worker keeps
+  nothing between runs; it reads "may have" as "a review that points out errors, answered or not, is
+  on the pull request, the board's own AI reviews aside"), so the acceptance of the repaired head
+  comes back with the reply.
+
+The review step reads the reviews, issue comments and inline comments of the open roadmap pull
+requests for this in batches (`prbatch.PullReader`, GraphQL), the first time in a run that a pull
+request needs them (one that carries the label, or one about to get it); a pull request GitHub did not
+give them for keeps its label as it is and does not get it (`#N: reviews and comments not read (...)`).
+The lane reads those of its own pull request when its review accepts.
+
+**The dependency label.** `tauceti-roadmap roadmaps dependency-labels [--label NAME] [--approval-label NAME] [--yes]` (module
 `deplabels`; the label defaults to `[prreview] dependency_label`; a dry run without `--yes`) keeps the
 label on an open roadmap pull request exactly while it waits for another pull request, and takes it off
 merged pull requests. Nothing is recorded between runs: each run fetches the head of every open pull
@@ -1226,13 +1460,225 @@ manage the label. A run costs a fetch of the open heads (a fresh bare mirror on 
 workflow of the content repository that runs on every merged pull request and hourly, with a token that
 may label its pull requests (TauCetiRoadmap's `dependency-labels.yml`).
 
+**The approval label.** The same run keeps a second label when it is given one (`--approval-label`, else
+`[prreview] approval_label`; neither: none): on an open roadmap pull request exactly while a human
+approval is all that stands between it and a merge. That is: it carries the acceptance label
+(`[prreview] label`) and not the label of a review its author has yet to answer (`[replies]
+awaiting_author`), it waits for nothing by the reading above (and every answer that reading needs
+came), it is no draft, no approving review stands and no reviewer requests changes, it is not in the
+merge queue, and it does not conflict with its base branch. The first two are read from the run's own
+index and dependency records; the rest is read afresh for the pull requests those admit
+(`deplabels.merge_states`, one GraphQL query per 40). GitHub computes whether a pull request merges
+only when asked, so an `UNKNOWN` is read again, three readings in all, five seconds apart; one still
+unknown, or a pull request GitHub gave no answer for, keeps the label as it is (`#N: <label> left as it
+is (GitHub has not said whether it merges)`). The log reads `#N: <label> added (ai-found-no-errors,
+waits for nothing, and no approving review yet)` and `#N: <label> removed (it is approved)`, `(it waits
+for another pull request)`, `(it does not carry ai-found-no-errors)`, `(it carries awaiting-author)`,
+`(it is a draft)`, `(a reviewer
+requests changes)`, `(it is in the merge queue)`, `(it conflicts with its base branch)` or `(merged)`.
+The label follows the acceptance label and the dependency label with the delay of one run: a head
+accepted or approved between two runs is relabelled at the next. Two removals do not wait: `board
+sync` takes the label off in the write that puts `awaiting-author` on a pull request, and in the
+write that takes the acceptance label off (`#N: <label> removed (ai-found-no-errors is off)`); it
+never adds it. Create the label on the content repository beforehand to give it a colour and a
+description.
+
+**A pull request handed to the maintainers.** Sometimes the maintainers decide to merge a pull request
+on their own reading, without waiting for the AI review to accept it (a family of roadmaps that many
+contributors wait for, say). Listing its number in `[prreview] handed_over_prs` says so on the labels:
+the run puts the approval label on it whatever else it carries or waits for (`#N: <label> added (handed
+over by an operator: prreview.handed_over_prs)`) and takes it off only once an approving review stands
+(`(it is approved)`) or it merges; `board sync` takes `awaiting-author` off it, writes no reply label,
+files no gate round for its reviews (`#N <name>: handed over by an operator
+(prreview.handed_over_prs)`), and leaves its approval label alone when the acceptance label goes. The
+setting does not stop the review rounds (`operator_prs` does, for rounds the operator files) and gives
+no acceptance label: what the reviews found stays on the pull request for whoever approves it. Take
+the number out of the list to return the pull request to the ordinary rules.
+
+An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
+repository was deleted, or the ref was never written) is read from GitHub's test merge of it
+(`refs/pull/N/merge`, whose second parent is the head) when that parent is the head GitHub lists; the
+review lanes check it out the same way (`gitops.checkout_pr`). Without a usable test merge it is left
+out of the index of open roadmap pull requests (`openroadmaps.refresh` records its number under
+`unfetched`) instead of failing the fetch of every other head. The label run logs `#N: left out of this run, its labels as they are (GitHub
+has no head ref for it to fetch)` and goes on; any other fetch failure still stops it before
+anything is written.
+
 The comment and the label are written with the operator's own token, which needs write access to
-the content repository (triage at least, for labels); a token without it reports `ai-approved not
+the content repository (triage at least, for labels); a token without it reports `ai-found-no-errors not
 changed (...)` in the round's summary and the review is still submitted to the board. The hosted
-board workflow's token can usually not write there, so its runs report `ai-approved on <repo> not
+board workflow's token can usually not write there, so its runs report `ai-found-no-errors on <repo> not
 added (...)` or `not removed (...)`; a maintainer's `board sync --yes` does it. GitHub creates a label the first time it
-is added; create `ai-approved` on the content repository, and `kind:prreview` and `superseded` on the
+is added; create `ai-found-no-errors` on the content repository, and `kind:prreview` and `superseded` on the
 jobs repository, beforehand to give them a colour and a description.
+
+### Reordering the READMEs of open pull requests (`layout`)
+
+The README-shape brief puts `## Scope and ownership` and `## Exact supplier contracts` at the end,
+just before `## References`, and `## How to read the build` directly after the opening summary. Older
+roadmaps have them near the top. `tauceti-roadmap layout` moves them as a pure reordering: each
+section moves whole, no byte of any section changes, the blank lines between sections stay where they
+were, and the result is checked to be a permutation of the original's sections (the command refuses a
+README it cannot read as sections). Only those three headings move, matched exactly: a heading that
+mixes them with other matter (`## Scope and conventions`) stays where its author put it. It is
+idempotent: a README in order is left alone.
+
+    tauceti-roadmap layout TauCetiRoadmap/Foo/README.md [--write]
+    tauceti-roadmap layout --pr 1201 --pr 1187 [--yes] [--pace 2] [--limit N]
+    tauceti-roadmap layout --pool [--accepted-only] [--yes] [--pace 2] [--limit N]
+    tauceti-roadmap layout --author alice [--yes]
+
+Without `--yes` it is a dry run: one line per pull request, saying which READMEs it would reorder and
+which headings move, or why it leaves it alone, and whether the acceptance carries (the pull request
+carries the review label) or the next review reads the new head. With `--yes` it makes, per pull
+request, one commit on the branch through the git data API: a tree on the head's tree with the
+reordered READMEs, a commit whose only parent is the head, and the branch moved to it without force,
+after a last check that the pull request is still at the head read; then the housekeeping note. A
+branch that moved in between refuses the update and nothing is lost. Pushes are `--pace` seconds
+apart (2 by default); a rate-limit answer stops the run (`stopped at #N: …; K pushed, run again
+later`). `--pool` (alias `--all-mine`) takes every open roadmap pull request of the authors in
+`[roadmap] pool`, `--author` those of one author, deepest in the dependency graph of the open pull
+requests first; `--pr` names them in the order given. `--accepted-only` keeps those carrying the
+review label.
+
+It refuses, and never pushes to, a pull request a human has approved (any approval: a push would
+dismiss it) or one in the merge queue (a push would take it out): those merge as they are. It skips,
+and reports, one with a review or gate round claimed or submitted (`#N: skipped: PRREVIEW-Foo~3 is
+claimed (run again once it is over)`). Only the READMEs of the roadmap folders the pull request adds
+or changes are touched: a README it leaves alone is as on main and is left alone. Each push starts a
+build on the shared continuous integration, which also builds the merge queue: run it in small
+batches (`--limit`).
+
+### Suggesting the layout to another author (`layout --ask`)
+
+A pull request of an author outside the pool is theirs to change, so the pool does not push to it:
+it asks. `layout --ask` posts one comment on the pull request that lists, for each roadmap folder it
+adds or changes, what the README lacks of the project's README layout (`layout.lacks`): the overview
+(the text under the title does not begin with `**Summary.**`), sections (`## Conventions`, a
+`## Layer k: …`, `## Scope and ownership`, `## Exact supplier contracts`, `## References`), the order
+of the sections.
+
+    tauceti-roadmap layout --ask --others [--yes] [--needs overview,sections,order] [--limit N]
+    tauceti-roadmap layout --ask --pr 2516 --pr 2525 [--yes]
+    tauceti-roadmap layout --ask --author alice [--yes] [--again]
+
+Without `--yes` it says what it would ask. `--others` takes every open roadmap pull request of an
+author outside the pool that the pull-request reviews cover (`[prreview] authors`, `skip_authors`),
+except those of the authors this host reviews no pull requests of (`[worker] no_review_authors`,
+unless `no_review_except` names the pull request). A pull request is asked once (`--again` asks
+again); a pull request of the pool is refused, since `layout` and `overview` do the work there.
+
+The requests are kept in `<state>/layout-requests.json` on the host that asked. While one stands,
+`board sync` on that host takes the review label off the pull request, with the approval label, and
+does not put it back (`#N: ai-found-no-errors removed (a layout request stands: Foo lacks overview,
+order)`); the reviews go on as usual. A request is settled when the READMEs at the head lack nothing
+it asked for of the kinds `[prreview] layout_hold` names (all three by default; `[]` makes a request a
+request only), and the label then follows the reviews again (`#N: layout request settled …`). A push
+that only reorders the sections keeps an earlier acceptance, so an author asked for the order alone
+gets the label back without a new review. A request leaves the file when its pull request closes.
+
+The comment is a suggestion, and says so: an author who replies that the README stays as it is gets
+the label back. Reading the reply is the operator's part, never the worker's:
+
+    tauceti-roadmap layout --ask --withdraw --pr 2516 [--yes]
+
+marks the suggestion withdrawn in the file, posts one line saying so, and the label follows the reviews
+again at the next `board sync`. The record stays while the pull request is open, so a later
+`layout --ask --others` leaves that pull request alone (`#N (author): not asked: the author declined
+the suggestion (…)`; `--again` asks all the same). Without such a reply the suggestion stands.
+
+### Rewriting the opening overview (`overview`)
+
+The README-shape brief opens a roadmap with an overview a mathematician can read cold: what it builds,
+its two to four headline theorems in ordinary language with their real hypotheses, the two to five
+neighbours in Tau Ceti that place it (one clause each, never the full supplier list), and a short
+guide to the layers. `tauceti-roadmap overview` writes it for the READMEs of open pull requests, with
+the agent and model of the `summary` command (`--agent`, `--model`; run it with the fix model, not a
+review model), from `prompts/overview.md`:
+
+    tauceti-roadmap overview --pr 1201 [--pr 1187] [--list] [--force]       # proposals only
+    tauceti-roadmap overview --pool [--accepted-only] --yes [--pace 2] [--limit N]
+    tauceti-roadmap overview --author alice --yes
+
+For each README the pull request adds or changes, the worker reorders the sections (`layout`),
+corrects inside the sections that moved the direction words the move made wrong when the phrase
+names what it points at (`overview.DIRECTIONS`: "the layer headings below" in a scope section that
+now follows the layers becomes "above"; "the supplier contracts below" there stays), and gives the
+agent the reordered README and `Suggested.lean`. The agent writes the new opening and a plan: whether
+it folded a short `## How to read the build` into the opening (the section then goes, whole), the
+direction fixes it proposes in the sections that moved (accepted only as swaps of below/above,
+following/preceding, later/earlier, after/before, of a phrase found once in that section), and, for
+the operator, where each headline and neighbour comes from. The opening is held to its form (it opens
+with `**Summary.**`, at most about 500 words, no heading, no locator, no pull-request number, no Lean
+name the old opening did not use); one refusal is sent back to the agent once. Then the whole README is
+checked against the one at the head (`layout.rewrite_problems`): it may differ only in (a) the
+opening, (b) the order of the top-level sections, (c) a `## How to read the build` section gone whole,
+(d) direction-word swaps inside the scope, the supplier contracts and the guide. A README the check
+refuses is never pushed; the agent's output stays in the scratch folder and the line says why.
+
+Without `--yes` nothing is pushed: each README's proposal is written to
+`<state>/overviews/pr-<N>/<folder>/README.proposed.md` (beside it the README at the head, the agent's
+`opening.md` and `overview.json`, and `record.json`), and the line gives the opening's size before and
+after (`[dry run] #N (alice) Foo: opening 295 -> 410 words (2,060 -> 2,890 characters); moves …;
+proposed README: …`). With `--yes` the checked READMEs of a pull request go up in one commit, as for
+`layout` (the head read again just before, the note posted, then the branch moved without force), with
+the note `Housekeeping at <sha7>: the opening overview of the README was rewritten in Foo/ since
+<sha7>, and its sections were put in the new order …` and a `tauceti-roadmap-layout` record of kind
+`overview`. It refuses an approved or queued pull request, skips one with a round under way, and skips
+one that already carries an overview record of ours (`--force` to redo it). Several processes may run
+it on disjoint lists: each works in its own scratch folder and re-reads the head before it pushes.
+
+`board sync` carries the AI acceptance across such a push as it does across a pure reordering
+(`carry_layout`): it runs the same check on the two heads' READMEs, the other files of the folder
+must be identical, and a chain carries (an accepted head, its reordering, then the overview on top of
+that: the overview head is compared with the accepted head directly). One condition more: an opening
+rewritten by an overview pass counts only when a comment by a pool member (or a maintainer, or a
+listed comment reviewer) records that pass for this head, as the command's note does. An opening
+anybody else rewrote is a change like any other and is reviewed.
+
+### Rebuilding the posted reviews (`reformat-reviews`)
+
+A review comment is posted in this layout, top to bottom: the header lines the tools read (`🤖 AI
+review (<agent>, <model>) of <sha>`, `Verdict:`, `Reviewed head:`, `Roadmap folder:`), a
+`**Summary.**` of two to four sentences (the verdict in words, the main findings by their titles,
+the counts, and what is left for a human to decide), then `## Findings`, `## Small corrections
+(non-blocking)`, `## Format notes (non-blocking)`, `## Questions for the author`, `## For the human
+reviewers` and `## Source issues`, each only when it has something, then one collapsed block
+(`<details><summary>What was checked</summary>`: the sentence on the worker's gate, the state of the
+earlier findings, what could not be verified), then the marker. `## Verified sound` with its
+adversarial table, `Source independence:` and `Research link:` stay in the job's report on the board
+and are not posted.
+
+`tauceti-roadmap reformat-reviews` rebuilds the comments posted before this layout, in place and
+without a model: for every open roadmap pull request (or those named with `--pr`), the latest AI review
+of each roadmap folder, when it is ours (posted by the operator running it, or by a `--login` given;
+the token must be allowed to edit it). It keeps the header lines, the findings, the questions for the
+human reviewers and the source issues word for word, composes the summary from the verdict, the
+findings' own titles and their counts by severity, folds the gate's sentence, `## Previous findings`,
+`## Not verifiable`, `## Deferred findings` and any paragraph under no heading into the collapsed
+block, and leaves out `## Verified sound`, the two provenance statements, the status sentence and the
+notice of questions for the humans (the summary says it). Old reviews have no small corrections or
+format notes: their findings, P3 ones included, stay findings, and the summary counts them by
+severity.
+
+    tauceti-roadmap reformat-reviews [--pr N ...] [--login LOGIN ...]            # a dry run
+    tauceti-roadmap reformat-reviews --yes [--pace 1] [--limit N] [--pr N ...]
+
+Nothing the pipeline reads may change: the verdict, the reviewed head, the folder, the findings' ids,
+severities and titles, the marker, the questions for the human reviewers, the source issues and how
+the timeline reads the comment (a review to answer or not, an approving verdict) are compared before
+and after, and a comment for which any differs is left as it is (`#N Foo: comment C: rebuilding it
+would change what the pipeline reads from it`). A reply records the text version of the review it
+answered (`replies.text_version`, a digest of the text), so an edited review would read as a new one:
+the rebuilt comment carries `<!-- tauceti-roadmap-text-version {"version": "<v>"} -->` with the version
+of the text it replaces, and `text_version` returns that version for a comment that carries it and a
+pull-request review's marker. An answered review stays answered. (A hand edit of a rebuilt comment
+keeps the pin, so it does not read as a new version; delete the pin line in the same edit to make it
+one.) A pull request with a review or gate round claimed or submitted is skipped and reported for a
+later pass. A comment already in the layout is left alone, so the command can be run again; the dry
+run prints each comment's size before and after (`[dry run] #N Foo: comment C: 14,923 -> 6,063
+characters`) and the total; edits are `--pace` seconds apart (one a second by default), and a
+rate-limit answer stops the run.
 
 ## Claims and separation
 
@@ -1324,7 +1770,7 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # held PRs back to draft;
                                                    # with [prreview] enabled: a PRREVIEW job per
                                                    # roadmap folder and new head of every open roadmap
-                                                   # PR, ai-approved upkeep;
+                                                   # PR, ai-found-no-errors upkeep;
                                                    # the errata register (submitted ERRATA jobs → done)
 tauceti-roadmap --conf $CONF board sync --prune-order --yes   # first remove from the merge order every
                                                    # roadmap on the content repository's main
@@ -1403,7 +1849,7 @@ per query: each with its draft flag, labels, head, reviews, inline review commen
 comments, handed to the label, gate and review code in the shapes the REST reads give. A pull request
 with more than a page of anything (50 reviews, 50 inline comments in one review, 60 issue comments,
 100 labels), and every one of a query that fails, is read by REST (four requests). The verdicts the
-`ai-approved` rule reads are read the same way, as blobs of the board's main, 60 per query, and the
+`ai-found-no-errors` rule reads are read the same way, as blobs of the board's main, 60 per query, and the
 pull requests of review jobs the listing no longer shows (closed ones) too. The `pull requests` step
 ends with `pull requests read: N by GraphQL in Q queries, M by REST`. GraphQL has its own hourly
 budget of 5,000 points; a query of 15 pull requests costs about eight. `graphql_batch = 0` reads
@@ -1423,7 +1869,13 @@ That step has a lock of its own (`roadmap/<project>/board/reviews`), which a ful
 same step, so it runs once at a time: a run that finds it held prints `pull-request reviews already
 running (...); left to that run`. `board sync --reviews-only --yes` is that step and nothing else,
 and never takes the board lock: use it in a schedule that runs beside the hosted board run, where a
-plain sync landing between two hosted runs would take the board from the next one. A run that cannot
+plain sync landing between two hosted runs would take the board from the next one. Give that
+schedule's run `--wait-lock 600` as well: the hosted workflow's token writes to the board repository
+only, so its pass files and closes the review rounds but cannot set the review label on the content
+repository (its log says `ai-found-no-errors on <content repository> not added (... HTTP 403)`), and
+on a busy board hosted runs hold the reviews lock one after another; a run that can label and yields
+every time leaves accepted pull requests without their label. With the option it waits up to that
+many seconds for the lock and then does the step in full. A run that cannot
 take the board lock (no push access to the board repository, no network) prints `board lock not
 taken (the lock ref could not be written); nothing done` and exits 1. A run whose lock is lost (a
 renewal finds another owner, or every renewal fails until the 15 minutes run out) stops at its next
@@ -1449,7 +1901,11 @@ triggers: the schedule picks them up within ten minutes, and on a busy board eve
 the token's budget. That budget is 1,000 REST requests per hour for the repository, whatever the
 users' own tokens allow, and every run shares it; each `board intake|sync|stale` run ends with
 `GitHub API calls this run: N (rate limit remaining R/L, resets HH:MMZ)` and a `WARN:` line when
-fewer than 200 requests are left.
+fewer than 200 requests are left. A run also keeps what it reads of git objects at full commit shas
+(folder ids, folder entries, file texts: answers that cannot change) in `git-objects.sqlite` in the
+project's state directory, so a later run on the same machine does not ask GitHub for them again, and
+ends with `git objects: N cached, M read`; a row unused for three weeks is dropped, and the file may be
+deleted at any time.
 Everything the board writes works with that token: its notes are signed by `github-actions[bot]`
 (keep it in `[board] bot_logins`), and authorship always comes from the submission pull request's
 author.
@@ -1508,7 +1964,7 @@ repository: `board intake` reads it to wait for a worker that holds a review (an
 for a `reviewing` comment), `board sync` to mirror live leases and release expired ones, and
 `board stale` to spare a claim whose lease is live; without access they see no leases (the claim is
 still made on the issue, and `board stale` falls back to the issue's inactivity). And the roadmap
-repository: `board sync` flips its pull requests' labels (the awaiting ones, and `ai-approved`, on
+repository: `board sync` flips its pull requests' labels (the awaiting ones, and `ai-found-no-errors`, on
 exactly while accepted AI reviews cover every roadmap folder of the head) and keeps held ones as drafts only with a token that can write there, so a maintainer's own runs (or a token with that access) cover those;
 the workflow notes what it skipped. Team membership for `[board] target_filers` comes from
 `board/filers.json`, which every run with a maintainer's token keeps current.
@@ -1711,6 +2167,9 @@ reach) is not built yet.
   `targets import-intentions`; there is nothing else to do.
 * **A draft pull request**: review it on GitHub. Your comments feed the gate lane; the reply answers
   every point, and the labels flip between awaiting-author and awaiting-review. Merging is yours.
+  A review that points out errors (requested changes, an inline comment, or words such as "false" or
+  "please fix") takes `ai-found-no-errors` off until it is answered; one that found no errors and asks a
+  question leaves it (see the AI review section).
   The reply records the exact reviews and comments it answers (an HTML comment at its end), so a
   review posted or edited while the gate works stays awaiting-author and gets its own round; a
   comment of the branch owner's acknowledges nothing once the pull request has such a reply, unless

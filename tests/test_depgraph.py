@@ -70,6 +70,23 @@ def test_supplier_table_and_contract_bullets():
     assert found == {"Alpha", "Beta", "Gamma"}
 
 
+def test_a_library_file_or_module_named_like_a_roadmap_is_not_a_supplier():
+    from tauceti_roadmap_worker import depgraph
+    readme = ("# Roadmap: Foo\n\n## Exact supplier contracts\n\n### From Tau Ceti\n\n"
+              "| Declaration | File | Role |\n|---|---|---|\n"
+              "| `AlgHom.mapValue` | TauCeti/Algebra/AlgebraicGroup/FunctorOfPoints.lean:143 | points |\n"
+              "| `TauCeti.FunctorOfPoints.map` | Mathlib/Foo/Bar.lean | supplier of points |\n\n"
+              "*Needs:* TauCeti.Sites.FunctorOfPoints.foo; Bar §1.2.\n")
+    known = {"Foo", "Bar", "FunctorOfPoints"}
+    assert set(depgraph.supplier_edges({"Foo": readme}, known)["Foo"]) == {"Bar"}
+    assert depgraph.cited_names("TauCeti/Algebra/FunctorOfPoints.lean and FunctorOfPoints.lean") == {"TauCeti"}
+    # The roadmap itself is still cited by name, by its folder and under the roadmap namespace.
+    for cite in ("*Needs:* FunctorOfPoints §2.", "*Needs:* TauCetiRoadmap/FunctorOfPoints §2.",
+                 "### From TauCetiRoadmap.FunctorOfPoints", "*Needs:* Bar/FunctorOfPoints §2."):
+        text = "# Roadmap: Foo\n\n## Layer 1\n\n" + cite + "\n"
+        assert "FunctorOfPoints" in depgraph.supplier_edges({"Foo": text}, known)["Foo"], cite
+
+
 def test_not_in_order_and_only_filter():
     readmes = {"Delta": "*Needs:* Alpha §1.\n", "Alpha": "", "Beta": "*Needs:* Gamma §1.\n", "Gamma": ""}
     edges = supplier_edges(readmes, set(ORDER))
@@ -259,3 +276,20 @@ def test_a_late_supplier_is_pulled_up_with_its_chain_when_that_moves_fewer():
     loop = supplier_edges({"Alpha": "*Needs:* Toy §1.\n", "Toy": "*Needs:* Alpha §2.\n"}, {"Alpha", "Toy"})
     with pytest.raises(OrderCycle):
         repair_edge("Alpha\nToy\n", "Alpha", set(loop["Alpha"]), loop)
+
+
+def test_the_opening_overview_never_declares_a_supplier():
+    """An opening names neighbours of both kinds in one sentence ("A supplies X, and B uses Y"): no
+    supplier is read from it, while the supplier contracts and `*Needs:*` lines below still are."""
+    text = (
+        "# Roadmap: Foo\n\n"
+        "**Summary.** Alpha supplies the smooth theory, and Gamma uses the isolation theorems proved here.\n\n"
+        "## Layer 1\n\n"
+        "Prove the theorem.\n\n*Needs:* Beta §2.1.\n\n"
+        "## Exact supplier contracts\n\n### From Alpha\n\nThe smooth theory of §1.\n")
+    edges = supplier_edges({"Foo": text}, {"Alpha", "Beta", "Gamma"})
+    assert set(edges["Foo"]) == {"Alpha", "Beta"}
+    # The same sentence under a heading is read as before (a prose line that says "supplies").
+    moved = text.replace("**Summary.** Alpha", "## Scope and ownership\n\nAlpha", 1)
+    assert "Gamma" in supplier_edges({"Foo": moved}, {"Alpha", "Beta", "Gamma"})["Foo"]
+
