@@ -153,6 +153,7 @@ available again once every key is answered.
 | `gate` | answer the human reviewers of the draft pull request: fix, push, reply finding by finding |
 | `errata` | read a roadmap's sources at the locators it cites and register their misprints, errors and gaps |
 | `prreview` | the AI review of one roadmap folder (nested ones included) of a pull request by any author: one comment with a verdict; the `ai-found-no-errors` label once every roadmap folder of the head is accepted, and off while a review that points out errors waits for an answer; a human approves and merges |
+| `report` | triage a roadmap report a Tau Ceti worker left in a library pull request merged on GitHub or Forgejo (filed by `board sync` with `[reports] enabled`): `confirmed` with the correction, `rejected`, or `needs-human`; a person answers anything but a rejection and closes the issue |
 
 ## Filing targets
 

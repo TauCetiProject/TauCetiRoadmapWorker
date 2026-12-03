@@ -957,6 +957,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `authors` | `[]` | only these authors' pull requests (empty: everyone's) |
 | `skip_authors` | `[]` | never these authors' pull requests |
 | `operator_prs` | `[]` | pull request numbers whose review rounds an operator files by hand (a serial chain over a many-folder pull request); `board sync` files none for them |
+| `handed_over_prs` | `[]` | pull request numbers an operator handed to the maintainers without the acceptance label (they merge it on their own reading): the approval label is on them until an approving review stands, `board sync` takes `awaiting-author` off them and files no gate round for them (the approval label, below) |
 | `aggregate_prs` | `[]` | aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no review round, no overlap fact, no merge-order link, no layout request), and carries `label` exactly when every roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts; while a member's review is being finished the aggregate's label is left as it is. While the aggregate is accepted, the intake keeps on it a housekeeping note that records the git tree of each folder (`tauceti-roadmap-aggregate`): a folder that no other open pull request carries stays accepted while it holds recorded files, so the members can be closed once the aggregate is accepted. Only records by the pool, the maintainers and the listed comment reviewers count. A folder that changes after its member is closed is covered again only through a pull request of its own (reopen the member, or open a new one). The index of open roadmap pull requests keeps the aggregates apart (`aggregates`, never in `prs`), with their heads in its mirror, so that a roadmap whose member was closed in the aggregate's favour is still found: `roadmaps list` lists each aggregate after the pull requests, with the roadmaps it alone carries marked `(only here)`, and `roadmaps grep`, `show` (`--pr` the aggregate's number too) and `resolve` read such a roadmap at the aggregate's head, labelled `#N (aggregate)`. A brief says so when the index has an aggregate, so that a reviewer reads such a supplier there instead of reporting it as existing nowhere; merge order, dependency checks, overlap facts and labels still leave aggregates out |
 | `late_authors` | `[]` | authors whose pull requests' reviews a worker takes only after every other job it could take |
 | `late_except` | `[]` | pull request numbers of those authors that keep their ordinary place (the ones other roadmaps wait for) |
@@ -1508,6 +1509,18 @@ write that takes the acceptance label off (`#N: <label> removed (ai-found-no-err
 never adds it. Create the label on the content repository beforehand to give it a colour and a
 description.
 
+**A pull request handed to the maintainers.** Sometimes the maintainers decide to merge a pull request
+on their own reading, without waiting for the AI review to accept it (a family of roadmaps that many
+contributors wait for, say). Listing its number in `[prreview] handed_over_prs` says so on the labels:
+the run puts the approval label on it whatever else it carries or waits for (`#N: <label> added (handed
+over by an operator: prreview.handed_over_prs)`) and takes it off only once an approving review stands
+(`(it is approved)`) or it merges; `board sync` takes `awaiting-author` off it, writes no reply label,
+files no gate round for its reviews (`#N <name>: handed over by an operator
+(prreview.handed_over_prs)`), and leaves its approval label alone when the acceptance label goes. The
+setting does not stop the review rounds (`operator_prs` does, for rounds the operator files) and gives
+no acceptance label: what the reviews found stays on the pull request for whoever approves it. Take
+the number out of the list to return the pull request to the ordinary rules.
+
 An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
 repository was deleted, or the ref was never written) is read from GitHub's test merge of it
 (`refs/pull/N/merge`, whose second parent is the head) when that parent is the head GitHub lists; the
@@ -1785,6 +1798,8 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # roadmap folder and new head of every open roadmap
                                                    # PR, ai-found-no-errors upkeep;
                                                    # the errata register (submitted ERRATA jobs → done)
+                                                   # with [reports] enabled: REPORT jobs from the
+                                                   # roadmap reports in the commits of the library's main
 tauceti-roadmap --conf $CONF board sync --prune-order --yes   # first remove from the merge order every
                                                    # roadmap on the content repository's main
 tauceti-roadmap --conf $CONF board intake --yes    # take in submissions (designs and packages stay open
@@ -2065,6 +2080,81 @@ in the state directory, and an intention a board job already names is never impo
 that file is lost. The intention's text is quoted into the job as data; the triage decides whether
 it asks for a new roadmap, a Part II, or is owned already.
 
+### Roadmap reports
+
+A Tau Ceti worker that finds a roadmap statement wrong (false, missing a hypothesis, a pinned
+`Suggested.lean` statement it cannot prove, ...) says so in its library pull request: a `### Roadmap
+report` section and a marker `<!--tauceti-roadmap-report:v1 {...}-->` naming the roadmap, the file, the
+roadmap commit it read, a verbatim anchor, the kind and the Tau Ceti declarations that refute or
+replace the statement.
+
+A pull request merged on either forge, GitHub or Forgejo, lands on the library's one `main` as a
+single commit whose message carries its description, markers included, and a `Source-PR:` trailer
+naming it. With `[reports] enabled = true`, every `board sync` runs one GitHub commit search on that
+main for the marker, for commits made in the last `lookback_days` days (default 3, so a run every day
+or two misses nothing; a merge-queue commit is dated when the queue made it, which can be a little
+before it lands, and three days cover that). Being on main is the merge, so nothing else is checked.
+It keeps no state. A search GitHub marks incomplete, or one with more than 300 results, files nothing
+that run (logged). A report's source is the pull request its commit's `Source-PR:` trailer names (a
+GitHub or Forgejo link), or the commit when it has none. The worker's account is the commit message's
+`### Roadmap report` section, up to the next heading, marker, signature or trailer. For each valid
+marker whose anchor is in the named file on the roadmap repository's main (active or completed
+directory), the board files a `REPORT-<Leaf>~k` job, at most `per_run` a run, with the report's
+fields, the source link and the worker's own account quoted as data. A report the board already has
+a REPORT job for (the same roadmap, file and anchor, open or closed) gets one note on that job naming
+the new source, and nothing else. A marker that is not valid, or whose anchor main does not hold, is
+logged and skipped.
+
+A worker whose round ends with no pull request, because the statement it was given is wrong, has no
+description to carry its report. It comments the same `### Roadmap report` section and marker on the
+library's collecting issue instead (workers cannot post on the board). An issue is a collecting issue
+because it carries a label, and only people with triage rights on the library can apply one, so nobody
+else can make one. To turn this on, create the label on the library (`roadmap-reports`, say), open an
+issue that tells workers what to post, apply the label to it, and put the label's name in `[reports]
+collecting_label`. Every `board sync` then lists the library's issues carrying the label, open or
+closed, updated in the last `lookback_days` days (pull requests with it are ignored), and reads each
+one's comments created or edited in that window. At most 5 issues and 300 comments an issue are read;
+a listing that fails or finds more issues does nothing for this source that run, an issue whose
+comments cannot be read is skipped that run, and the commit search goes on either way (all logged).
+Only comments whose author association is in `collecting_associations` count (default `OWNER`,
+`MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`: anyone can comment on a public issue); any other is logged and
+skipped. A comment's report goes through the same checks, with the comment's link as its source. Its
+job says, in its body, that the report comes from a round that opened no pull request and that nothing
+in it has been reviewed, and its spec records `via = "collecting-issue"`. A report seen both in a merged
+commit and on an issue is one job with two sources: the body is the one written when the job was
+filed, and the later source gets the usual one-line note. An edited comment is read again and changes
+nothing.
+
+GitHub limits how many comments one issue holds. When the collecting issue nears that limit, rotate:
+open a new issue, give it the label, and close the old one (keeping its label). The old issue is still
+read until it has gone `lookback_days` without an update, so reports posted just before the rotation
+are not lost; workers find the open issue with the label.
+
+Rounds that work on the library's Forgejo instance report the same way on a collecting issue there.
+To turn this on, create a label of the same name on the Forgejo repository, open an issue there, apply
+the label, and set `[reports] forgejo` to the instance's https base URL (`forgejo_repository` only when
+the repository's OWNER/NAME differs from the library's on GitHub). Every `board sync` then also lists
+that repository's issues with the label (`type=issues`, so pull requests are left out; at most 5) and
+reads their comments edited within the window, without a token, through the same pipeline; rotation
+works as on GitHub. Forgejo reports no author association, so on Forgejo every account's comment
+counts. That rests on two things: only people with write access can apply the label, and the
+instance's registration is closed, so every account is one the project provisioned. Re-check the
+second whenever the instance's sign-up settings change (an external login that creates accounts
+counts as open registration); to narrow it, list the logins that may report in `forgejo_logins`. A
+Forgejo read that fails is logged and skips that source for the run; the commit search and the GitHub
+issues go on.
+
+A worker of the `report` lane (on the review models unless `[agents.lanes.report]` says otherwise)
+triages each REPORT job read-only: it reads the reported file on the roadmap repository's main and
+submits `packages/<Leaf>/reports/REPORT-<Leaf>~k.md`, whose first lines are `Triage (<agent>) of
+<JOB> at <sha7>` and `Verdict: confirmed | rejected | needs-human`, with `## Evidence` and, for
+`confirmed`, `## Correction`. The intake merges it like any submission. A `rejected` job is then
+done and closed. A `confirmed` or `needs-human` one gets the verdict and its correction (or
+evidence) posted once and is set `blocked`, its issue open: a person corrects the roadmap with a pull
+request on the roadmap repository, or says why not, and closes the issue. The board never decides
+that a report is fixed, and never triages a job twice: a person who wants another look takes it
+themselves.
+
 ## The state directory
 
 `$TAUCETI_PROJECT_STATE`, else `$XDG_STATE_HOME/tauceti/projects/<project>/`, else
@@ -2210,6 +2300,12 @@ reach) is not built yet.
 * **The configuration and the prompts** are CODEOWNERS-protected; changes go through review.
 
 ## Known limits of this version
+
+* Comments on a Forgejo collecting issue count from any account unless `[reports] forgejo_logins` lists
+  some: this assumes the instance's registration stays closed (see "Roadmap reports").
+* A REPORT job id is triaged once. If its merged triage cannot be read when the intake finishes it,
+  the job stays `submitted` and `reconcile_merged` tries again, but only while the submission is among
+  the 50 most recently closed board pull requests; after that a person moves or closes the job.
 
 * The harness runs standalone; running the lanes as TauCetiWorker `only=` kinds, with its quota
   pacing, dashboard and Bubble sandbox, is the intended integration.

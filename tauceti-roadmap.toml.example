@@ -91,7 +91,7 @@ dispatch = true
 dispatch_workflow = "board.yml"
 human_first = true
 priority = ["GATE", "PORT", "FIX-RT", "PRREVIEW", "RT", "FIX-PKG", "REV-PKG", "PKG", "FIX-DESIGN", "REV-DESIGN",
-            "DESIGN", "TARGET", "ERRATA"]
+            "DESIGN", "TARGET", "REPORT", "ERRATA"]
 # `board sync` reads the open roadmap pull requests (each with its reviews, issue comments and inline
 # comments) and the verdicts of finished pull-request reviews by GraphQL, this many pull requests per
 # query, from GraphQL's own hourly budget rather than four REST requests per pull request. A pull
@@ -337,6 +337,34 @@ repair_merges_base = true
 # finding and accepts no head with one; every push gate (and `tauceti-roadmap gate`) runs the scan as
 # it runs the other Lean scans. false = the count stays 0.
 statement_hygiene = true
+
+[reports]
+# Roadmap reports (OPERATORS.md, "Roadmap reports"): with this on, `board sync` searches the commits of the
+# library's main (where pull requests merged on GitHub and on Forgejo land, each with its description) for
+# a `tauceti-roadmap-report:v1` marker and files a REPORT job for each report the board does not have yet.
+# A person answers each job and closes it.
+enabled = false
+# The library on GitHub (empty: `[repositories] library`).
+library = ""
+# Commits of main made this many days back (by committer date) are read again on every run. A merge-queue
+# commit is dated when the queue made it, a little before it lands; three days cover that.
+lookback_days = 3
+# REPORT jobs filed per run; the rest are filed by later runs.
+per_run = 5
+# The label of the library's collecting issues (empty: none). A worker whose round opened no pull request
+# comments its report (the same `### Roadmap report` section and marker) on the open issue carrying it;
+# only people with triage rights can label an issue. `board sync` reads the comments updated within
+# `lookback_days` of every issue with the label (at most 5: one, or two or three while a full issue is
+# rotated out), from these author associations only; such a job says it is unreviewed.
+collecting_label = ""
+collecting_associations = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]
+# The library's Forgejo instance (https base URL; empty: not read) and its repository there (empty: the
+# same OWNER/NAME). Its issues carrying `collecting_label` are read the same way, without a token. Forgejo
+# reports no author association: every account's comment counts, which relies on the instance's
+# registration being closed (re-check that); list logins here to count only theirs.
+forgejo = ""
+forgejo_repository = ""
+forgejo_logins = []
 
 [sources]
 # Hosts that are refused outright (pirate mirrors). The sandbox proxy refuses them as well, through

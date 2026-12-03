@@ -876,6 +876,13 @@ def delivered_digest(ctx: Context, job: Job) -> str:
     return str(kept_commit(read_pending(ctx, job) or {}, "text").get("digest") or "")
 
 
+def delivered_from(ctx: Context, job: Job) -> str:
+    """The digest of the title and description the job's repair found on the pull request just before it
+    wrote them (`deliver_text`), from its record: '' when it wrote none, before that step, or in a record
+    that predates this one."""
+    return str(kept_commit(read_pending(ctx, job) or {}, "text").get("from") or "")
+
+
 def text_rewritten(line: str) -> bool:
     """Whether a `deliver_text` line reports a title or description actually written."""
     return line.endswith(" rewritten")
@@ -1673,7 +1680,8 @@ class PRReviewLane(Lane):
         never the agent's to write, `deferred` is the list that stands after this review
         (`standing_deferred`), and `text` is the digest of the pull request's text the review read
         (`summary.text_digest`), from which the intake files a check round for an accepted head whose
-        text has changed since, or whose verdict records none."""
+        text has changed since, or whose verdict records none. `rewrote` is the worker's too
+        (`close_round`): the intake counts the write it names as read."""
         changed = super().scrub_outputs(job, ctx, ws)
         path = self.verdict_file(job, ctx, ws)
         if path.is_file():
@@ -1692,6 +1700,7 @@ class PRReviewLane(Lane):
                 if standing:
                     review["deferred"] = standing
                 review.pop("text", None)
+                review.pop("rewrote", None)
                 if ws.extra.get("pr_text_digest"):
                     review["text"] = ws.extra["pr_text_digest"]
                 if json.dumps(review, sort_keys=True) != before:
@@ -1985,8 +1994,20 @@ class PRReviewLane(Lane):
         # that text, so the intake files no check of the check's corrections (2026-11-19: three check
         # rounds of one unchanged head in two hours, each answered by rewriting the description, which
         # the next one was then filed to read). A text an author changes afterwards is checked as before.
+        # 2026-11-30: the verdict also records the write itself (`rewrote`: the digests of the text it replaced
+        # and of the text it left). The intake counts that write as read for every folder of the pull request
+        # whose review read the text it replaced (`intake.own_rewrites`): one folder's correction would
+        # otherwise make every other folder due for a check, whose corrections make the rest due again, without
+        # end. When the text the write replaced is not the text this
+        # check read (another writer changed it meanwhile), the verdict keeps the digest of the text it read:
+        # what that writer wrote is then read by no review yet, and the intake files its check.
         left = (delivered_digest(ctx, job) if carried and status == "accepted" and job.inputs.get("text_check")
                 else "")
+        replaced = delivered_from(ctx, job) if left else ""
+        if replaced:
+            review["rewrote"] = {"from": replaced, "to": left}
+            if review.get("text") not in (replaced, left):
+                left = ""
         if left:
             review["text"] = left
         if added:
@@ -2196,7 +2217,7 @@ class PRReviewLane(Lane):
         step reports them again, in its summary and in the reply's record."""
         if not owes(ctx, job, REPAIR_TEXT):
             return delivered_text(ctx, job)
-        record, line, left = ws.job_dir / REPAIR_DESCRIPTION, "", ""
+        record, line, left, replaced = ws.job_dir / REPAIR_DESCRIPTION, "", "", ""
         if record.is_file():
             want = json.loads(record.read_text(encoding="utf-8"))
             read, block = want.pop("read", None), want.pop("summary", "")
@@ -2231,8 +2252,10 @@ class PRReviewLane(Lane):
                     done.append("summary")
                 if fields:
                     ctx.gh.write("PATCH", path, fields)
-                    # the text as this write leaves it, for a check of the text that ends here (`close_round`)
+                    # the text as this write leaves it and the text it replaced, for a check of the text that
+                    # ends here (`close_round`)
                     left = summary.text_digest(fields.get("title", now.get("title") or ""), fields.get("body", old))
+                    replaced = summary.text_digest(now.get("title") or "", old)
                 listed = " and ".join(x for x in (", ".join(done[:-1]), *done[-1:]) if x)
                 line = "; ".join(x for x in (refused, listed and f"{listed} rewritten") if x)
             except GHError as exc:
@@ -2240,7 +2263,7 @@ class PRReviewLane(Lane):
                     (str(exc).strip().splitlines() or ["refused"])[0], ctx.state, Path.home())[:200]
             if line:
                 self.note(ws, f"pull request #{ws.extra['pr']}: {line}")
-        settle(ctx, job, REPAIR_TEXT, text={"line": line, **({"digest": left} if left else {})})
+        settle(ctx, job, REPAIR_TEXT, text={"line": line, **({"digest": left, "from": replaced} if left else {})})
         return line
 
     def run_repair(self, job: Job, ctx: Context, ws: Workspace, report: Path) -> None:

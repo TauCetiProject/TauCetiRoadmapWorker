@@ -199,6 +199,21 @@ checkout, submits a PR to the board, and the intake advances the state.
     text is not that text (edited since, or reviewed before the record) gets one incremental check
     round of the text, at most `[prreview] text_per_run` a run, the pull requests that wait for
     nothing first (OPERATORS.md, "AI review of every roadmap pull request").
+11. `report` — a Tau Ceti worker that finds a roadmap statement wrong leaves a
+    `tauceti-roadmap-report:v1` marker in its library pull request, which reaches the library's main
+    in the merge commit's message from either forge. With `[reports] enabled`, `board sync` searches the
+    commits of main of the last few days (one search, no stored mark) and files a
+    `REPORT-<Leaf>~k` job for each report whose anchor is in the named file on the roadmap
+    repository's main and which the board has no REPORT job for; a further source of a report it has
+    is noted once on that job. A worker whose round opened no pull request comments its report on the
+    library's collecting issue, an issue carrying `[reports] collecting_label`; the comments of the
+    labelled issues on GitHub, and on the library's Forgejo instance when `[reports] forgejo` names it,
+    are read the same way, and their jobs say the report is unreviewed.
+    A worker triages each job read-only against main and submits a report
+    with a verdict (`confirmed`, `rejected`, `needs-human`), its evidence and, when confirmed, the
+    correction. After its merge the intake closes a rejected job; it posts any other verdict once on
+    the job and sets it `blocked`, for a person to correct the roadmap or disagree and close the issue
+    (OPERATORS.md, "Roadmap reports").
 
 Lanes are the `work --only` kinds, so an operator can pin a worker to reviewing, to porting, or
 let `--loop` pick.

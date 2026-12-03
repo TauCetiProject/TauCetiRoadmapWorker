@@ -56,6 +56,7 @@ from . import (
     prbatch,
     prreviews,
     replies,
+    reports,
     summary,
 )
 from .board import Job, Outcome
@@ -63,6 +64,7 @@ from .config import ignored_logins
 from .gh import GHError, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
+from .lanes.report import report_problems, section, verdict_of
 from .lanes.pr import events_from_api
 from .lanes.target import parse_triage
 
@@ -244,6 +246,8 @@ def deliverable_problems(ctx, job: Job, pr: dict, texts: dict[str, str], jobs: l
             out += prreview_verdict_problems(json.loads(verdict), job)
         except ValueError:
             pass
+    if job.kind == "report" and report in texts:
+        out += report_problems(texts[report], job.id)
     if job.kind == "port" and report in texts:
         number = pr_number_from_report(texts[report])
         if not number:
@@ -365,10 +369,39 @@ def complete_merged(ctx, job: Job, pr: dict, jobs: list[Job]) -> str:
     """What follows a submission's merge: its successors, then the job done and its issue closed. The
     job becomes done last, so a run stopped on the way leaves it unfinished with its pull request
     merged, and `reconcile_merged` finishes it (the board creates no job twice)."""
+    if job.kind == "report":
+        return finish_report(ctx, job)
     note = advance(ctx, job, outcome_for(ctx, job, pr, jobs), jobs)
     ctx.board.set_state(job, "done")
     ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
     return note
+
+
+def finish_report(ctx, job: Job) -> str:
+    """A merged triage of a roadmap report: `rejected` finishes the job; `confirmed` and `needs-human` post the
+    verdict once and park the job `blocked`, its issue open, for a person to correct the roadmap or disagree and
+    close it. A triage the packages repository's main does not show yet leaves the job `submitted`."""
+    path = f"{board.package_dir(ctx.cfg.board.packages_dir, job.name)}/reports/{job.id}.md"
+    try:
+        text = ctx.gh.raw_file(ctx.cfg.repositories.packages_repo(), path)
+    except GHError:
+        text = ""
+    verdict = verdict_of(text)
+    if not verdict:
+        return f"the triage `{path}` could not be read; {job.id} left submitted"
+    # The terminal state is the last write: a run stopped before it leaves the job `submitted`, which
+    # `reconcile_merged` finishes (a closed issue included; closing it again is harmless).
+    if verdict == "rejected":
+        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+        ctx.board.set_state(job, "done")
+        return "triage rejected; done"
+    said = section(text, "Correction") if verdict == "confirmed" else section(text, "Evidence")
+    reports.comment_once(ctx, job, f"Triage: `{verdict}` (`{path}`). A person corrects the roadmap with a pull "
+                                   "request on the roadmap repository, or says why not, and closes this issue."
+                                   f"\n\n{'Correction' if verdict == 'confirmed' else 'Evidence'}:\n\n"
+                                   + reports.quoted_block(said, 4000))
+    ctx.board.set_state(job, "blocked")
+    return f"triage {verdict}; blocked for a person"
 
 
 RECONCILE_WINDOW = 50   # the most recently closed pull requests a run looks through
@@ -664,7 +697,7 @@ def sync_origins(ctx) -> list[str]:
     known = board.origins(jobs)
     out = []
     for job in jobs:
-        if job.state == "done" or board.own_origin(job) or not known.get(job.name):
+        if job.state == "done" or job.kind == "report" or board.own_origin(job) or not known.get(job.name):
             continue
         job.inputs["origin"] = known[job.name]
         ctx.board.update_spec(job)
@@ -756,7 +789,7 @@ def port_resuming_red_team(last: Job, jobs: list[Job]) -> Job:
 
 def resume_roadmap(ctx, name: str, jobs: list[Job], yes: bool) -> str:
     cfg = ctx.cfg
-    mine = [j for j in jobs if j.name == name and j.kind != "errata"]
+    mine = [j for j in jobs if j.name == name and j.kind not in ("errata", "report")]
     if not mine:
         return "no job on the board"
     held = [j for j in mine if j.state != "done"]
@@ -1728,7 +1761,9 @@ def sync_pull_requests(ctx) -> list[str]:
     review repairs it: `repairing_review`; none for a completed roadmap revised in place:
     `revises_completed`), and held pull requests back to draft. With `[prreview] enabled`, the
     acceptance label (`[prreview] label`) and the approval label come off a pull request on which a
-    review that points out errors waits for an answer (`errors_hold`); this step never adds them. Each
+    review that points out errors waits for an answer (`errors_hold`); this step never adds them. A pull
+    request an operator handed to the maintainers (`[prreview] handed_over_prs`) loses the
+    awaiting-author label and gets no reply label and no GATE job: its approval label stands. Each
     pull request, its reviews, issue comments and inline comments are read `[board] graphql_batch` at a
     time by GraphQL (`prbatch.PullReader`; REST for the rest)."""
     cfg, out = ctx.cfg, []
@@ -1759,6 +1794,17 @@ def sync_pull_requests(ctx) -> list[str]:
                                           awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
                                           maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"])
         have = {label["name"] for label in data.get("labels", [])}
+        if number in cfg.prreview.handed_over_prs:
+            # An operator handed it to the maintainers (`[prreview] handed_over_prs`): the approval label
+            # (`deplabels` keeps it on) says what it waits for, so the label of a review awaiting its
+            # author comes off, no reply label is written and no gate round is filed.
+            try:
+                if r.awaiting_author in have:
+                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
+            except GHError as exc:
+                out.append(f"#{number}: labels on {repo} not changed ({exc})")
+            out.append(f"#{number} {p['name']}: handed over by an operator (prreview.handed_over_prs)")
+            continue
         if want == r.awaiting_author and cfg.prreview.approval_label:
             # a review its author has yet to answer: a human approval is no longer all it needs
             # (`deplabels`, which keeps that label, would take it off only at its next run)
@@ -3059,6 +3105,10 @@ def sync_pr_reviews(ctx) -> list[str]:
                 continue
             for earlier in reviewed_heads(folders, mine, head)[:REVIEWED_HEADS]:
                 wanted += [j for j in finished_reviews(mine, earlier) if j.id not in have]
+    if p.text_per_run:          # and the checks of the text, whose verdicts record the writes `own_rewrites` reads
+        have = {w.id for w in wanted}
+        wanted += [j for j in reviews if j.inputs.get("text_check") and j.state == "done" and j.id not in have
+                   and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
     texts = prbatch.verdict_texts(ctx.gh, cfg.repositories.packages_repo(), [
         board.prreview_verdict_path(cfg.board.packages_dir, j) for j in wanted], batch)
     minor: dict[int, set[str]] = {}
@@ -3179,7 +3229,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed ({asked or errors})")
                 labelled = label_on[number] = False
-                if p.approval_label and p.approval_label in entry.get("labels", []):
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             except GHError as exc:
@@ -3301,7 +3351,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 label_on[number] = False
                 out.append(f"#{number}: {p.label} removed ({reason})")
-                if p.approval_label and p.approval_label in entry.get("labels", []):
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     # no accepted head, so a human approval is not all it needs: `roadmaps
                     # dependency-labels`, which keeps this label, would take it off only at its next run
                     ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
@@ -3353,7 +3403,7 @@ def sync_pr_reviews(ctx) -> list[str]:
             elif labelled and (not state or errors):
                 ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed (aggregate: {errors or note})")
-                if p.approval_label and p.approval_label in entry.get("labels", []):
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             elif state and errors:
@@ -3602,7 +3652,36 @@ def dependency_depths(listed: list[dict], bodies: dict[int, dict | None], label:
     return depth
 
 
-def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict) -> tuple[bool, str]:
+def own_rewrites(ctx, jobs: list[Job], texts: dict) -> dict[str, set[str]]:
+    """The writes of a pull request's title and description that its own checks of the text made, among
+    `jobs` (its PRREVIEW jobs): the digest of the text a write replaced -> the digests of the texts such
+    writes left (`rewrote` of a check's verdict, `summary.text_digest`). A check that accepts the text and
+    applies its own small corrections to the description records its write (`PRReviewLane.close_round`);
+    no other writer leaves such a record, so an edit by an author or by anyone else is never one."""
+    out: dict[str, set[str]] = {}
+    for job in jobs:
+        if not job.inputs.get("text_check"):
+            continue
+        wrote = (prreview_verdicts(ctx, job.name, [job], "", texts).get(job.id) or {}).get("rewrote")
+        if isinstance(wrote, dict) and wrote.get("from") and wrote.get("to"):
+            out.setdefault(str(wrote["from"]), set()).add(str(wrote["to"]))
+    return out
+
+
+def rewritten(start: str, rewrites: dict[str, set[str]]) -> set[str]:
+    """The texts the pull request's own writes (`own_rewrites`) lead to from the text whose digest is
+    `start`, one after another, `start` included."""
+    seen, todo = {start}, [start]
+    while todo:
+        for after in rewrites.get(todo.pop(), ()):
+            if after not in seen:
+                seen.add(after)
+                todo.append(after)
+    return seen
+
+
+def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict,
+              rewrites: dict[str, set[str]] | None = None) -> tuple[bool, str]:
     """(whether a review of one roadmap folder read the pull request's text whose digest is `digest`, the
     digest the latest review read). `ours` are the folder's PRREVIEW jobs, `head` the pull request's
     current head and `at` the head reviewed for the folder (`head`, or the earlier head an acceptance
@@ -3613,15 +3692,18 @@ def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict
     round started), whatever the round was filed for. When that verdict records none and the review
     is a check of the text filed for `digest`, it finished on a worker of an older build, which records
     none: it counts as having read that text, so that it is not filed again on every run. An older
-    check never overrides a newer verdict's digest."""
+    check never overrides a newer verdict's digest. A text the pull request's own checks of the text
+    wrote over the text read, one write after another (`rewrites`, from `own_rewrites`), counts as read
+    too: the check that wrote it read the whole text, and nothing but those writes changed it since."""
     found = [latest_reviewed(ctx, [j for j in ours if j.inputs.get("head") == h], h, texts)
              for h in dict.fromkeys((head, at))]
     found = [(j, v) for j, v in found if v is not None]
     job, verdict = max(found, key=lambda x: round_key(x[0]), default=(None, None))
     reviewed = str((verdict or {}).get("text") or "")
     if reviewed:
-        return reviewed == digest, reviewed
-    return bool(job and job.inputs.get("text_check") and job.inputs.get("text_digest") == digest), ""
+        return digest in rewritten(reviewed, rewrites or {}), reviewed
+    checked = str(job.inputs.get("text_digest") or "") if job and job.inputs.get("text_check") else ""
+    return bool(checked) and digest in rewritten(checked, rewrites or {}), ""
 
 
 def gap_suppliers(ctx, names: list[str], batch: int, known: dict[str, set[str] | None]) -> None:
@@ -3682,7 +3764,11 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
     jobs). Their titles and descriptions are read in batches (`prbatch.pull_texts`). A review reads
     the text against its own folder's change only, so each folder is checked on its own: a folder is
     due when no review of it read the current text (`text_read`, `summary.text_digest`), because the
-    text changed since or the review predates the record. A due folder gets one incremental round
+    text changed since or the review predates the record. A change the pull request's own checks of the
+    text made (`own_rewrites`: a check that accepted the text and applied its small corrections to the
+    description) counts as read for every folder whose review read the text it replaced: else one
+    folder's correction makes every other folder due, and their corrections make it due again. A change
+    by anyone else is read by no review yet. A due folder gets one incremental round
     (`text_check`, with the digest as `text_digest`). The folders due are taken least deep in the
     dependency graph first (`dependency_depths`: a pull request that waits for nothing, then one
     waiting only for those, and so on), then `awaiting-review` before the rest, non-drafts before
@@ -3713,10 +3799,11 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
             out.append(f"#{number}: text not checked (its title and description could not be read)")
             continue
         digest = summary.text_digest(got["title"], got["body"])
+        rewrites = own_rewrites(ctx, mine, texts)
         for folder, at in heads.items():
             ours = [j for j in mine if board.prreview_folder(j) == folder]
             merged = suppliers_due(ours, on_main.get(str(folder).rsplit("/", 1)[-1]) or [], at, head)
-            read, reviewed = text_read(ctx, ours, at, head, digest, texts)
+            read, reviewed = text_read(ctx, ours, at, head, digest, texts, rewrites)
             if merged:
                 ready.append((number, entry, folder, digest, mine,
                               f"a check against {'a supplier' if len(merged) == 1 else 'suppliers'} now on "
