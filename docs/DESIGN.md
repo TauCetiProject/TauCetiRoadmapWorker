@@ -208,8 +208,12 @@ checkout, submits a PR to the board, and the intake advances the state.
     is noted once on that job. A worker whose round opened no pull request comments its report on the
     library's collecting issue, an issue carrying `[reports] collecting_label`; the comments of the
     labelled issues on GitHub, and on the library's Forgejo instance when `[reports] forgejo` names it,
-    are read the same way, and their jobs say the report is unreviewed. No lane takes these jobs yet: a
-    person reads one, corrects the roadmap or not, and closes it (OPERATORS.md, "Roadmap reports").
+    are read the same way, and their jobs say the report is unreviewed.
+    A worker triages each job read-only against main and submits a report
+    with a verdict (`confirmed`, `rejected`, `needs-human`), its evidence and, when confirmed, the
+    correction. After its merge the intake closes a rejected job; it posts any other verdict once on
+    the job and sets it `blocked`, for a person to correct the roadmap or disagree and close the issue
+    (OPERATORS.md, "Roadmap reports").
 
 Lanes are the `work --only` kinds, so an operator can pin a worker to reviewing, to porting, or
 let `--loop` pick.

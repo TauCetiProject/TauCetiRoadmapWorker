@@ -91,7 +91,7 @@ dispatch = true
 dispatch_workflow = "board.yml"
 human_first = true
 priority = ["GATE", "PORT", "FIX-RT", "PRREVIEW", "RT", "FIX-PKG", "REV-PKG", "PKG", "FIX-DESIGN", "REV-DESIGN",
-            "DESIGN", "TARGET", "ERRATA"]
+            "DESIGN", "TARGET", "REPORT", "ERRATA"]
 # `board sync` reads the open roadmap pull requests (each with its reviews, issue comments and inline
 # comments) and the verdicts of finished pull-request reviews by GraphQL, this many pull requests per
 # query, from GraphQL's own hourly budget rather than four REST requests per pull request. A pull
