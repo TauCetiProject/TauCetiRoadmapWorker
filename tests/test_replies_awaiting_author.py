@@ -1,4 +1,6 @@
 """A reviewer's cross-check that ends with a conditional settled phrase still asks for changes."""
+import pytest
+
 from tauceti_roadmap_worker import replies
 
 
@@ -51,13 +53,23 @@ def test_a_settled_note_stays_settled():
                  "Thanks, the other finding is addressed.",
                  "If anything else comes up I will say; previous findings closed.",
                  "I checked the head once more; comments resolved.",
-                 "I would approve. If you rebase, nothing further is needed."):
+                 "I would approve. If you rebase, nothing further is needed.",
+                 "Thanks, the gap in §2.10 is addressed."):
         assert replies.settles(body) and not replies.CHANGES.search(body), body
         assert not replies.is_review(replies.Event("t", "referee", body), {"carol"}, []), body
 
 
-def test_a_conditional_approval_that_states_an_error_is_an_unanswered_error():
-    body = "The proof has a missing hypothesis. I would approve when these findings are resolved."
+@pytest.mark.parametrize("condition", [
+    "I would approve when these findings are resolved.",
+    # a dot inside a locator, or after its abbreviation, does not end the condition
+    "I would approve once §2.10 is addressed.",
+    "I would approve when the conditions in Lemma 2.1 are addressed.",
+    "Once §2.10 is fixed, I would approve.",
+    "I would approve once Thm. 2.1 is addressed.",
+    "The boundary is clean once §2.10 is addressed.",
+])
+def test_a_conditional_approval_that_states_an_error_is_an_unanswered_error(condition):
+    body = f"The proof has a missing hypothesis. {condition}"
     event = replies.Event("2026-11-24T06:00:00Z", "referee", body, ref="comment-1")
     assert not replies.settles(body)
     assert replies.wanted_label([event], {"carol"}, "1" * 40, markers=[], housekeeping=[], approvers=[])[0] == "awaiting-author"

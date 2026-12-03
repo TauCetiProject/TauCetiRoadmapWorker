@@ -3742,15 +3742,16 @@ def suppliers_due(ours: list[Job], on_main: list[str], at: str, head: str) -> li
     (`at`) and those of the pull request's head now (`head`, a check filed there since). A review of
     another head does not count, whatever followed it: when a head restores the files of an earlier
     acceptance, which is carried to it, a check made on the revision in between says nothing of the
-    restored contracts. A round closed as superseded read nothing. A folder whose rounds at those heads
-    have no record (they predate it, or the supplier merged after they were filed) is due for every
-    supplier on the base branch.
+    restored contracts. Only a finished round counts (`finished_reviews`): one closed as superseded, or
+    closed by hand before it ran, read nothing, and one still open keeps the pull request from being
+    filed again (`OPEN_ROUND`) without counting as read. A folder whose rounds at those heads have no
+    record (they predate it, or the supplier merged after they were filed) is due for every supplier on
+    the base branch.
     2026-11-13: a roadmap accepted two days before its only gap supplier merged kept saying that its
     definitions could not be stated for want of that supplier, through a check of its text and two
     housekeeping pushes, until it merged."""
     heads = {str(h) for h in (at, head) if h}
-    read = {str(s) for j in ours if board.SUPERSEDED_LABEL not in j.labels and str(j.inputs.get("head")) in heads
-            for s in j.inputs.get("suppliers_read") or []}
+    read = {str(s) for h in heads for j in finished_reviews(ours, h) for s in j.inputs.get("suppliers_read") or []}
     return sorted(set(on_main) - read)
 
 

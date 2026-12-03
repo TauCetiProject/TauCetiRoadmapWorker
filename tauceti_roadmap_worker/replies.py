@@ -53,10 +53,13 @@ CHANGES = re.compile(
     # under "Requested changes" was never answered)
     r"(?m:^[#*_\s]*[Rr]equested (?:changes|corrections|revisions)[*_:.\s]*$)|"
     r"[Vv]erdict\W{0,6}(?:minor|major|some|small|substantial) (?:changes|revisions?|corrections)")
+# One character of a clause, which runs to the end of its sentence: a dot inside a locator ("§2.10",
+# "Lemma 2.1") or after a locator's abbreviation ("Thm. 3", "p. 12") ends no sentence.
+CLAUSE = r"(?:\b(?:thm|lem|prop|cor|defn?|rem|sec|eqn?|ex|fig|ch|pp?|cf|resp|e\.g|i\.e)\.|\.(?=\w)|[^.;:!?\n])"
 # A settled phrase inside a condition ("the boundary is clean once item 3 is addressed", "I would approve
 # when these are resolved") says what is still asked for, not that it was done: it settles nothing.
 CONDITIONAL = re.compile(
-    r"\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b[^.;:!?\n]{0,80}?"
+    r"\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b" + CLAUSE + r"{0,80}?"
     r"\b(?:(?:are|is|has been|have been|gets?|being) (?:fully )?(?:addressed|resolved|fixed|repaired|done|made|applied)"
     r"|comments? (?:addressed|resolved))", re.IGNORECASE)
 # An approval promised on a condition is not an approval, whichever comes first in the sentence. When the
@@ -64,8 +67,9 @@ CONDITIONAL = re.compile(
 # `CONDITIONAL`, which removes the condition after it. When the condition comes first ("If the second
 # bullet is fixed, I would approve") the clause is matched from its conjunction to the promise.
 CONDITIONAL_APPROVAL = re.compile(
-    r"\b(?:would|will|can) approve\b(?=[^.;:!?\n]{0,40}?\b(?:once|until|after|when|if|provided|as soon as|assuming)\b)"
-    r"|\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b[^.;:!?\n]{0,80}?\b(?:would|will|can) approve\b",
+    r"\b(?:would|will|can) approve\b(?=" + CLAUSE + r"{0,40}?\b(?:once|until|after|when|if|provided|as soon as|assuming)\b)"
+    r"|\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b" + CLAUSE + r"{0,80}?"
+    r"\b(?:would|will|can) approve\b",
     re.IGNORECASE)
 SETTLED = re.compile(
     r"[Nn]o further change|ready for manual approval|recommend(?:ing)? manual (?:content )?approval|accepted all|"

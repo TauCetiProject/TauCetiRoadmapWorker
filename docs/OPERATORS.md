@@ -904,9 +904,10 @@ carriers) was written against a design. With the setting on:
   the brief is written from it.
 - An accepted folder is due for the check round above when a gap supplier on the base branch has no
   such record at the head its acceptance comes from or at the head now (`intake.suppliers_due`): the
-  supplier merged after those rounds were filed, or they predate the record. A round of another head
-  never counts, so a head that restores the files of an earlier acceptance is checked again. The round
-  carries `supplier_check` besides `text_check`.
+  supplier merged after those rounds were filed, or they predate the record. Only a finished round's
+  record counts: one closed by hand before it ran, or closed as superseded, read nothing. A round of
+  another head never counts, so a head that restores the files of an earlier acceptance is checked
+  again. The round carries `supplier_check` besides `text_check`.
 
 These rounds count within `text_per_run` and are filed in the same order; the plans are read in one
 batched pass a run, and a plan GitHub does not serve leaves the folder as it is for the run. The log

@@ -4859,6 +4859,11 @@ def test_an_accepted_folder_is_checked_against_a_gap_supplier_that_merged_since_
     # That round, open or finished, read it: no second one. Once another supplier merges, a round for that one.
     job.number, job.state = 41, "available"
     assert sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done, job], **on)[1].created == []
+    # Closed by hand before it ran, it read nothing: the next run files another.
+    job.closed = True
+    [(again, _s, _p)] = sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done, job], **on)[1].created
+    assert again.inputs["supplier_check"] == ["Sup"]
+    job.closed = False
     job.state, job.labels = "done", ["roadmap-job", "kind:prreview", "state:done"]
     finished = {**files, **verdict_read(job, "accepted", H1, digest)}
     assert sync(ContentGH(listing, pulls=pulls, files=finished, tree=["Sup"]), [done, job], **on)[1].created == []
@@ -4885,6 +4890,8 @@ def test_a_full_review_records_the_gap_suppliers_on_main_and_needs_no_check_of_t
     [(first, _s, _p)] = fake.created
     assert first.inputs == {"pr": 12, "head": H1, "owner": "carol", "name": "Foo", "folder": "Foo", "rereview": False,
                             "suppliers_read": ["Sup"]}
+    assert intake.suppliers_due([first], ["Sup"], H1, H1) == ["Sup"]          # filed, not yet read
+    first.state = "done"
     assert intake.suppliers_due([first], ["Sup"], H1, H1) == []
     assert intake.suppliers_due([first], ["Later", "Sup"], H1, H1) == ["Later"]
     # No supplier on main, or the setting off: the job is as it was.
@@ -4982,6 +4989,32 @@ def test_the_brief_puts_the_recorded_suppliers_in_scope_in_the_mode_the_round_ru
     # No record: the briefs are as they were, and a check of the text alone keeps its paragraph.
     assert all("base branch:" not in brief(mode) for mode in ("incremental", "change", "full"))
     assert "checks the pull request's title and description" in brief("incremental", text_check=True)
+
+
+def test_a_review_of_the_change_and_its_repair_have_one_scope():
+    cfg = example_config()
+    extra = {"previous_report": "r.md", "changes": "c.md", "change_lines": 0, "pr_text": "t.md",
+             "base_ref": "main", "base_lines": 2, "merge_base": H2}
+
+    def scope(**inputs):
+        job = new_job("PRREVIEW-Foo~2", inputs={"pr": 12, "head": H1, "previous_head": H1, "rereview": True, **inputs})
+        review = " ".join(lane_prreview.mode_text("change", job, cfg, extra).split())
+        return review, [lane_prreview.remarks_brief(status, 150, "change", lane_prreview.scoped_suppliers(job, "change"))
+                        for status in ("accepted", "needs_changes")]
+    review, repairs = scope(suppliers_read=["Later", "Sup"])
+    assert "the base branch: Later, Sup." in review
+    for repair in repairs:
+        assert "does not change it: Later, Sup." in repair
+        for passage in ("cites one of them", "states a contract with it", "names it in a `*Needs:*` line",
+                        "says that a statement cannot be written without it"):
+            assert passage in review and passage in repair, passage
+        # An untouched Theorem 2 that applies a Lemma 1 the change narrowed: the review raises it, and the
+        # supplier paragraph leaves its repair in scope.
+        assert "every untouched passage the change affects" in review and "text the change affects" in repair
+        assert repair.endswith("Every other passage the pull request neither changes nor affects stays as it is.")
+    # No supplier in the review's scope: the repair has no paragraph on them.
+    review, repairs = scope()
+    assert "base branch:" not in review and all("Suppliers on the base branch" not in r for r in repairs)
 
 
 def test_a_supplier_record_counts_only_for_the_files_whose_acceptance_stands():

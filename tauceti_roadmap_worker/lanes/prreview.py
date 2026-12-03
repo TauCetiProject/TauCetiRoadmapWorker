@@ -744,7 +744,8 @@ SUPPLIER_REPAIR = ("**Suppliers on the base branch.** The review read what the f
                    "although the pull request does not change it: {suppliers}. A finding or a small correction about "
                    "a passage that cites one of them, states a contract with it, names it in a `*Needs:*` line or says "
                    "that a statement cannot be written without it is repaired here like one about changed text, "
-                   "with an H section of its own. Every other passage the pull request did not change stays as it is.")
+                   "with an H section of its own. Every other passage the pull request neither changes nor affects "
+                   "stays as it is.")
 
 
 def remarks_brief(status: str, small: int, mode: str = "full", suppliers: list[str] | tuple[str, ...] = ()) -> str:
