@@ -26,11 +26,17 @@ ITEM = r"(?:§+\s*)?" + ID + r"(?:\([a-z0-9]+\))?"
 # of it after a dash, or anywhere in a chain opened with "§§".
 CHAIN = re.compile(r"§+\s*" + ID + r"(?:\([a-z0-9]+\))?(?:\s*(?:,|–|-|\band\b|\bto\b|\bor\b)\s*" + ITEM + r")*")
 LINK = re.compile(r"(,|–|-|\band\b|\bto\b|\bor\b)?\s*(§+)?\s*(" + ID + r")(?:\([a-z0-9]+\))?")
+# A capitalised word that opens a clause and is no name: "By §1.1", "Uses §2.3".
+OPENERS = ("After|Also|And|Apply|Applies|Assume|Assumes|At|Both|Build|Builds|By|Check|Checks|Cite|Cites|Combine|"
+           "Combines|Compare|Construct|Constructs|Consume|Consumes|Define|Defines|Extend|Extends|For|From|Given|"
+           "Here|Import|Imports|In|Its|Layer|Layers|Needs|Only|Or|Prove|Proves|Recall|Requires|Section|Sections|"
+           "See|So|Take|Target|Targets|The|Then|Through|Under|Use|Uses|Using|Via|With")
 # A roadmap, a library or a source named before a section sign: a word with two capitals (`PDE`,
-# `TeichmullerGeometry`), a backticked name, or a bracketed source key. The chain of references that
+# `TeichmullerGeometry`), any other capitalised word that is no clause opener (`Lattices`, the last
+# word of "Condensed Foundations", an author), a backticked name, or a bracketed source key. The chain of references that
 # follows it (", §4.3", "–§6.3", "and §5.1", and after "§§" the bare "–4.6", ", 4.8") belongs to it.
 FOREIGN = re.compile(
-    r"(?:\b[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*|`[^`\n]+`|\[[^\]\n]+\]|\bTau Ceti|\bMathlib)(?:\s+README)?[\s,]*"
+    r"(?:\b[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*|\b(?!(?:" + OPENERS + r")\b)[A-Z][a-z]+|`[^`\n]+`|\[[^\]\n]+\]|\bTau Ceti|\bMathlib)(?:\s+README)?[\s,]*"
     r"§+\s*" + ID + r"(?:\([a-z0-9]+\))?(?:\s*(?:,|–|-|and|to|or)\s*(?:§+\s*)?" + ID + r"(?:\([a-z0-9]+\))?)*")
 # To the end of its paragraph. A backtick before it is prose about the annotation, not one.
 NEEDS = re.compile(r"(?<!`)\*Needs:\*.*?(?=\n\s*\n|\Z)", re.S)

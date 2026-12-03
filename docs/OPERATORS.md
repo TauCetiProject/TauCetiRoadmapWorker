@@ -264,11 +264,13 @@ brief, never a failed round):
   of the README its text cites and its `*Needs:*` line does not list, those cited in a Check only,
   the later sections a `*Needs:*` line lists, and cited numbers the README does not have. A
   reference after a roadmap's name (`Other §4.2, §4.3`) is that roadmap's. Computed from the text, no
-  network; leads, since a section named for contrast is no need;
+  network; leads, since a section named for contrast is no need (a capitalised word before a
+  section sign is read as another roadmap or a source, unless it opens a clause: By, Uses, See);
 * `scratch/library-main.md` (module `librarymain`, `[prreview] library_main`): the directories of the
   library's main branch that hold Lean files the pinned tree lacks under a proper name the README
   uses (a capitalised word inside a sentence: Beltrami, Sobolev), those where a name's files are
-  mostly new first, thirty at most. The roadmap is checked at its pins, so what the library gained
+  mostly new first, thirty at most (new files only: a declaration added to a file the pin has is not
+  seen). The roadmap is checked at its pins, so what the library gained
   since is otherwise invisible to a review; the reviewer reports it for the human reviewers;
 * `scratch/overlaps.md`: `roadmaps overlaps` on the roadmap (module `overlaps`), what neither main nor
   one pull request shows. It lists the other open pull requests that change the same roadmap folder,

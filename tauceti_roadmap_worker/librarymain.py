@@ -97,7 +97,8 @@ def report(gh, repo: str, pin: str, branch: str, text: str, cache: Path | None =
     lines += [f"{len(new)} Lean files are on `{branch}` and not in the pinned tree. {len(found)} directories hold some "
               "whose path carries a proper name this roadmap's README uses and few other files carry, a new "
               f"development under that name first. Leads, not verdicts: open them at `{head[:10]}` (the pinned checkout lacks them) and "
-              "compare statements.", ""]
+              "compare statements. Only new files are seen: a declaration added to a file the pin already has "
+              "is not listed.", ""]
     if cut_a or cut_b:
         lines += ["GitHub truncated a tree listing: the list may be incomplete.", ""]
     lines += [f"- `{where}/` ({n} new file{'s' if n != 1 else ''}; {', '.join(words)})" for where, n, words in found[:LISTED]]

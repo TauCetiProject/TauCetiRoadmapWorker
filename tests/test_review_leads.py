@@ -100,6 +100,10 @@ def test_a_local_list_with_one_section_sign_is_read_whole():
     # with a single sign a bare number is a number: "§1.1 and 1.4 times" lists §1.1 alone
     found = needs.targets(head + body.replace("§§1.1–1.2, 1.4.", "§1.1–1.2 and 1.4 times."))[4]
     assert found.unlisted == ["1.4"]
+    # a one-capital name before the sign is another roadmap or a source; a clause opener is not a name
+    found = needs.targets(head + "### 1.5 U\n\nBy §1.1, as in Condensed Foundations §1.2 and Venkatesh §1.3.\n\n"
+                                 "*Needs:* Lattices §1.1. Uses §1.4.\n")[4]
+    assert (found.unlisted, found.later_listed) == (["1.1"], [])
     # a section the annotation alone names, and this README has not
     found = needs.targets(head + "### 1.5 U\n\nDefine U.\n\n*Needs:* §9.9; §§1.1, 8.8.\n")[4]
     assert (found.unlisted, found.unknown) == ([], ["8.8", "9.9"])
