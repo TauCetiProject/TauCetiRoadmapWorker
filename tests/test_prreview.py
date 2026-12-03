@@ -4418,9 +4418,27 @@ def test_an_acceptance_applies_its_small_corrections_in_one_small_commit_and_the
     reply = rh.comments[905][-1]["body"]
     assert ("This review accepted the head; its small corrections are applied here and the repair changes "
             f"{lines} line{'' if lines == 1 else 's'} of the folder") in reply
+    # The reply states the outcome and the head: no review comment follows this round.
+    assert f"**Outcome of the AI review: accepted for this folder at `{new[:7]}`.**" in reply
     # The intake reads the record, and settles the folder at the new head.
     assert intake.carried_record(review, 150) == review["carried"]
     assert intake.carried_record({**review, "carried": {**review["carried"], "corrections": False}}, 150) is None
+
+
+def test_the_reply_states_the_outcome_of_a_round_that_ends_with_its_repair():
+    """`minor_note`: the reply's paragraph opens with the outcome and the head it holds at, in bold. No review
+    comment follows such a round, so it is the only place in the thread that says where the review stands."""
+    repaired = lane_prreview.minor_note({"from": H1, "head": H2, "lines": 6})
+    assert repaired.startswith(f"**Outcome of the AI review: nothing is left open for this folder at `{H2[:7]}`; this "
+                               "reply supersedes the verdict line of the review above.** ")
+    assert repaired.endswith("Every finding of this review is P3 and the repair changes 6 lines of the folder, so no "
+                             "further review of this folder is filed for this head.")
+    answered = lane_prreview.minor_note({"from": H1, "head": H1, "lines": 0})
+    assert f"at `{H1[:7]}`" in answered and "the answer changes nothing in the folder" in answered
+    accepted = lane_prreview.minor_note({"from": H1, "head": H2, "lines": 1, "corrections": True})
+    assert accepted.startswith(f"**Outcome of the AI review: accepted for this folder at `{H2[:7]}`.** "
+                               "This review accepted the head;")
+    assert "the repair changes 1 line of the folder" in accepted
 
 
 @needs_git
