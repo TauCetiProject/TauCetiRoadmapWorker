@@ -112,6 +112,10 @@ class GH:
     # CLI from the configuration; None writes unthrottled (tests, dry runs, hosted runs without a state dir).
     throttle = None
     timeout: int = 120
+    # A listing read whole (`gh api --paginate`) is one process however many pages it follows, so the time
+    # of one request does not fit it: the board's listing of every job passed 150 pages and two minutes,
+    # and each run skipped every step that begins with that listing (2026-12-04). It gets a limit of its own.
+    listing_timeout: int = 900
     read_delays: tuple = READ_DELAYS
     sleep: object = time.sleep
     halt_confirm: tuple = HALT_CONFIRM
@@ -171,7 +175,8 @@ class GH:
             self.calls += 1
             try:
                 result = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True,
-                                        timeout=self.timeout, env=env)
+                                        timeout=self.listing_timeout if "--paginate" in args else self.timeout,
+                                        env=env)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise GHError(f"gh {' '.join(args[:3])}: {exc}") from exc
             if result.returncode == 0:
