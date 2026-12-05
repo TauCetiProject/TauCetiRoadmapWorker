@@ -444,6 +444,26 @@ def test_materialize_downloads_and_verifies(tmp_path):
     assert not flaky.materialize(data)[0].permanent
 
 
+def test_materialize_reads_the_text_when_the_bytes_were_evicted(tmp_path):
+    """The cached bytes may be deleted to save space: the text extracted from them stays and is what a job reads. A
+    download made again need not be byte-identical (a repository that renders its PDF on request), so none is made."""
+    url = "https://arxiv.org/pdf/2101.00001v2"
+    sha = sources.sha256_bytes(PDF)
+    data = {"source": [{"id": "AB21", "title": "An example paper", "status": "certified", "sha256": sha,
+                        "fetched_from": url, "licence_class": "open-repository"}]}
+    cache = tmp_path / "cache"
+    [got] = make_fetcher(tmp_path, FakeTransport().add(url, PDF)).materialize(data)
+    assert got.text == cache / f"{sha}.txt"
+    sources.cached_file(cache, sha).unlink()
+    changed = FakeTransport().add(url, PDF + b"x")
+    [again] = make_fetcher(tmp_path, changed).materialize(data)
+    assert again.text == cache / f"{sha}.txt" and again.problem == "" and changed.requests == []
+    # a text this host could not read is not enough: the bytes are fetched again (and here they have changed)
+    (cache / f"{sha}.txt").write_text(f"     1  # {sources.UNREADABLE_MARK} {sources.UNREADABLE}\n", encoding="utf-8")
+    [bad] = make_fetcher(tmp_path, changed).materialize(data)
+    assert bad.text is None and "changed" in bad.problem and changed.requests == [url]
+
+
 @pytest.mark.skipif(not shutil.which("pdftotext"), reason="poppler's pdftotext is not installed")
 def test_a_scan_this_host_cannot_read_is_unreadable_not_available(tmp_path, monkeypatch):
     """Regression (board #17): an answered `source:` fetched a GDZ scan, OCR was off, and the job asked
