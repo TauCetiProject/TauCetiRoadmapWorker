@@ -181,6 +181,7 @@ def selected(ctx, listed: list[dict], numbers: list[int], authors: list[str], ot
     pool = {str(a).lower() for a in cfg.roadmap.pool}
     quiet = {str(a).lower() for a in getattr(cfg.worker, "no_review_authors", None) or []}
     excepted = {int(n) for n in getattr(cfg.worker, "no_review_except", None) or []}
+    left = {int(n) for n in getattr(cfg.worker, "no_review_prs", None) or []}
     by_number = {int(e["pr"]): e for e in listed}
     out = [by_number.get(int(n)) or {"pr": int(n), "missing": True} for n in dict.fromkeys(numbers)]
     who = {a.lower() for a in authors}
@@ -188,7 +189,7 @@ def selected(ctx, listed: list[dict], numbers: list[int], authors: list[str], ot
         author, number = str(e.get("author") or "").lower(), int(e["pr"])
         if number in numbers or author in pool:
             continue
-        if author in who or (others and intake.author_reviewed(cfg.prreview, author)
+        if author in who or (others and intake.author_reviewed(cfg.prreview, author) and number not in left
                              and (author not in quiet or number in excepted)):
             out.append(e)
     return out
