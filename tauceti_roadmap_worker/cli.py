@@ -12,6 +12,7 @@
     tauceti-roadmap gate <worktree> <Name> [--base origin/main] [--json] [--out FILE]
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
     tauceti-roadmap gate --candidate <folder | README.md> --only <Name> [--order FILE]
+    tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
@@ -59,6 +60,7 @@ from . import (
     prompts,
     references,
     reports,
+    sections,
     sources,
     watch, throttle
 )
@@ -585,6 +587,14 @@ def depcheck_lines(name: str, readme: str, siblings: dict[str, str], order: list
 def gate(args) -> int:
     from .lanes.base import dropped_names, sibling_readmes
     cfg = _load(args)
+    if args.sections:
+        if not args.name:
+            raise SystemExit("gate --sections needs --name")
+        check = sections.check_readme(Path(args.sections), args.name, Path(args.content or "."),
+                                      cfg.roadmap.active_dir, base=args.base)
+        for line in sections.report_lines(check):
+            print(line)
+        return 0 if check.ok else 1
     siblings = sibling_readmes(cfg.state_dir(), cfg.roadmap.active_dir)
     order = _order_for_gate(cfg, args.order)
     # The open pull requests' READMEs, from the host's index and mirror as they stand (no GitHub read):
@@ -1306,6 +1316,10 @@ def parser() -> argparse.ArgumentParser:
                    help="the dependency check of a roadmap that may not be in the merge order yet (a design): its "
                         "README (or a folder holding README.md or design/README.md); when the order does not list it, "
                         "it is placed right after its last supplier for the check")
+    g.add_argument("--sections", default="", metavar="README",
+                   help="only the content repository's section check of this README: in place when it lies in a "
+                        "content worktree that has the script (against the merge base with --base), else written "
+                        "over a throwaway clone of the --content checkout and checked against its head")
     g.add_argument("--name", "--only", dest="name", default="")
     g.add_argument("--order", default="", help="merge-order file (default: the configured one)")
     g.add_argument("--content", default="", metavar="PATH",

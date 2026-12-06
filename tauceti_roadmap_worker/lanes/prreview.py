@@ -222,14 +222,16 @@ def pull_request_document(number: int, data: dict, owner: str, change: str = "",
 
 # The automatic checks an acceptance may not pass over in silence, each in the words the lane's refusal uses.
 HARD_CHECKS = {"build": "the roadmap's Lean files do not build",
-               "depcheck": "the merge-order check reports a cycle or a supplier that comes later"}
+               "depcheck": "the merge-order check reports a cycle or a supplier that comes later",
+               "section-needs": "the section check reports needs of sections that form a cycle, cite nothing or "
+                                "cannot be met"}
 
 GATE_PREAMBLE = """These are the results of automatic scanners, not findings. For each check below, look at what it \
 flagged and decide. A false positive is dropped; if you drop any, say so in one plain line of your report, \
 `Automatic checks set aside as false positives: …`, describing each in words. A real failure of a check about \
 substance becomes a finding in your own words (or a small correction, when it misleads a reader without touching a \
-stated result); a real failure of a check about form becomes a format note. The build failing, or a cycle or an \
-upward supplier, is always a finding when real. In the review, never name a check by a label and never cite this \
+stated result); a real failure of a check about form becomes a format note. The build failing, a cycle or an \
+upward supplier, or a blocking line of the section check, is always a finding when real. In the review, never name a check by a label and never cite this \
 file: say what the rule is and why it matters here."""
 
 
@@ -1587,6 +1589,7 @@ class PRReviewLane(Lane):
                                              siblings=sibling_readmes(ctx.state, cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.folder = board.prreview_folder(job)
+        opts.sections_base = pr_base(ctx, ws)      # a repair's gate diffs against the head it repaired
         active = re.escape(cfg.roadmap.active_dir)
         opts.outside_folder_allow.extend(rf"^{active}/{re.escape(f)}/" for f in other_folders(job))
         # 2026-11-12: the index of a family that another folder of the pull request is nested in failed the
@@ -1728,7 +1731,7 @@ class PRReviewLane(Lane):
             if listed:
                 problems.append("report: an acceptance lists no finding (small corrections and format notes do not "
                                 "block, findings do), but it has " + "; ".join(listed[:5]))
-            # The two automatic checks whose real failure is always a finding: an acceptance does not pass
+            # The automatic checks whose real failure is always a finding: an acceptance does not pass
             # over one in silence. The reviewer either reports it or says in words why it is a false positive.
             gate = ws.extra.get("gate")
             hard = [words for key, words in HARD_CHECKS.items() if gate is not None and gate.counts.get(key)]

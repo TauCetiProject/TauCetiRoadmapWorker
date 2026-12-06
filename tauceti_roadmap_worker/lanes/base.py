@@ -37,6 +37,7 @@ from .. import (
     prompts,
     prreviews,
     references,
+    sections,
     signatures,
     sources,
     usage,
@@ -795,6 +796,7 @@ class Lane:
             "ORDER": str(order_file), "SUPPLIERS": ", ".join(earlier) or "none yet",
             "DROPPED": ", ".join(dropped) or "none",
             "DEPCHECK": self.depcheck_command(job, ctx, ws, order_file),
+            "SECTIONCHECK": self.sectioncheck_command(job, ctx, ws),
             "GAPS": declared_gaps(ws.package(cfg, job.name)),
             "OCR": ocr_line(cfg),
             "LIBRARY": library_description(ws.content),
@@ -1035,6 +1037,17 @@ class Lane:
         pr = ws.extra.get("pr")
         return ctx.cli("gate", "--depcheck", readme, "--name", job.name, "--order", str(order_file), "--movable",
                        *content, *(("--pr", str(pr)) if isinstance(pr, int) and pr else ()))
+
+    def sectioncheck_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The content repository's section check an agent runs on the README it works on: in place in
+        a pull request's worktree (against the branch it merges into), else over the content checkout
+        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script."""
+        readme = Path(ws.extra.get("readme") or ws.package(ctx.cfg, job.name) / "README.md")
+        in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
+        if not sections.available(ws.workdir if in_tree else ws.content):
+            return sections.UNAVAILABLE
+        return ctx.cli("gate", "--sections", str(readme), "--name", job.name, "--content", str(ws.content),
+                       *(("--base", pr_base(ctx, ws)) if in_tree else ()))
 
     def fetch_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The command line an agent runs to fetch a source through the service."""

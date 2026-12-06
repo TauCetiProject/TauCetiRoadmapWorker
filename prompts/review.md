@@ -94,8 +94,8 @@ nowhere); the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
    lists whose scope you read and, for each object one of them shares with this roadmap, its owner
    (`Overlap check: read A, B, C; nothing shared` when that is the result). An acceptance without
    the line is refused.
-5. **Supplier-order audit**: run the dependency check below and read every `*Needs:*` line and
-   supplier citation; flag upward citations, cycles, unowned prerequisites and supplier drift
+5. **Supplier-order audit**: run the dependency check and the section check below and read every
+   `*Needs:*` line and supplier citation; flag upward citations, cycles, unowned prerequisites and supplier drift
    (a cited section or declaration that does not exist where it is cited, resolved as the section on
    suppliers below says). Declared supplier gaps are contracts, not unowned prerequisites (below).
 6. **Completeness**: every theorem its exact hypotheses and a locator; every layer its

@@ -74,7 +74,8 @@ write "the congruence kernel is closed under inverses", not a new declaration.
    available, say in the report that the file was not compiled.
 4. `metadata.toml` follows the roadmap folders on main (compare one), for example
    `topic = "math.NT"`.
-5. Run the adversarial pass on every statement you wrote or changed, and the dependency check.
+5. Run the adversarial pass on every statement you wrote or changed, the dependency check and the section
+   check.
 
 ## Deliverables (only these paths)
 

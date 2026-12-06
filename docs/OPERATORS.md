@@ -546,6 +546,25 @@ states the item itself (the special case stays where it is; an acyclic merge ord
 citing the more general form). The agents' `gate --depcheck` prints the same line (`--pr N` names the
 pull request that carries the roadmap). A host with no index yet makes no such check.
 
+**The section check.** The content repository carries its own check of the needs its READMEs state
+section by section, `.github/scripts/check_sections.py [--base REV] --roadmap NAME`, run from the
+root of a content checkout. Every push gate (`tauceti-roadmap gate <worktree> <Name>`, and the
+port, red-team fix, gate and PR-review lanes) runs the worktree's copy with `--base` the merge base
+of the head with the branch it merges into (a repair, whose outside-folder diff is against the head
+it repaired, is still checked against that branch), and the package gate (package, package fix,
+red-team fix on the board) writes the package README over a throwaway shared clone of the round's
+content checkout, commits it there, and checks it against that checkout's head. `CYCLE:`,
+`UNRESOLVED:` and `HELD:` lines count under `section-needs`; so do `NO-NEEDS:` and `UNSECTIONED:`
+lines when the roadmap's README is not at the base (a new roadmap), while for a roadmap on main they
+are a note in the gate's result. A checkout without the script is not checked, and the gate's result
+notes the skip. A run that crashes (a traceback, an exit code other than 0 or 1, an exit 1 with no
+finding line) or outlives five minutes (its process group is killed) counts once under
+`section-check`: the gate fails, as for `git`, and the rule tells the agent that nothing in the
+roadmap is to change for it. The briefs give the agents the same check as
+`tauceti-roadmap gate --sections <README.md> --name <Name> --content <checkout> [--base REF]`, or
+the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
+it off in every gate.
+
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
 roadmap pull request's branch (`roadmap/<parent>`), carries the parent's folder relative to main, so
@@ -571,7 +590,7 @@ read as an instruction.
 | --- | --- | --- | --- | --- |
 | target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
 | design | `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml` | daily cap | plan.json schema, sources manifest, residue, dependency check |
-| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, sources manifest, elaboration |
+| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
 | fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
