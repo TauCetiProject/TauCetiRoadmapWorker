@@ -560,7 +560,10 @@ are a note in the gate's result. A checkout without the script is not checked, a
 notes the skip. A run that crashes (a traceback, an exit code other than 0 or 1, an exit 1 with no
 finding line) or outlives five minutes (its process group is killed) counts once under
 `section-check`: the gate fails, as for `git`, and the rule tells the agent that nothing in the
-roadmap is to change for it. The briefs give the agents the same check as
+roadmap is to change for it. A PR review does not start at such a head: the round ends `setup-failed`
+before its agent runs (not counted against the job, the result not kept, so the next attempt runs the
+gate again), and no verdict, comment or label is given until a run completes or the check is turned
+off. The briefs give the agents the same check as
 `tauceti-roadmap gate --sections <README.md> --name <Name> --content <checkout> [--base REF]`, or
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
 it off in every gate.

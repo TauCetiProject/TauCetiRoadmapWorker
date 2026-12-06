@@ -151,7 +151,8 @@ checkout, submits a PR to the board, and the intake advances the state.
     pull request moves on or closes. A chore is not reviewed: a pull request titled `chore`, or one
     that edits more than `[prreview] max_folders` roadmap folders without adding every one of them.
     The lane reviews one folder and is read-only on the pull request: it runs the push gate with the
-    targeted build of that folder's Suggested module on the head, an agent on the review models
+    targeted build of that folder's Suggested module on the head (a section check that does not run to
+    the end stops the round there, before any agent, as the worker's failure), an agent on the review models
     reviews the folder's README and Lean files there as a package review does (seeded source sample,
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
     other roadmap folders named as its own, and the worker posts one comment per folder (`Verdict:

@@ -13,6 +13,7 @@ import pytest
 
 from tauceti_roadmap_worker import (
     board,
+    claims,
     cli,
     config,
     gates,
@@ -21,6 +22,7 @@ from tauceti_roadmap_worker import (
     prompts,
     prreviews,
     replies,
+    sections,
     summary,
     worker,
 )
@@ -2476,6 +2478,93 @@ def test_a_review_whose_run_stopped_after_its_comment_is_submitted_without_a_sec
     [opened] = rh.opened
     assert "PRREVIEW-Foo~1" in opened["body"] and ctx.board.states == [(job.id, "submitted")]
     assert lane_base.read_pending(ctx, job) is None
+
+
+# --- a section check that did not run to the end ---------------------------------------------------------
+#
+# The content repository's checker crashing or timing out makes the gate fail under `section-check`, but no
+# check of the reviewer's report looks at it: an accepted report was posted and labelled at a head whose
+# needs nobody had checked. The round now stops before its agent, as the worker's failure.
+
+def section_check_hub(hub, monkeypatch, tmp_path, crash):  # noqa: F811
+    """The review hub at a head whose gate passes, its section check crashing when `crash`; an agent
+    that writes an accepted report. Returns (hub, head, job, the gate's section_check option per run,
+    the agent's runs)."""
+    rh = ReviewHub.__new__(ReviewHub)
+    rh.__dict__.update(hub.__dict__, labels=[])
+    work = tmp_path / "author"
+    sh(tmp_path, "clone", "-q", "-b", ROADMAP_BRANCH, str(rh.content), str(work))
+    (work / ".gitignore").write_text(".lake/\n")
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "ignore the Lake folder")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    head, gated, agents = rh.head(905), [], []
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append(opts.section_check)
+        result = gates.GateResult(name, counts={"build": 0, "depcheck": 0, "readme-ids-missing": 0})
+        if opts.section_check:
+            failure = ".github/scripts/check_sections.py exited 1: RuntimeError: boom" if crash else ""
+            gates.record_section_check(result, sections.SectionCheck(ran=True, failure=failure))
+        return result
+
+    def run_agent(self, ctx, ws, brief, label="", model=""):
+        agents.append(label)
+        ws.report.write_text(REPORT.format(h7=head[:7], v="accepted", findings="").replace(
+            "## Not verifiable", "Overlap check: read Bar; nothing shared\n\n## Not verifiable"))
+        self.verdict_file(job, ctx, ws).write_text(json.dumps({"review": {
+            "status": "accepted", "reviewer": f"independent-review-{job.id}", "head": head, "pr": 905,
+            "folder": "Foo", "date": "2026-12-06", "findings": 0, "blocking": 0, "notes": "x"}}))
+        return SimpleNamespace(exit_code=0, limited=False, seconds=1.0, timed_out=False, message="")
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", run_agent)
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "provenance_problems", lambda self, ws, report, line=False: [])
+    monkeypatch.setattr(worker, "prune_job_dirs", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "request_board_run", lambda *a, **kw: False)
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": head, "owner": "carol", "name": "Foo"})
+    job.number, job.state = 61, "available"
+    return rh, head, job, gated, agents
+
+
+@needs_git
+def test_a_section_check_that_did_not_finish_gives_no_verdict_and_counts_against_no_one(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    ctx = process(rh)
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert "the section check did not run to the end" in result.detail and "RuntimeError: boom" in result.detail
+    assert agents == [] and gated == [True]
+    assert rh.comments.get(905, []) == [] and rh.labels == [] and rh.opened == []
+    assert worker.failures(ctx) == {}                       # the worker's failure, not the job's
+    assert not (ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.GATE_RECORD).exists()     # the next attempt checks again
+
+
+@needs_git
+@pytest.mark.parametrize("required", [True, False])
+def test_an_accepted_review_stands_with_a_completed_section_check_or_with_the_check_off(
+        hub, monkeypatch, tmp_path, required):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=not required)
+    ctx = process(rh)
+    ctx.cfg.gates.require_section_check = required
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "submitted", result.detail
+    assert gated == [required] and agents == [""]
+    [comment] = rh.comments[905]
+    assert "\nVerdict: APPROVE\n" in comment["body"] and rh.labels == ["ai-found-no-errors"]
+
+
+def test_only_a_required_section_check_that_failed_holds_the_review():
+    cfg = example_config()
+    failed = gates.GateResult("Foo", counts={"build": 0, "section-check": 1},
+                              details={"section-check": ["check_sections.py did not finish within 300 s"]})
+    assert "did not finish within 300 s" in lane_prreview.section_check_unverified(cfg, failed)
+    assert lane_prreview.section_check_unverified(cfg, gates.GateResult("Foo", counts={"section-check": 0})) == ""
+    assert lane_prreview.section_check_unverified(cfg, None) == ""
+    cfg.gates.require_section_check = False
+    assert lane_prreview.section_check_unverified(cfg, failed) == ""
+    assert "section-check" not in lane_prreview.HARD_CHECKS            # not the reviewer's to set aside
 
 
 def test_an_archive_pull_request_is_a_chore_by_its_title():

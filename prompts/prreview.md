@@ -61,7 +61,9 @@ operator can fix the scanner. A real failure of a substance check becomes a find
 words, or a small correction when it misleads without touching a stated result; a real failure of
 a form check becomes a format note. The targeted build failing, a cycle or an upward supplier in
 the dependency check, or a blocking line of the section check, is always a finding when real; the
-section check failing to run is the worker's failure, never the author's. Acceptance is blocked by findings only. To run
+section check failing to run is the worker's failure, never the author's and never a finding (the worker
+gives no verdict at a head where its own run of it failed; one that fails when you run it goes under
+`## Not verifiable`). Acceptance is blocked by findings only. To run
 the checks yourself: `__GATE__`.
 
 Previous AI review of this roadmap folder, if any: __PREVIOUS__. The change since the head it read

@@ -226,6 +226,19 @@ HARD_CHECKS = {"build": "the roadmap's Lean files do not build",
                "section-needs": "the section check reports needs of sections that form a cycle, cite nothing or "
                                 "cannot be met"}
 
+
+def section_check_unverified(cfg, gate: gates.GateResult | None) -> str:
+    """Why the review cannot rest on this gate result: with `[gates] require_section_check`, the content
+    repository's section check did not run to the end (`section-check`), so the needs it would have
+    checked are unverified; '' otherwise. Not a check the reviewer weighs (`HARD_CHECKS`): no verdict
+    is given until the check runs, or until the operator turns it off."""
+    if gate is None or not cfg.gates.require_section_check or not gate.counts.get("section-check"):
+        return ""
+    why = next((str(getattr(h, "text", h)) for h in gate.details.get("section-check", [])), "")
+    return ("the section check did not run to the end" + (f" ({why})" if why else "")
+            + "; the review waits for a run that completes (or `[gates] require_section_check = false`)")
+
+
 GATE_PREAMBLE = """These are the results of automatic scanners, not findings. For each check below, look at what it \
 flagged and decide. A false positive is dropped; if you drop any, say so in one plain line of your report, \
 `Automatic checks set aside as false positives: …`, describing each in words. A real failure of a check about \
@@ -1566,17 +1579,22 @@ class PRReviewLane(Lane):
 
     def review_gate(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateResult | None:
         """The push gate with the targeted build on the head reviewed (None in a dry run). Its result
-        is kept in the job folder, so a later attempt at the same head does not build again."""
+        is kept in the job folder, so a later attempt at the same head does not build again. With
+        `[gates] require_section_check`, a section check that did not run to the end raises LaneError
+        before any agent runs (`section_check_unverified`): the round is the worker's failure, and no
+        verdict is given on a head whose needs nobody checked. Such a result is not kept."""
         if ctx.dry_run:
             return None
         head, record = ws.extra["head"], ws.job_dir / GATE_RECORD
-        kept = load_gate(record, head)
-        if kept is not None:
-            return kept
-        cfg = ctx.cfg
-        result = gates.run_gate(ws.workdir, job.name, self.gate_options(job, ctx, ws), base=fetch_pr_base(ctx, ws),
-                                build_cmd=cfg.gates.build)
-        save_gate(record, head, result)
+        result = load_gate(record, head)
+        if result is None:
+            result = gates.run_gate(ws.workdir, job.name, self.gate_options(job, ctx, ws), base=fetch_pr_base(ctx, ws),
+                                    build_cmd=ctx.cfg.gates.build)
+            if not result.counts.get("section-check"):
+                save_gate(record, head, result)
+        unverified = section_check_unverified(ctx.cfg, result)
+        if unverified:
+            raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
         return result
 
     def gate_options(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateOptions:
