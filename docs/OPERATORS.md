@@ -102,6 +102,9 @@ the host that runs that model (started with `--model`), and the host's other wor
 `no_review_authors` lists authors whose pull requests the host's workers do not review at all, the pull
 requests `no_review_except` names excepted: no worker of the host takes such a review, whatever agent or
 model the job names, so the operator decides when one is reviewed.
+`no_review_prs` lists pull requests the host's workers do not review, whoever wrote them (the operator
+has read them, or their maintainer asked for no automated review): no worker of the host takes a review
+of one, and `no_review_except` does not bring it back.
 `held_logins` lists logins whose reviews and comments the host answers by hand: its `board sync` files
 no gate round and moves no label for them, and its gate rounds do not count them among the reviews to
 answer, as for the logins of `[replies] ignore_logins`. The
@@ -1569,7 +1572,8 @@ of the sections.
 Without `--yes` it says what it would ask. `--others` takes every open roadmap pull request of an
 author outside the pool that the pull-request reviews cover (`[prreview] authors`, `skip_authors`),
 except those of the authors this host reviews no pull requests of (`[worker] no_review_authors`,
-unless `no_review_except` names the pull request). A pull request is asked once (`--again` asks
+unless `no_review_except` names the pull request) and the pull requests it reviews none of
+(`[worker] no_review_prs`). A pull request is asked once (`--again` asks
 again); a pull request of the pool is refused, since `layout` and `overview` do the work there.
 
 The requests are kept in `<state>/layout-requests.json` on the host that asked. While one stands,
