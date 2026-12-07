@@ -422,3 +422,84 @@ def test_the_command_lists_and_shows_what_an_aggregate_carries(aggregated, tmp_p
     assert "listed as an aggregate carries roadmaps of a family in one piece" in lane.tools_text(Ctx(), ws)
     ws.extra["open_index"] = {**index, "aggregates": []}
     assert "aggregate" not in lane.tools_text(Ctx(), ws)
+
+
+# --- `defined` and `_enumerated` search a README for the id rather than split it on every call ---------
+
+def _old_defined(text, token, layer=False):
+    """`defined` as it was when it split the README on every call: the reference the search must agree with."""
+    import re
+    tok = re.compile((r"\bLayers?\s+" + re.escape(token) + r"(?!\d)") if layer else
+                     (r"(?<![\w.])" + re.escape(token) + r"(?![\w])"))
+    for line in text.split("\n"):
+        if not line.lstrip().startswith(("#", "**", "- **", "* **")):
+            continue
+        if any(not openroadmaps.FOREIGN.search(line[:m.start()].rstrip("§ ")) for m in tok.finditer(line)):
+            return True
+    parent, _, last = token.rpartition(".")
+    return not layer and bool(parent and last.isdigit()) and _old_enumerated(text, parent, int(last))
+
+
+def _old_enumerated(text, parent, n):
+    import re
+    lines = text.split("\n")
+    tok = re.compile(r"(?<![\w.])§?\s?" + re.escape(parent) + r"(?![\w])")
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("#", "**")) and tok.search(line):
+            items = 0
+            for following in lines[i + 1:]:
+                if following.startswith("#"):
+                    break
+                if re.match(r"\s*\d+\.\s", following):
+                    items += 1
+            if items >= n:
+                return True
+    return False
+
+
+IDS_READMES = [
+    # headings, bold labels and bullets with bold labels
+    "# Roadmap: widgets\n\n## Layer 1: basics\n\n### 1.2 Gadgets\n\n**L1.3** Sprockets.\n\n- **B1.2** cogs\n"
+    "* **C2** gears\n   ### 1.5 indented\n\t**1.6** tabbed\n  ## 1.7 after a no-break space\n",
+    # enumerated items under a parent id, up to the next heading (an indented `#` line is none)
+    "## B1. Actions\n\n1. orbits\n2. stabilizers\n 3. quotients\n  #not a heading\n4. fixed points\n## B2 Next\n"
+    "1. only\n**A1** bold parent\n1. a\n2. b\n#\n3. after a bare hash\n",
+    # another roadmap's name before an id cites it; a mention outside a heading defines nothing
+    "## 2.1 Uses GadgetTheory §1.3\n### 1.1 Spinors (G1.1)\n- **B4.2** see SprocketSpaces, B4.1\n"
+    "Text naming 1.4 and Layer 4 only.\n## Layer 30: wild\n## Layer 3: tame\n## Layers 5 and 6\n**Layer 7** bold\n",
+    # ids that are prefixes of other ids
+    "### 1.10 Ten\n### 1.1.2 Deep\n**1.1.1** bold\n### A1.20 twenty\n### 2.10.1 deeper\n## 9.\n1. nine one\n",
+    # line ends: carriage returns, no final newline, a final newline, an empty text
+    "### 1.8 crlf\r\n## C3.\r\n1. first\r\n2. second\r\n### 1.9 last", "### 1.2\n", "", "\n", "#",
+]
+IDS = ["1", "1.1", "1.10", "1.1.1", "1.1.2", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9", "2", "2.1",
+       "2.10", "2.10.1", "3", "30", "4", "5", "6", "7", "9.1", "9.2", "A1", "A1.1", "A1.2", "A1.3", "A1.20", "A1.2.0",
+       "B1", "B1.1", "B1.3", "B1.4", "B1.5", "B2.1", "B2.2", "B4.1", "B4.2", "C2", "C3.1", "C3.2", "C3.3", "G1.1",
+       "L1.3", ""]
+
+
+def test_defined_and_enumerated_answer_as_the_split_readme_did():
+    for text in IDS_READMES + ["\n\n".join(IDS_READMES)]:
+        for token in IDS:
+            for layer in (False, True):
+                assert openroadmaps.defined(text, token, layer=layer) == _old_defined(text, token, layer), \
+                    (text, token, layer)
+        for parent in ("1", "1.1", "9", "A1", "B1", "B2", "C3", "B", "2.10", ""):
+            for n in range(6):
+                assert openroadmaps._enumerated(text, parent, n) == _old_enumerated(text, parent, n), (text, parent, n)
+
+
+def test_a_readme_asked_about_many_ids_is_never_split():
+    class Counted(str):
+        splits = 0
+
+        def split(self, *args, **kwargs):
+            Counted.splits += 1
+            return super().split(*args, **kwargs)
+
+    text = Counted("\n\n".join(IDS_READMES))
+    for token in IDS:
+        openroadmaps.defined(text, token)
+        openroadmaps.defined(text, token, layer=True)
+    assert openroadmaps.defined(text, "B1.4") and not openroadmaps.defined(text, "1.4")
+    assert Counted.splits == 0

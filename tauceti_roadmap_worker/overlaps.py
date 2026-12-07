@@ -45,7 +45,7 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import combinations, pairwise
 from pathlib import Path
@@ -73,6 +73,7 @@ PINNED = re.compile(r"/(?:blob|tree|raw)/[0-9a-f]{7,40}/")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 HTML_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 FENCE = re.compile(r"^\s*(```|~~~)")
+WORD_RUN = re.compile(r"\w+")
 WORD = re.compile(r"[a-zà-ÿ][a-zà-ÿ'\-]{3,}")
 NAMED = re.compile(r"\b[A-Z][a-zà-ÿ]{3,}(?:[-–][A-Z][a-zà-ÿ]+)*\b")
 SUPPLIER_SECTION = re.compile(r"(?ms)^## (?:Exact )?[Ss]upplier.*?(?=^## |\Z)")
@@ -131,15 +132,24 @@ class Revision:
     main: str            # its README on main
     base: str            # at the merge base of main and the head
     head: str            # at the head ('' when the head deletes or empties it)
+    # ("drops" or "adds", kind, id) -> the answer, which depends on the citation's kind and id alone:
+    # `readme_facts` asks a revision about the same citation for every README that makes it.
+    _verdicts: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def drops(self, c: Citation) -> bool:
         """Main and the merge base define the id and the head neither defines nor maps it (`mapped`): a
         renumbering that says where the old id went keeps its citations valid."""
-        return (defines(self.main, c) and defines(self.base, c) and not defines(self.head, c)
-                and not mapped(self.head, c))
+        key = ("drops", c.kind, c.id)
+        if key not in self._verdicts:
+            self._verdicts[key] = (defines(self.main, c) and defines(self.base, c) and not defines(self.head, c)
+                                   and not mapped(self.head, c))
+        return self._verdicts[key]
 
     def adds(self, c: Citation) -> bool:
-        return defines(self.head, c) and not defines(self.base, c) and not defines(self.main, c)
+        key = ("adds", c.kind, c.id)
+        if key not in self._verdicts:
+            self._verdicts[key] = defines(self.head, c) and not defines(self.base, c) and not defines(self.main, c)
+        return self._verdicts[key]
 
 
 @dataclass(frozen=True)
@@ -258,13 +268,22 @@ def anchors(text: str) -> frozenset[str]:
 
 def citations(text: str, names, *, where: str = "", citer: str = "") -> list[Citation]:
     """The citations a README makes of the roadmaps `names`, its own excepted: ids and heading links."""
-    pattern = o.cite_pattern(n for n in names if n != citer)
+    lines = text.split("\n")
+    # An id is cited only in a line with a section sign, "Layer" or a prefixed id (`o.CITE_HINT`), and a
+    # name of word characters only where it stands as a whole word (`\b...\b`): the pattern is searched in
+    # those lines alone, and holds of such names only those that are words of those lines. It finds the
+    # same; a pattern of every roadmap name tried at every word of a long README is what cost.
+    hinted = [o.CITE_HINT.search(line) is not None for line in lines]
+    words = set(WORD_RUN.findall("\n".join(line for line, hint in zip(lines, hinted) if hint)))
+    pattern = o.cite_pattern(n for n in names if n != citer and (n in words or not WORD_RUN.fullmatch(n)))
     out = []
-    for number, line in enumerate(text.split("\n"), 1):
-        for m in pattern.finditer(line) if pattern else ():
+    for number, (line, hint) in enumerate(zip(lines, hinted), 1):
+        for m in pattern.finditer(line) if pattern and hint else ():
             token, layer = o.cited_id(m)
             out.append(Citation(where, citer, number, m.group(1), token, "layer" if layer else "section",
                                 m.group(0).strip()))
+        if "/README.md#" not in line:
+            continue                      # a heading link, plain or by reference, has it
         for m in (*LINK.finditer(line), *REF_LINK.finditer(line)):
             if PINNED.search(m.group(0)):
                 continue                  # a link to the file at one commit: no later revision moves its target
@@ -393,7 +412,7 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
              for folder in folders_of(p, dirs)
              if folder.rsplit("/", 1)[-1] in on_main and (not only or folder.rsplit("/", 1)[-1] == only)
              and (names is None or folder.rsplit("/", 1)[-1] in names)]
-    bases = {p["pr"]: _merge_base(state, main_ref, o.pr_ref(p["pr"])) for p, _n, _f in found}
+    bases = {n: _merge_base(state, main_ref, o.pr_ref(n)) for n in dict.fromkeys(p["pr"] for p, _n, _f in found)}
     found = [f for f in found if bases[f[0]["pr"]]]
     specs = [f"{at}:{path}/README.md" for p, name, folder in found
              for at, path in ((bases[p["pr"]], folder), (main_ref, folder), (bases[p["pr"]], on_main[name]),
@@ -467,16 +486,18 @@ def readme_facts(state: Path, index: dict, readme: str, own: str, *, pr: int = 0
     too is its own, whichever other revision adds it as well."""
     changed = revisions(state, index) if changed is None else changed
     mine = {r.name: r.head for r in changed if pr > 0 and r.pr["pr"] == pr}
-    changed = [r for r in changed if r.pr["pr"] != pr]
-    cites = citations(readme, {r.name for r in changed}, citer=own, where=f"#{pr}" if pr > 0 else "this README")
+    by_name: dict[str, list[Revision]] = {}
+    for r in changed:
+        if r.pr["pr"] != pr:
+            by_name.setdefault(r.name, []).append(r)
+    cites = citations(readme, set(by_name), citer=own, where=f"#{pr}" if pr > 0 else "this README")
     dropped, adopted = [], []
     for c in cites:
-        for rev in changed:
-            if rev.name == c.cited:
-                if rev.drops(c):
-                    dropped.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
-                elif rev.adds(c) and not (c.cited in mine and defines(mine[c.cited], c)):
-                    adopted.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
+        for rev in by_name.get(c.cited, []):
+            if rev.drops(c):
+                dropped.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
+            elif rev.adds(c) and not (c.cited in mine and defines(mine[c.cited], c)):
+                adopted.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
     return dropped, adopted
 
 
