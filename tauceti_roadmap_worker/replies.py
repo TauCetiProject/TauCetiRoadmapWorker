@@ -327,19 +327,32 @@ def unanswered(events: list[Event], ours: set[str], markers: list[str], housekee
     unanswered again."""
     ours_l = {o.lower() for o in ours}
     seen, before = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
-    # The board's own AI reviews supersede one another: only the latest one (whatever its verdict) can
-    # still wait for an answer; an earlier one, of an older head or of a disputed head reviewed again,
-    # is settled by the review that followed it (2026-11-04: five accepted pull requests sat
-    # awaiting-author over a review of a head long gone).
+    # The board's own AI reviews supersede one another, roadmap folder by roadmap folder: only the
+    # latest review of each folder (whatever its verdict) can still wait for an answer; an earlier one
+    # of that folder, of an older head or of a disputed head reviewed again, is settled by the review
+    # that followed it (2026-11-04: five accepted pull requests sat awaiting-author over a review of a
+    # head long gone). A review of one folder settles nothing of another's (2026-12-07: the acceptance
+    # of one folder of three hid the two other folders' reviews that asked for changes, and the pull
+    # request stayed awaiting-review). A review whose folder cannot be read is of every folder.
     # A package review carried to the pull request is another matter: a review of a head does not
     # examine its findings, so only a later carried review supersedes it (2026-11-13: a P1 carried to
     # an open pull request was dropped when a review of the head arrived twenty minutes later).
     ai = sorted((e for e in events if AI_REVIEW.match(undecorated(e.body or ""))), key=lambda e: e.t)
     carried = [e for e in ai if CARRIED_REVIEW.match(undecorated(e.body or ""))]
     of_heads = [e for e in ai if not CARRIED_REVIEW.match(undecorated(e.body or ""))]
-    superseded = {e.ref for e in of_heads[:-1]} | {e.ref for e in carried[:-1]}
+    superseded = superseded_reviews(of_heads) | {e.ref for e in carried[:-1]}
     return [e for e in feedback(events, ours_l, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
             if (e.ref, e.version) not in seen and e.t > before and e.ref not in superseded]
+
+
+def superseded_reviews(reviews: list[Event]) -> set[str]:
+    """The refs of the board's AI reviews of heads among `reviews` (oldest first) that a later one of the
+    same roadmap folder follows (`prreviews.review_folder`). A review whose folder cannot be read (no
+    marker) follows, and is followed by, every other, as when the latest review counted for the whole
+    pull request."""
+    folders = [prreviews.review_folder(e.body or "") for e in reviews]
+    return {e.ref for k, e in enumerate(reviews)
+            if any(not folders[k] or not later or later == folders[k] for later in folders[k + 1:])}
 
 
 # --- reviews that point out errors (the owner's rule of 2026-11-21) ------------------------------------
