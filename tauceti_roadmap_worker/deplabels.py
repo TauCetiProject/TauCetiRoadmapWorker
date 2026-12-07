@@ -71,6 +71,7 @@ FILES = ("p%d: issueOrPullRequest(number: %d) { __typename ... on PullRequest { 
 STATES = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
 MERGE = ("p%d: issueOrPullRequest(number: %d) { __typename ... on PullRequest { state isDraft reviewDecision "
          "mergeable isInMergeQueue } }")
+READ_BATCH = 50                # roadmap folders of a pull request read from the mirror at a time (`_texts`)
 TRIES = 3                      # readings of a mergeability GitHub has not computed yet (it computes on request)
 PAUSE = 5.0                    # seconds between them
 
@@ -205,8 +206,9 @@ def roadmap_folders(state, index: dict, pr: dict) -> dict[str, list[str]]:
                     folders.add("/".join(parts[:depth]))
                     break
     out = {}
+    listing = _tree(state, ref, [folder + "/" for folder in sorted(folders)]) if folders else []
     for folder in sorted(folders):
-        files = _tree(state, ref, [folder + "/"])
+        files = [f for f in listing if f.startswith(folder + "/")]
         if folder + "/README.md" not in files:
             continue
         nested = {f.rsplit("/", 1)[0] for f in files if f.endswith("/README.md") and f.rsplit("/", 1)[0] != folder}
@@ -215,10 +217,20 @@ def roadmap_folders(state, index: dict, pr: dict) -> dict[str, list[str]]:
     return out
 
 
-def _texts(state, ref: str, paths: list[str]) -> tuple[str, str]:
-    """The README and the Lean files (joined) of a roadmap folder at `ref`."""
-    texts = overlaps._batch(state, [f"{ref}:{path}" for path in paths])
-    return texts[0] or "", "\n".join(t or "" for t in texts[1:])
+def _texts(state, ref: str, earlier: list[str], folders: dict[str, list[str]]):
+    """(folder, its paths, its README at `ref`, its Lean files at `ref` joined, its README at each of
+    `earlier` or None) for each folder of `roadmap_folders`, read from the mirror `READ_BATCH` folders at a
+    time: a pull request that revises hundreds of roadmaps is a few reads, not a few for each."""
+    items = list(folders.items())
+    for i in range(0, len(items), READ_BATCH):
+        chunk = items[i:i + READ_BATCH]
+        specs = []
+        for _folder, paths in chunk:
+            specs += [f"{ref}:{path}" for path in paths] + [f"{at}:{paths[0]}" for at in earlier]
+        texts = iter(overlaps._batch(state, specs))
+        for folder, paths in chunk:
+            head = [next(texts) for _ in paths]
+            yield folder, paths, head[0] or "", "\n".join(t or "" for t in head[1:]), [next(texts) for _ in earlier]
 
 
 def record_of(state, index: dict, pr: dict, body: str, changed) -> dict:
@@ -246,12 +258,10 @@ def record_of(state, index: dict, pr: dict, body: str, changed) -> dict:
     revisions: set[tuple[int, str]] = set()
     declared: set[tuple[int, str | None]] = set()
     main = set(index.get("main_roadmaps", []))
-    for folder, paths in roadmap_folders(state, index, pr).items():
+    earlier = [main_ref] + ([base] if base else [])
+    for folder, paths, readme, lean, texts in _texts(state, ref, earlier, roadmap_folders(state, index, pr)):
         name = folder.rsplit("/", 1)[-1]
-        readme, lean = _texts(state, ref, paths)
         record = overlaps.dependency_record(state, index, readme, lean, name, pr=pr["pr"], body=body, changed=changed)
-        earlier = [main_ref] + ([base] if base else [])
-        texts = overlaps._batch(state, [f"{at}:{paths[0]}" for at in earlier])
         source = (overlaps.rename_source(state, base, ref, folder, pr.get("files") or [],
                                          index.get("main_folders") or {}, tuple(index.get("dirs", [])))
                   if not any(texts) else None)
@@ -259,11 +269,10 @@ def record_of(state, index: dict, pr: dict, body: str, changed) -> dict:
             texts = overlaps._batch(state, [f"{at}:{source}/README.md" for at in earlier])
         had: set[str] = set()
         cited: set[tuple[int, str]] = set()
-        for text in texts:
-            if text:
-                before = overlaps.dependency_record(state, index, text, "", name, pr=pr["pr"], changed=changed)
-                had |= {s["roadmap"] for s in before["suppliers"]}
-                cited |= {(r["pr"], i) for r in before["revisions"] for i in r["ids"]}
+        for text in dict.fromkeys(t for t in texts if t):     # main's and the merge base's, once when they agree
+            before = overlaps.dependency_record(state, index, text, "", name, pr=pr["pr"], changed=changed)
+            had |= {s["roadmap"] for s in before["suppliers"]}
+            cited |= {(r["pr"], i) for r in before["revisions"] for i in r["ids"]}
         on_main = name in main and any(texts)
         had -= kept | set(overlaps.LEAN_IMPORT.findall(lean))
         for s in record["suppliers"]:

@@ -87,6 +87,19 @@ def test_a_library_file_or_module_named_like_a_roadmap_is_not_a_supplier():
         assert "FunctorOfPoints" in depgraph.supplier_edges({"Foo": text}, known)["Foo"], cite
 
 
+def test_the_path_before_a_name_is_what_path_before_finds():
+    import random
+
+    from tauceti_roadmap_worker import depgraph
+    rng = random.Random(5)
+    texts = ["", "\n", "a\n", "a\n\n", "Mathlib/Foo.Bar", "x TauCeti.Sites.Foo", "é_1./\n", "x y\nz"]
+    texts += ["".join(rng.choice("aZ9_./ \n-é§") for _ in range(rng.randrange(12))) for _ in range(3000)]
+    for text in texts:
+        for end in range(len(text) + 1):
+            found = depgraph.PATH_BEFORE.search(text[:end])
+            assert depgraph._path_before(text, end) == (found.group(0) if found else ""), (text, end)
+
+
 def test_not_in_order_and_only_filter():
     readmes = {"Delta": "*Needs:* Alpha §1.\n", "Alpha": "", "Beta": "*Needs:* Gamma §1.\n", "Gamma": ""}
     edges = supplier_edges(readmes, set(ORDER))
