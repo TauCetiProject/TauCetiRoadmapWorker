@@ -1320,20 +1320,26 @@ def merged_prose(base: str, ours: str, theirs: str) -> str | None:
     return merged if merged and merged.strip() and PARAGRAPH_MARK not in merged else None
 
 
-def save_gate(path: Path, head: str, result: gates.GateResult) -> None:
+def save_gate(path: Path, head: str, result: gates.GateResult, section_check: bool) -> None:
+    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`)."""
     data = {"head": head, "name": result.name, "counts": result.counts, "notes": result.notes,
+            "section_check": section_check,
             "details": {k: [f"line {h.line}: {h.text}" if getattr(h, "line", 0) else str(getattr(h, "text", h))
                             for h in v] for k, v in result.details.items()}}
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def load_gate(path: Path, head: str) -> gates.GateResult | None:
-    """The gate result an earlier attempt of the job recorded at `head`, or None."""
+def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateResult | None:
+    """The gate result an earlier attempt of the job recorded at `head`, or None. With `section_check`,
+    only a result whose gate ran the section check: one kept while `[gates] require_section_check` was
+    off, or in a record that does not say, is None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("head") != head or not isinstance(data.get("counts"), dict):
+        return None
+    if section_check and data.get("section_check") is not True:
         return None
     return gates.GateResult(str(data.get("name", "")), counts=dict(data["counts"]),
                             details={k: list(v) for k, v in (data.get("details") or {}).items()},
@@ -1582,16 +1588,18 @@ class PRReviewLane(Lane):
         is kept in the job folder, so a later attempt at the same head does not build again. With
         `[gates] require_section_check`, a section check that did not run to the end raises LaneError
         before any agent runs (`section_check_unverified`): the round is the worker's failure, and no
-        verdict is given on a head whose needs nobody checked. Such a result is not kept."""
+        verdict is given on a head whose needs nobody checked. Such a result is not kept, and a kept
+        result whose gate did not run the section check is not used while the check is required."""
         if ctx.dry_run:
             return None
         head, record = ws.extra["head"], ws.job_dir / GATE_RECORD
-        result = load_gate(record, head)
+        result = load_gate(record, head, section_check=ctx.cfg.gates.require_section_check)
         if result is None:
-            result = gates.run_gate(ws.workdir, job.name, self.gate_options(job, ctx, ws), base=fetch_pr_base(ctx, ws),
+            opts = self.gate_options(job, ctx, ws)
+            result = gates.run_gate(ws.workdir, job.name, opts, base=fetch_pr_base(ctx, ws),
                                     build_cmd=ctx.cfg.gates.build)
             if not result.counts.get("section-check"):
-                save_gate(record, head, result)
+                save_gate(record, head, result, section_check=opts.section_check)
         unverified = section_check_unverified(ctx.cfg, result)
         if unverified:
             raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
@@ -2144,7 +2152,7 @@ class PRReviewLane(Lane):
             raise LaneError(f"the pull request moved to {found[:7]} while the fix ran, and on that head "
                             "its checks failed: " + "; ".join(problems[:3]))
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, carried, gate)
+        save_gate(ws.job_dir / REPAIR_GATE, carried, gate, section_check=ctx.cfg.gates.require_section_check)
         owe(ctx, job, ws, (), content={"sha": carried})
         entry = read_pending(ctx, job) or {}
         entry["repair"] = {**{k: v for k, v in kept_commit(entry, "repair").items() if k != "merged"},
@@ -2289,7 +2297,7 @@ class PRReviewLane(Lane):
         if problems:
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
         new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, new, gate)
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, section_check=ctx.cfg.gates.require_section_check)
         if text or block:
             kept = {**(text or {}), "read": ws.extra.get("pr_prose", ""), "read_body": ws.extra.get("pr_body", ""),
                     **({"summary": block} if block else {})}

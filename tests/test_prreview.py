@@ -2555,6 +2555,43 @@ def test_an_accepted_review_stands_with_a_completed_section_check_or_with_the_ch
     assert "\nVerdict: APPROVE\n" in comment["body"] and rh.labels == ["ai-found-no-errors"]
 
 
+@needs_git
+def test_a_gate_kept_with_the_section_check_off_is_checked_again_once_it_is_required(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    ctx = process(rh)
+    ctx.cfg.gates.require_section_check = False
+    lane_for(job).prepare(job, ctx)
+    assert gated == [False]
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert "the section check did not run to the end" in result.detail
+    assert gated == [False, True] and agents == []
+    assert rh.comments.get(905, []) == [] and rh.labels == []
+
+
+@needs_git
+def test_a_gate_kept_before_the_section_check_was_recorded_is_checked_again(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    record = process(rh).wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.GATE_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"head": head, "name": "Foo", "counts": {"build": 0}, "notes": [], "details": {}}))
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert gated == [True] and agents == [] and rh.labels == []
+
+
+@needs_git
+def test_a_gate_kept_with_its_section_check_done_is_not_run_again(hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=False)
+    lane_for(job).prepare(job, process(rh))
+    assert gated == [True]
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "submitted", result.detail
+    assert gated == [True] and agents == [""] and rh.labels == ["ai-found-no-errors"]
+
+
 def test_only_a_required_section_check_that_failed_holds_the_review():
     cfg = example_config()
     failed = gates.GateResult("Foo", counts={"build": 0, "section-check": 1},
