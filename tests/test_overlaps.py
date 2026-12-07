@@ -1032,3 +1032,41 @@ def test_the_flags_for_the_human_reviewers_are_read_and_announced_under_the_verd
     assert "raises 1 question that a human decides" in one and "It is in the section" in one
     quiet = prreviews.render("Review (claude) of abc1234", "accepted", "## For the human reviewers\n\n- none\n", {})
     assert "**For the human reviewers:**" not in quiet
+
+
+def test_the_same_blob_is_read_once_and_shared(world):
+    cfg, index = world
+    state, main = cfg.state_dir(), "refs/heads/main"
+    readme = f"{main}:{LATTICES}"
+    texts = overlaps._batch(state, [readme, f"{main}:no/such/README.md", readme, f"{main}:TauCetiRoadmap",
+                                    f"{openroadmaps.pr_ref(7)}:{LATTICES}", f"{openroadmaps.pr_ref(8)}:{LATTICES}"])
+    assert texts[0] == MAIN[LATTICES] and texts[2] is texts[0]          # one string for the two specs
+    assert texts[1] is None and texts[3] is None                        # absent; a folder is no file
+    assert texts[4] == RENUMBER[LATTICES]                               # #7 rewrites it
+    assert texts[5] is texts[0]                                         # #8 leaves it as main has it
+    assert overlaps._batch(state, []) == []
+    # Every roadmap at every place, as before: the places that share a README share its text.
+    read = overlaps.readmes(state, index)
+    lattices = [text for _where, name, text in read if name == "Lattices"]
+    assert len(lattices) >= 2 and MAIN[LATTICES] in lattices and RENUMBER[LATTICES] in lattices
+
+
+def test_revisions_of_named_roadmaps_are_those_of_the_full_list(world):
+    cfg, index = world
+    state = cfg.state_dir()
+    every = overlaps.revisions(state, index)
+    assert {r.name for r in every} >= {"Lattices"}
+    assert overlaps.revisions(state, index, names={"Lattices"}) == [r for r in every if r.name == "Lattices"]
+    assert overlaps.revisions(state, index, names=set()) == []
+    assert overlaps.revisions(state, index, names={r.name for r in every}) == every
+
+
+def test_word_counts_given_to_neighbours_change_nothing():
+    shared = "theta modular weight lattice poisson summation"
+    texts = ([("main", f"M{i}", f"roadmap {i} words common text") for i in range(12)]
+             + [("#5", "Theta", shared), ("#6", "ThetaAgain", shared), ("main", "Forms", "theta modular weight forms")])
+    counts = overlaps.word_counts(texts)
+    assert counts[12] is counts[13]                                     # one text at two places: counted once
+    for kwargs in ({"own": "Mine"}, {"own_pr": 5}, {"on_main": True, "k": 3}):
+        assert overlaps.neighbours(texts, "theta modular lattice poisson", counts=counts, **kwargs) == \
+            overlaps.neighbours(texts, "theta modular lattice poisson", **kwargs)
