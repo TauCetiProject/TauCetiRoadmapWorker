@@ -153,8 +153,9 @@ checkout, submits a PR to the board, and the intake advances the state.
     targeted build of that folder's Suggested module on the head, an agent on the review models
     reviews the folder's README and Lean files there as a package review does (seeded source sample,
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
-    other roadmap folders named as its own, and the worker posts one comment per folder (`Verdict:
-    APPROVE`, `CHANGES NEEDED` or `REJECT`) and records the verdict on the board. The pull request
+    other roadmap folders named as its own, and the worker posts one comment per folder (``Verdict:
+    APPROVE (roadmap `<Folder>`)``, `CHANGES NEEDED` or `REJECT` likewise; on a pull request with
+    several folders, a sentence under it says so) and records the verdict on the board. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders (the lane adds it when the last folder accepts, `board sync` otherwise;
     a head that only moved, with every roadmap folder's git tree that of an accepted head, counts as

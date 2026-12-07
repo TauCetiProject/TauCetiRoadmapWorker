@@ -2094,7 +2094,7 @@ def test_an_acceptance_is_one_comment_with_the_approve_line_and_the_label(review
     summary = lane.finish(job, ctx, ws)
     [comment] = gh.comments
     lines = comment["body"].split("\n")
-    assert lines[0] == f"\U0001f916 AI review (codex, gpt-x) of {H1}" and lines[2] == "Verdict: APPROVE"
+    assert lines[0] == f"\U0001f916 AI review (codex, gpt-x) of {H1}" and lines[2] == "Verdict: APPROVE (roadmap `Foo`)"
     assert f"Reviewed head: {H1}" in lines[:6] and "the build succeeded with `sorry` as the only warning" in comment["body"]
     # The posted layout: a summary at the top, the details folded, the evidence left in the report.
     body = comment["body"]
@@ -2118,7 +2118,8 @@ def test_changes_asked_for_take_the_label_off(review_env):
     assert lane.check(job, ctx, ws) == []
     lane.finish(job, ctx, ws)
     [comment] = gh.comments
-    assert comment["body"].split("\n")[2] == "Verdict: CHANGES NEEDED" and "1. **F01** (P1)" in comment["body"]
+    assert comment["body"].split("\n")[2] == "Verdict: CHANGES NEEDED (roadmap `Foo`)"
+    assert "1. **F01** (P1)" in comment["body"]
     assert gh.labels == ["awaiting-author"]
 
 
@@ -2388,6 +2389,19 @@ def test_an_acceptance_labels_the_pull_request_only_once_its_other_folders_accep
     assert lane.update_label(job, ctx, 905, H1, "needs_changes") == "ai-found-no-errors removed" and gh.labels == []
 
 
+def test_the_verdict_line_names_the_roadmap_and_says_when_it_is_one_of_several(review_env):
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    job = new_job("PRREVIEW-CompactGroups~1", inputs=NESTED)
+    lane, ws = finished_ws(review_env / "nested", ctx, job, "needs_changes")
+    assert lane.comment_body(job, ctx, ws).split("\n")[2:5] == [
+        "Verdict: CHANGES NEEDED (roadmap `RepresentationTheory/CompactGroups`)",
+        "This review covers one of the 3 roadmaps this pull request changes; the pull request is accepted when each "
+        "of them is.", ""]
+    single = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "author", "name": "Foo"})
+    lane, ws = finished_ws(review_env / "single", ctx, single, "accepted")
+    assert lane.comment_body(single, ctx, ws).split("\n")[2:4] == ["Verdict: APPROVE (roadmap `Foo`)", ""]
+
+
 def test_a_pass_before_the_final_review_says_so_and_leaves_the_label_alone(review_env, monkeypatch):
     monkeypatch.setattr(lane_prreview.gitops, "git", lambda cwd, *args, **kw: H1 + "\n" if args[0] == "rev-parse" else "")
     gh = LabelGH()
@@ -2471,7 +2485,8 @@ def test_a_review_whose_run_stopped_after_its_comment_is_submitted_without_a_sec
     result = lane_for(job).run(job, ctx)
     assert result.status == "submitted", result.detail
     [comment] = rh.comments[905]
-    assert prreviews.prreview_marker(comment["body"])["head"] == head and "\nVerdict: APPROVE\n" in comment["body"]
+    assert prreviews.prreview_marker(comment["body"])["head"] == head
+    assert "\nVerdict: APPROVE (roadmap `Foo`)\n" in comment["body"]
     assert rh.labels == ["ai-found-no-errors"]
     [opened] = rh.opened
     assert "PRREVIEW-Foo~1" in opened["body"] and ctx.board.states == [(job.id, "submitted")]

@@ -1052,13 +1052,23 @@ The worker's own pushes (ports, repairs) still pass every rule, form included.
 
 The worker posts one comment on the pull request per folder, in the posted layout (the section on
 `reformat-reviews` below): the header lines (`🤖 AI review (<agent>, <model>) of <sha>`, then
-`Verdict: APPROVE` (an acceptance), `Verdict: CHANGES NEEDED` or `Verdict: REJECT`, `Reviewed head:
-<sha>`, `Roadmap folder: <path>/`), the report's `**Summary.**`, the findings, small corrections,
-format notes, questions for the author, questions for the human reviewers and source issues, one
-collapsed block of what was checked, and the `tauceti-roadmap-prreview` marker. The adversarial table
-and the provenance lines stay in the report on the board, where the lane checks them.
+``Verdict: APPROVE (roadmap `<Folder>`)`` (an acceptance), ``Verdict: CHANGES NEEDED (roadmap
+`<Folder>`)`` or ``Verdict: REJECT (roadmap `<Folder>`)``, `<Folder>` being the folder under the
+active directory (`RepresentationTheory/CompactGroups` for a nested one), and directly under it, on a
+pull request with several roadmap folders, `This review covers one of the <N> roadmaps this pull
+request changes; the pull request is accepted when each of them is.`; then `Reviewed head: <sha>`,
+`Roadmap folder: <path>/`), the report's `**Summary.**`, the findings, small corrections, format
+notes, questions for the author, questions for the human reviewers and source issues, one collapsed
+block of what was checked, and the `tauceti-roadmap-prreview` marker. The adversarial table and the
+provenance lines stay in the report on the board, where the lane checks them. Comments posted before
+the verdict line named its roadmap read `Verdict: APPROVE` alone; every reader takes both forms.
 An acceptance never reads as a review to answer; a review that asks for changes does, so on a pull
-request the board manages it brings a gate round like any other review. A pull request whose author
+request the board manages it brings a gate round like any other review. Only the latest AI review of
+each roadmap folder can wait for an answer (`replies.unanswered`; the folder is the one the marker's
+job names, else the `Roadmap folder:` line's): an earlier review of that folder is settled by the
+later one, but an acceptance of one folder settles nothing of another's, so a pull request whose
+other folders' reviews ask for changes stays `awaiting-author` until they are answered. A review
+without the marker counts for every folder, as before. A pull request whose author
 is the worker's operator is left to another operator, except under `[review] separation = "agent"`.
 
 A re-review of a repaired head (`rereview`) comes first: a worker takes it before every first
