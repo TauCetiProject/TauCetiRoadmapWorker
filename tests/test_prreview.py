@@ -2567,7 +2567,7 @@ def test_an_accepted_review_stands_with_a_completed_section_check_or_with_the_ch
     assert result.status == "submitted", result.detail
     assert gated == [required] and agents == [""]
     [comment] = rh.comments[905]
-    assert "\nVerdict: APPROVE\n" in comment["body"] and rh.labels == ["ai-found-no-errors"]
+    assert "\nVerdict: APPROVE (roadmap `Foo`)\n" in comment["body"] and rh.labels == ["ai-found-no-errors"]
 
 
 @needs_git
