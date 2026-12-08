@@ -1,4 +1,6 @@
 """A reviewer's cross-check that ends with a conditional settled phrase still asks for changes."""
+import time
+
 import pytest
 
 from tauceti_roadmap_worker import replies
@@ -67,6 +69,10 @@ def test_a_settled_note_stays_settled():
     "Once §2.10 is fixed, I would approve.",
     "I would approve once Thm. 2.1 is addressed.",
     "The boundary is clean once §2.10 is addressed.",
+    # a condition that asks for several repairs, coordinated, before or after the promise
+    "I would approve once §2.10 is addressed and the comments on Lemma 3.2 are resolved.",
+    "I would approve once §2.10 is addressed, the Needs line of §3 is fixed and the comments on Lemma 3.2 are resolved.",
+    "Once §2.10 is addressed and the comments on Lemma 3.2 about the missing hypothesis are resolved, I would approve.",
 ])
 def test_a_conditional_approval_that_states_an_error_is_an_unanswered_error(condition):
     body = f"The proof has a missing hypothesis. {condition}"
@@ -74,3 +80,15 @@ def test_a_conditional_approval_that_states_an_error_is_an_unanswered_error(cond
     assert not replies.settles(body)
     assert replies.wanted_label([event], {"carol"}, "1" * 40, markers=[], housekeeping=[], approvers=[])[0] == "awaiting-author"
     assert [e.ref for e, _why in replies.unanswered_errors([event], {"carol"}, [], [], ["missing hypothesis"])] == ["comment-1"]
+
+
+def test_a_coordinated_condition_ends_with_its_sentence():
+    condition = "I would approve once §2.10 is addressed and the comments on Lemma 3.2 are resolved."
+    assert replies.settles(condition + " The earlier findings are resolved.")
+    # A long run of coordinated repairs with no promise after it: once taken it is not split again, which
+    # took 1.6 s at six repairs and doubled the time with each repair after.
+    body = " ".join(f"If the bound in §2.{i} is addressed and the remark on Lemma {i}.1 is resolved or the proof is fixed, and"
+                    for i in range(7))
+    started = time.monotonic()
+    replies.settles(body)
+    assert time.monotonic() - started < 1

@@ -3109,6 +3109,10 @@ def sync_pr_reviews(ctx) -> list[str]:
         have = {w.id for w in wanted}
         wanted += [j for j in reviews if j.inputs.get("text_check") and j.state == "done" and j.id not in have
                    and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
+    if p.supplier_checks:       # and the reviews filed with gap suppliers, whose verdicts record what was read of them
+        have = {w.id for w in wanted}
+        wanted += [j for j in reviews if j.inputs.get("suppliers_read") and j.state == "done" and j.id not in have
+                   and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
     texts = prbatch.verdict_texts(ctx.gh, cfg.repositories.packages_repo(), [
         board.prreview_verdict_path(cfg.board.packages_dir, j) for j in wanted], batch)
     minor: dict[int, set[str]] = {}
@@ -3454,15 +3458,15 @@ def sync_pr_reviews(ctx) -> list[str]:
             inputs.update({"rereview": False, "dispute_rereview": True})
         inputs.update(extra)
         # The suppliers of the folder's declared gaps that are on the base branch now (`supplier_checks`):
-        # every round records them (`suppliers_read`), and its brief puts what the folder says of them in
-        # scope in whatever mode the lane then runs it (`lanes.prreview.supplier_scope`), so the record
-        # holds by construction. A review of the whole folder or of its change against the base reads all of
-        # them; an incremental re-review reads what changed since the round it follows, so it is told to
-        # read as well the suppliers that round did not record (`supplier_check`).
+        # every round is filed with them (`suppliers_read`), and its brief puts what the folder says of them
+        # in scope in whatever mode the lane then runs it (`lanes.prreview.supplier_scope`). A review of the
+        # whole folder or of its change against the base reads all of them; an incremental re-review reads
+        # what changed since the round it follows, so it is told to read as well the suppliers whose reading
+        # that round's verdict does not record (`supplier_check`, `supplier_records`).
         if on_now := merged_suppliers([leaf]).get(leaf):
             inputs["suppliers_read"] = on_now
             before = next((j for j in ours if j.id == inputs.get("previous_job")), None)
-            unread = set(on_now) - {str(s) for s in (before.inputs.get("suppliers_read") or [] if before else [])}
+            unread = set(on_now) - (supplier_records(ctx, [before], texts).get(before.id, set()) if before else set())
             if inputs["rereview"] and (unread or extra.get("supplier_check")):
                 inputs["supplier_check"] = sorted(unread | set(extra.get("supplier_check") or []))
         # A pass before the final review, or the final review after the passes: a full review on the
@@ -3733,11 +3737,27 @@ def gap_suppliers(ctx, names: list[str], batch: int, known: dict[str, set[str] |
                        and str(g.get("supplier") or "").strip().lower() not in ("", "none")}
 
 
-def suppliers_due(ours: list[Job], on_main: list[str], at: str, head: str) -> list[str]:
+def supplier_records(ctx, jobs: list[Job], texts: dict) -> dict[str, set[str]]:
+    """Job id -> the gap suppliers whose passages its review read, as the verdict records them
+    (`suppliers_read`, the worker's own record, `lanes.prreview.supplier_record`), for the finished
+    reviews among `jobs` filed with any. The job's inputs say only what the round was filed to read: a
+    worker whose build predates the record may have run it on a brief that named none of them, and its
+    verdict records none."""
+    out: dict[str, set[str]] = {}
+    for job in jobs:
+        if job.inputs.get("suppliers_read") and job.state == "done" and board.SUPERSEDED_LABEL not in job.labels:
+            got = (prreview_verdicts(ctx, job.name, [job], "", texts).get(job.id) or {}).get("suppliers_read")
+            out[job.id] = {str(s) for s in got} if isinstance(got, list) else set()
+    return out
+
+
+def suppliers_due(ours: list[Job], on_main: list[str], at: str, head: str, recorded: dict[str, set[str]]) -> list[str]:
     """The suppliers of a roadmap folder's declared gaps that are on the base branch (`on_main`) and that
-    no review read there in the files whose acceptance stands. Every round filed for a folder records the
-    gap suppliers on the base branch at that moment (`suppliers_read`), and its brief has it read what
-    the folder says of them, in whatever mode it runs (`lanes.prreview.supplier_scope`). A record counts
+    no review read there in the files whose acceptance stands. Every round filed for a folder is filed
+    with the gap suppliers on the base branch at that moment, and its brief has it read what the folder
+    says of them, in whatever mode it runs (`lanes.prreview.supplier_scope`); the worker that ran it
+    records them in its verdict (`recorded`, from `supplier_records`), and only that record counts: a
+    worker of an older build ran the round on a brief that named none. A record counts
     for the files its round read and no others: those of the head the folder's acceptance comes from
     (`at`) and those of the pull request's head now (`head`, a check filed there since). A review of
     another head does not count, whatever followed it: when a head restores the files of an earlier
@@ -3751,7 +3771,7 @@ def suppliers_due(ours: list[Job], on_main: list[str], at: str, head: str) -> li
     definitions could not be stated for want of that supplier, through a check of its text and two
     housekeeping pushes, until it merged."""
     heads = {str(h) for h in (at, head) if h}
-    read = {str(s) for h in heads for j in finished_reviews(ours, h) for s in j.inputs.get("suppliers_read") or []}
+    read = {s for h in heads for j in finished_reviews(ours, h) for s in recorded.get(j.id, ())}
     return sorted(set(on_main) - read)
 
 
@@ -3803,7 +3823,8 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
         rewrites = own_rewrites(ctx, mine, texts)
         for folder, at in heads.items():
             ours = [j for j in mine if board.prreview_folder(j) == folder]
-            merged = suppliers_due(ours, on_main.get(str(folder).rsplit("/", 1)[-1]) or [], at, head)
+            on = on_main.get(str(folder).rsplit("/", 1)[-1]) or []
+            merged = suppliers_due(ours, on, at, head, supplier_records(ctx, ours, texts)) if on else []
             read, reviewed = text_read(ctx, ours, at, head, digest, texts, rewrites)
             if merged:
                 ready.append((number, entry, folder, digest, mine,

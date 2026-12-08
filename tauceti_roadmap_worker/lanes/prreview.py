@@ -598,6 +598,16 @@ def scoped_suppliers(job: Job, mode: str) -> list[str]:
     return check if mode == "incremental" else sorted({*check, *(str(s) for s in job.inputs.get("suppliers_read") or [])})
 
 
+def supplier_record(job: Job) -> list[str]:
+    """The gap suppliers whose passages the folder at the round's head has been read against once the
+    round is done, which the worker records in its verdict (`suppliers_read`, `scrub_outputs`) and the
+    intake credits (`intake.supplier_records`): every one the job names, in any mode. A review of the
+    change or a full review reads them all (`scoped_suppliers`); an incremental re-review reads those
+    whose reading the round it follows did not record (`supplier_check`), and that round's record covers
+    the rest, the intake having filed it so (`file_round`)."""
+    return scoped_suppliers(job, "full")
+
+
 def supplier_scope(job: Job, extra: dict, mode: str) -> str:
     """What the gap suppliers on the base branch add to the brief's MODE, so that a round reads what its
     job records (`inputs.suppliers_read`, `intake.suppliers_due`) in the mode it actually runs in. A
@@ -1682,7 +1692,9 @@ class PRReviewLane(Lane):
         (`standing_deferred`), and `text` is the digest of the pull request's text the review read
         (`summary.text_digest`), from which the intake files a check round for an accepted head whose
         text has changed since, or whose verdict records none. `rewrote` is the worker's too
-        (`close_round`): the intake counts the write it names as read."""
+        (`close_round`): the intake counts the write it names as read. So is `suppliers_read`
+        (`supplier_record`), the gap suppliers this build's brief had the review read, which a worker of an
+        older build does not write: the intake counts a supplier as read only from it."""
         changed = super().scrub_outputs(job, ctx, ws)
         path = self.verdict_file(job, ctx, ws)
         if path.is_file():
@@ -1704,6 +1716,9 @@ class PRReviewLane(Lane):
                 review.pop("rewrote", None)
                 if ws.extra.get("pr_text_digest"):
                     review["text"] = ws.extra["pr_text_digest"]
+                review.pop("suppliers_read", None)
+                if suppliers := supplier_record(job):
+                    review["suppliers_read"] = suppliers
                 if json.dumps(review, sort_keys=True) != before:
                     clean = json.dumps(data, indent=1, ensure_ascii=False) + "\n"
             if clean != text:

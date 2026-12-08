@@ -894,14 +894,18 @@ branch: its files did not change, so its acceptance carries, while what it says 
 contracts, the section numbers, what `Suggested.lean` calls not statable for want of the supplier's
 carriers) was written against a design. With the setting on:
 
-- Every round filed for a folder records the suppliers of its gaps (the `gaps` of `design/plan.json`
-  on the board's main, `intake.gap_suppliers`) that are on the base branch at that moment, as
-  `suppliers_read`, and its brief has it read what the folder says of them in the mode the lane then
-  runs it in (`lanes.prreview.supplier_scope`): a full review and a review of the change against the
-  base read all of them, the second being told that those passages are changed text; an incremental
-  re-review reads what changed since the round it follows, and is told to read as well the suppliers
-  that round did not record (`supplier_check`). The record is true whatever mode is chosen, because
-  the brief is written from it.
+- Every round filed for a folder is filed with the suppliers of its gaps (the `gaps` of
+  `design/plan.json` on the board's main, `intake.gap_suppliers`) that are on the base branch at that
+  moment, as `suppliers_read`, and its brief has it read what the folder says of them in the mode the
+  lane then runs it in (`lanes.prreview.supplier_scope`): a full review and a review of the change
+  against the base read all of them, the second being told that those passages are changed text; an
+  incremental re-review reads what changed since the round it follows, and is told to read as well
+  the suppliers that round's verdict does not record (`supplier_check`).
+- The worker that runs the round records them in its verdict (`suppliers_read`,
+  `lanes.prreview.supplier_record`, written by the worker and never taken from the agent), and only
+  that record counts. A worker whose build predates it runs the round on a brief that names no
+  supplier and records none, so during a rolling upgrade a supplier check it finishes leaves the
+  supplier due.
 - An accepted folder is due for the check round above when a gap supplier on the base branch has no
   such record at the head its acceptance comes from or at the head now (`intake.suppliers_due`): the
   supplier merged after those rounds were filed, or they predate the record. Only a finished round's

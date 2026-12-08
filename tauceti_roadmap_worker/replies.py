@@ -56,20 +56,27 @@ CHANGES = re.compile(
 # One character of a clause, which runs to the end of its sentence: a dot inside a locator ("§2.10",
 # "Lemma 2.1") or after a locator's abbreviation ("Thm. 3", "p. 12") ends no sentence.
 CLAUSE = r"(?:\b(?:thm|lem|prop|cor|defn?|rem|sec|eqn?|ex|fig|ch|pp?|cf|resp|e\.g|i\.e)\.|\.(?=\w)|[^.;:!?\n])"
+CONJUNCTION = r"\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b"
+DONE = (r"\b(?:(?:are|is|has been|have been|gets?|being) (?:fully )?(?:addressed|resolved|fixed|repaired|done|made|applied)"
+        r"|comments? (?:addressed|resolved))")
+PROMISE = r"\b(?:would|will|can) approve\b"
 # A settled phrase inside a condition ("the boundary is clean once item 3 is addressed", "I would approve
-# when these are resolved") says what is still asked for, not that it was done: it settles nothing.
-CONDITIONAL = re.compile(
-    r"\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b" + CLAUSE + r"{0,80}?"
-    r"\b(?:(?:are|is|has been|have been|gets?|being) (?:fully )?(?:addressed|resolved|fixed|repaired|done|made|applied)"
-    r"|comments? (?:addressed|resolved))", re.IGNORECASE)
+# when these are resolved") says what is still asked for, not that it was done: it settles nothing. The
+# condition runs on through each repair coordinated with the first in its sentence ("once §2.10 is
+# addressed and the comments on Lemma 3.2 are resolved"). The run of repairs is atomic: once it has taken
+# all it can, it is not split again, or a long run with no promise after it backtracks exponentially.
+CONDITION = (CONJUNCTION + CLAUSE + r"{0,80}?" + DONE
+             + r"(?>(?:" + CLAUSE + r"{0,40}?\b(?:and|or|nor)\b" + CLAUSE + r"{0,80}?" + DONE + r")*)")
+CONDITIONAL = re.compile(CONDITION, re.IGNORECASE)
 # An approval promised on a condition is not an approval, whichever comes first in the sentence. When the
 # promise comes first ("I would approve once …") only the promise is matched: the conjunction stays for
 # `CONDITIONAL`, which removes the condition after it. When the condition comes first ("If the second
-# bullet is fixed, I would approve") the clause is matched from its conjunction to the promise.
+# bullet is fixed, I would approve") the clause is matched from its conjunction to the promise, through
+# the whole condition however long its coordinated repairs make it.
 CONDITIONAL_APPROVAL = re.compile(
-    r"\b(?:would|will|can) approve\b(?=" + CLAUSE + r"{0,40}?\b(?:once|until|after|when|if|provided|as soon as|assuming)\b)"
-    r"|\b(?:once|until|after|when|if|provided(?: that)?|as soon as|assuming)\b" + CLAUSE + r"{0,80}?"
-    r"\b(?:would|will|can) approve\b",
+    PROMISE + r"(?=" + CLAUSE + r"{0,40}?" + CONJUNCTION + r")"
+    r"|" + CONJUNCTION + CLAUSE + r"{0,80}?" + PROMISE
+    + r"|" + CONDITION + CLAUSE + r"{0,40}?" + PROMISE,
     re.IGNORECASE)
 SETTLED = re.compile(
     r"[Nn]o further change|ready for manual approval|recommend(?:ing)? manual (?:content )?approval|accepted all|"
