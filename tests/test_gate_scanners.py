@@ -1,10 +1,11 @@
 import re
 import textwrap
 
-from tauceti_roadmap_worker import gates, overlaps
+from tauceti_roadmap_worker import gates, overlaps, sectiontags
 from tauceti_roadmap_worker.gates import GateOptions, scan_folder
 
 from .fakes import example_config
+from .test_sectiontags import tagged
 
 CLEAN_README = textwrap.dedent("""\
     # Roadmap: toy groups
@@ -339,6 +340,24 @@ def test_layer_ids():
     assert r.counts["layer-ids"] == 1 and not r.ok, r.details
 
 
+def test_the_scanners_read_a_tagged_readme_as_its_untagged_twin():
+    # Rows 1, 11 and 12 of the readers' study: a layer heading with no title (`## Layer 2<a id=...></a>` was a
+    # `layer-ids` hit), a title that keeps the anchor, the targets quoted in a brief's sample, every anchor
+    # counted as residue.
+    plain = (CLEAN_README.replace("Mathlib `Nat.card`.", "Mathlib `Nat.card`; OldGroups §1.2 (dropped).")
+             + "\n## Layer 2\n\n### 2.1 Indices\n\nAs in ToyRings §3.1.\n\n**2.2 A bold target.** Its statement.\n")
+    text = tagged(plain)
+    assert text.count("<a id=") == 5 and '## Layer 2<a id="' in text
+    options = opts(dropped_names=["OldGroups"], order=["Toy", "ToyRings"], sibling_readmes={"ToyRings": "# R\n"})
+    a, b = scan_folder("Toy", plain, CLEAN_LEAN, options), scan_folder("Toy", text, CLEAN_LEAN, options)
+    assert b.counts == a.counts and b.details == a.details              # the same hits, at the same lines
+    assert a.counts["dropped"] == 1 and a.counts["residue"] == 0 and a.counts["layer-ids"] == 0
+    assert gates.readme_layers(text) == gates.readme_layers(plain) == [("Layer 1", "Layer 1: orders", 5),
+                                                                        ("Layer 2", "Layer 2", 19)]
+    assert gates.readme_targets(text) == gates.readme_targets(plain) == ["1.1 The order", "2.1 Indices"]
+    assert gates.scan_target_ids(text) == gates.scan_target_ids(plain) == []
+
+
 def test_gate_runs_depcheck_when_order_given():
     readme = CLEAN_README + "\n*Needs:* Later §2.\n"
     sib = {"Later": "# Roadmap: later\n"}
@@ -445,6 +464,66 @@ def test_an_anchor_tag_another_roadmap_links_to_is_kept():
     assert gates.strip_anchors(readme).removed == 5                                    # without the links: every tag
     opts = gates.GateOptions(open_readmes=others)
     assert [h.line for h in gates.scan_folder("Alpha", readme, "import Mathlib\n", opts).details["residue"]] == [9, 13, 17, 20]
+
+
+TAGGED_ANCHORS = textwrap.dedent("""\
+    # Roadmap: Alpha
+
+    <a id="a2-schemes"></a>
+
+    ## Layer 2: Schemes<a id="3bcdfg"></a>
+
+    ### 2.1 Points<a id="4cdfgh"></a>
+
+    **2.2 A bold unit.**<a id="5dfghj"></a> Its statement, as in Beta §1.9 and Layer 2.
+    A stray <a id="stray"></a> anchor, and a [link](#3bcdfg) to a tag.
+    """)
+
+
+def test_a_section_tag_is_not_residue_and_the_kept_anchor_rule_is_unchanged():
+    linked = frozenset({"a2-schemes"})
+    # The section tags' anchors are not counted; the stray anchor is, and so is the kept anchor line when no
+    # other roadmap links to it.
+    assert [h.line for h in gates.scan_process_residue(TAGGED_ANCHORS, linked)] == [10]
+    assert [h.line for h in gates.scan_process_residue(TAGGED_ANCHORS)] == [3, 10]
+    # An anchor whose id is not of the tag's syntax stays residue wherever it stands, glued or not.
+    for anchor in ('<a id="layer-2"></a>', '<a id="3BCDFG"></a>', '<a id="3bcdfg1"></a>', '<a id="3bcdf"></a>'):
+        assert len(gates.scan_process_residue(f"## Layer 2: Schemes{anchor}\n")) == 1
+    # The gate reads the README without its tags: the same counts as the untagged twin's.
+    plain = sectiontags.strip_tags(TAGGED_ANCHORS)
+    opts = gates.GateOptions(open_readmes=[("main", "Beta", "[x](../Alpha/README.md#a2-schemes)")])
+    assert scan_folder("Alpha", TAGGED_ANCHORS, CLEAN_LEAN, opts).counts == scan_folder("Alpha", plain, CLEAN_LEAN, opts).counts
+    assert scan_folder("Alpha", TAGGED_ANCHORS, CLEAN_LEAN, opts).counts["residue"] == 1
+
+
+def test_strip_anchors_keeps_section_tags_and_links_to_a_tag():
+    fixed = gates.strip_anchors(TAGGED_ANCHORS)
+    assert fixed.removed == 2 and fixed.unresolved == []         # the kept-anchor line (nobody links) and the stray one
+    assert fixed.text == TAGGED_ANCHORS.replace('<a id="a2-schemes"></a>\n\n', "").replace(' <a id="stray"></a>', "")
+    assert "[link](#3bcdfg)" in fixed.text and fixed.rewritten == 0    # no tag pointed at a heading slug
+    # with the link another roadmap makes, the old id stays too, and a README of section tags alone is untouched
+    assert gates.strip_anchors(TAGGED_ANCHORS, frozenset({"a2-schemes"})).text == TAGGED_ANCHORS.replace(
+        ' <a id="stray"></a>', "")
+    only_tags = TAGGED_ANCHORS.replace('<a id="a2-schemes"></a>\n\n', "").replace(' <a id="stray"></a>', "")
+    untouched = gates.strip_anchors(only_tags)
+    assert untouched.text == only_tags and untouched.removed == 0
+
+
+def test_an_old_anchor_beside_a_tag_anchor_is_repaired_as_before():
+    # A legacy anchor on a line of anchors before a heading goes, and a link to it points at that heading, as it
+    # did before section tags; the misplaced tag anchor beside it stays, and so does its line.
+    readme = ("# Roadmap: Alpha\n\n[it](#sec-1) and [the tag](#7k2qxm).\n\n"
+              '<a id="sec-1"></a><a id="7k2qxm"></a>\n## Layer 1: Rings\n\nText.\n')
+    plain = readme.replace('<a id="7k2qxm"></a>', "")
+    fixed, before = gates.strip_anchors(readme), gates.strip_anchors(plain)
+    assert "[it](#layer-1-rings)" in fixed.text and "[it](#layer-1-rings)" in before.text
+    assert fixed.text == ("# Roadmap: Alpha\n\n[it](#layer-1-rings) and [the tag](#7k2qxm).\n\n"
+                          '<a id="7k2qxm"></a>\n## Layer 1: Rings\n\nText.\n')
+    assert (fixed.removed, fixed.rewritten, fixed.unresolved) == (before.removed, before.rewritten, []) == (1, 1, [])
+    # An old anchor on a line of its own, then a tag anchor on the next: the old one still marks the next heading.
+    readme = '# Roadmap: Alpha\n\n<a id="sec-1"></a>\n<a id="7k2qxm"></a>\n\n## Layer 1: Rings\n\n[it](#sec-1)\n'
+    fixed = gates.strip_anchors(readme)
+    assert "[it](#layer-1-rings)" in fixed.text and '\n<a id="7k2qxm"></a>\n\n## Layer 1' in fixed.text
 
 
 def test_target_ids():

@@ -51,7 +51,8 @@ act on it):
   or item of the README on main keeps its id and its subject whether or not another roadmap cites
   it (the section on the roadmap as a record), so an old → new numbering ("Layer 1.5 is now §1.3")
   never replaces it. A heading whose words change while its id and subject stay keeps its old
-  anchor as a line `<a id="old-anchor"></a>` before it, for the roadmaps that link to it. A roadmap
+  anchor as a line `<a id="old-anchor"></a>` before it, for the roadmaps that link to it (a section
+  tag glued to the heading stays where it is). A roadmap
   on main that cites a dropped id breaks at the merge;
 - another open pull request that changes this roadmap: when the heads conflict, or the two change
   the same targets differently, one is rebased on the other before either merges; say which, and do

@@ -416,6 +416,16 @@ class PRReview:
     # settlement of the earlier head stands, no review is filed, and the pull request gets one
     # housekeeping note saying that only the order of the sections changed.
     carry_layout: bool = True
+    # Section tags understood (`sectiontags`: anchors `<a id="7k2qxm"></a>` on the units of a README).
+    # On, three rules apply: a roadmap folder whose whole change against the merge base is anchors added to
+    # its README's units (or moved with them, none removed) is not reviewed, when no review round of the
+    # present head names it and every file of the pull request lies in a folder of its plan
+    # (`intake.tags_only_folders`: a README read per such folder, and a merge base per head, both cached by
+    # commit); with `carry_layout`, an acceptance carries across such a change (kind "tags"); and
+    # `overlaps` takes a head whose README changed so as no revision. Off: none of them runs and none of
+    # their reads is made; a README that carries tags is still read without them by every parser, its
+    # anchors are no residue, and the writers keep them.
+    tags_only: bool = False
     # A layout request (`layout --ask`: a comment asking an author outside the pool to bring the READMEs
     # of a pull request into the README layout) keeps `label` off the pull request while a README at its
     # head lacks one of these kinds of what was asked: "overview" (the opening begins `**Summary.**`),

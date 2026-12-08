@@ -16,6 +16,9 @@ the same opening and the same sections, in any order.
 Only the three headings the brief names move, matched exactly (whatever their case): a heading that
 mixes them with other matter ("Scope and conventions") stays where its author put it, since moving it
 would move the conventions too.
+
+A section tag's anchor (`sectiontags`) is part of its heading's line, so it moves with its section; a
+heading is matched without it (`title_key`).
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass
+
+from . import sectiontags
 
 H2 = re.compile(r"^ {0,3}##(?:[ \t]+(?P<text>.*?))?(?:[ \t]+#+)?[ \t]*$")
 H1 = re.compile(r"^ {0,3}#(?:[ \t]+.*)?$")
@@ -49,9 +54,9 @@ class Part:
 
 
 def title_key(text: str) -> str:
-    """A heading's text as the reordering matches it: lower case, emphasis and a trailing colon or
-    full stop dropped, spaces folded."""
-    text = re.sub(r"[*_`]", "", text or "").strip().rstrip(":.").strip()
+    """A heading's text as the reordering matches it: lower case, emphasis, a section tag's anchor and
+    a trailing colon or full stop dropped, spaces folded."""
+    text = re.sub(r"[*_`]", "", sectiontags.strip_tags(text or "")).strip().rstrip(":.").strip()
     return " ".join(text.lower().split())
 
 
@@ -269,12 +274,15 @@ def rewrite_problems(old: str, new: str) -> list[str]:
     opening, (b) the order of the top-level sections, (c) a `## How to read the build` section gone
     whole (folded into the opening), (d) direction-word swaps (`SWAPS`) inside the sections that move
     (`MOVED`). The title stays, the opening opens with `**Summary.**`, and every other section is the
-    same byte for byte (the blank lines between sections aside)."""
+    same byte for byte (the blank lines between sections aside). The section tags' anchors are the same
+    (`sectiontags`): a pass never adds, drops or changes one, a guide it folds included."""
     try:
         a, b = parts(old), parts(new)
     except LayoutError as exc:
         return [f"not readable as sections: {exc}"]
     problems = []
+    if Counter(sectiontags.tags(old)) != Counter(sectiontags.tags(new)):
+        problems.append("the section tags changed (an anchor `<a id=\"...\"></a>` added, dropped or changed)")
     if split_opening(old)[0] != split_opening(new)[0]:
         problems.append("the title changed")
     if not split_opening(new)[1].startswith("**Summary.**"):

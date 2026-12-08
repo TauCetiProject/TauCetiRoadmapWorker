@@ -41,7 +41,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from . import gitops
+from . import gitops, sectiontags
 
 
 def git(cwd, *args: str, check: bool = True) -> str:
@@ -270,6 +270,7 @@ def refresh(gh, cfg, *, force: bool = False, now: dt.datetime | None = None, any
     with _lock(state):
         current = load(state)
         if not force and current.get("repo") == repo and age(current, now) < max_age:
+            current["tags_only"] = bool(cfg.prreview.tags_only)
             return current
         # GitHub first: nothing is cloned when it cannot be read
         aggregates: list[dict] = []
@@ -309,7 +310,9 @@ def refresh(gh, cfg, *, force: bool = False, now: dt.datetime | None = None, any
         index = {"at": (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"), "repo": repo, "branch": branch,
                  "main": git(mirror(state), "rev-parse", _main_ref(branch)).strip(), "dirs": list(dirs),
                  "main_roadmaps": sorted(on_main), "main_folders": on_main, "prs": prs,
-                 "unfetched": sorted(unfetched)}
+                 "unfetched": sorted(unfetched),
+                 # `[prreview] tags_only` as it was when the index was built (`overlaps._changes` reads it)
+                 "tags_only": bool(cfg.prreview.tags_only)}
         if aggregates:
             index["aggregates"] = aggregates
         tmp = index_path(state).with_suffix(".tmp")
@@ -536,7 +539,9 @@ def _enumerated(text: str, parent: str, n: int) -> bool:
 
 def citation_problems(state: Path, index: dict, readme: str, own: str = "") -> list[str]:
     """`<line>: <citation>: <why>` for each cross-roadmap citation of `readme` found nowhere (a roadmap
-    only an aggregate carries is found, at the aggregate's head)."""
+    only an aggregate carries is found, at the aggregate's head). `readme` and the cited texts are read
+    without their section tags (`sectiontags.strip_tags`): the line numbers are the file's."""
+    readme = sectiontags.strip_tags(readme or "")
     known = _carried(index) | {n for p in index.get("aggregates", []) for n in p["roadmaps"]}
     cite = cite_pattern(known)
     unknown = re.compile(r"(?<![\w./])(" + CAMEL + r")" + CITE_TAIL)
@@ -558,7 +563,8 @@ def citation_problems(state: Path, index: dict, readme: str, own: str = "") -> l
                 continue
             seen.add((name, token))
             if name not in texts:
-                texts[name] = [(label, read(state, index, ref, name)) for label, ref in sources_for(index, name)]
+                texts[name] = [(label, sectiontags.strip_tags(read(state, index, ref, name) or ""))
+                               for label, ref in sources_for(index, name)]
             where = texts[name]
             if any(present(text, token, layer=layer) for _label, text in where):
                 continue

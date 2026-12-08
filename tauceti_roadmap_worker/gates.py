@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import depgraph, sections
+from . import depgraph, sections, sectiontags
 from .board import NAME_RE
 
 
@@ -581,9 +581,16 @@ PROCESS_WORDS = (r"\(removed\)|\b(?:explorer'?s?|sources?|handoff|hand-off|revie
 
 def scan_process_residue(readme: str, linked: frozenset[str] = frozenset()) -> list[Hit]:
     """Process words, and `<a id=` anchor tags other than the ones that keep a link working
-    (`kept_anchor_lines`; `linked`: the fragments by which other roadmaps link to this README)."""
+    (`kept_anchor_lines`; `linked`: the fragments by which other roadmaps link to this README). A
+    section tag's anchor (`sectiontags.TAG_ANCHOR`, `<a id="7k2qxm"></a>`) is a permanent identifier,
+    not residue."""
     kept = kept_anchor_lines(readme, linked)
-    tags = [h for h in _hits(r"<a id=", readme, re.IGNORECASE) if h.line - 1 not in kept]
+    tagged = {m.start() for m in sectiontags.TAG_ANCHOR.finditer(readme)}
+    lines, tags = readme.split("\n"), []
+    for m in re.finditer(r"<a id=", readme, re.IGNORECASE):
+        line = readme.count("\n", 0, m.start()) + 1
+        if m.start() not in tagged and line - 1 not in kept:
+            tags.append(Hit(line, lines[line - 1].strip()[:160]))
     return sorted(_hits(PROCESS_WORDS, readme, re.I) + tags, key=lambda h: h.line)
 
 
@@ -598,6 +605,10 @@ def scan_process_residue(readme: str, linked: frozenset[str] = frozenset()) -> l
 # links to. Without it the link opens the README at its top; with it the revision that renames the
 # heading breaks no link and asks nothing of the roadmap that links (`overlaps.anchors` counts the tag,
 # so the overlap check no longer reports the anchor as dropped).
+#
+# A section tag's anchor (`sectiontags`: `<a id="7k2qxm"></a>` glued to a unit's heading or bold label) is
+# not residue either: it is a permanent identifier. The repair leaves it, and every link to it, as they
+# are, and treats every other anchor as it did before section tags.
 
 ANCHOR_TAG = re.compile(r"""<a\s+(?:id|name)\s*=\s*(["'])(?P<id>[^"'<>]*)\1\s*>(?P<body>[^<]*)</a>""", re.IGNORECASE)
 ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(?P<text>.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -661,7 +672,7 @@ def kept_anchor_lines(readme: str, linked: frozenset[str]) -> set[int]:
     its GitHub id, and a link another roadmap makes to that id then opens the README at its top. A line
     that is exactly `<a id="old-id"></a>`, outside fenced code, keeps the link: it stays when another
     roadmap links to that id (`linked`) and no heading of this README has the id as its own slug. Every
-    other anchor tag is residue (`strip_anchors` removes it)."""
+    other anchor tag but a section tag's (`sectiontags`) is residue (`strip_anchors` removes it)."""
     if not linked or "<a " not in readme:
         return set()
     lines, fenced, found = readme.split("\n"), "", []
@@ -691,9 +702,12 @@ def kept_anchor_lines(readme: str, linked: frozenset[str]) -> set[int]:
 def drop_anchor_tags(line: str) -> str:
     """The line without its anchor tags: a tag wrapping text leaves the text; an empty tag goes, with
     the space after it when a space (or the line's start) precedes it, so that `a <tag> b` reads
-    `a b` and `### <tag>0.1` reads `### 0.1`."""
+    `a b` and `### <tag>0.1` reads `### 0.1`. A section tag's anchor (`sectiontags.is_tag_anchor`)
+    stays where it is."""
     out, last = [], 0
     for m in ANCHOR_TAG.finditer(line):
+        if sectiontags.is_tag_anchor(m.group(0)):
+            continue
         out.append(line[last:m.start()])
         end = m.end()
         if m.group("body"):
@@ -729,7 +743,9 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
     on the tag's line, else the next heading when only blank lines or other tags come between, else
     the heading of the section the tag stands in. Headings are ATX headings outside fenced code;
     slugs are de-duplicated as GitHub does (`-1`, `-2`, ...). A line that held only tags goes, with a
-    blank line after it when one also precedes it."""
+    blank line after it when one also precedes it. A section tag's anchor (`sectiontags`) stays, with
+    every link to it; a line left holding section-tag anchors alone stays too, and counts for the other
+    tags as a line of tags (they mark the next heading), as it did before section tags."""
     lines, out, fenced = (readme or "").split("\n"), [], ""
     slugs: list[str] = []
     seen: dict[str, int] = {}
@@ -755,13 +771,18 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
             fenced = "" if fence and fence.group(1)[0] == fenced[0] and len(fence.group(1)) >= len(fenced) else fenced
         elif fence:
             fenced = fence.group(1)
-        ids = [m.group("id") for m in ANCHOR_TAG.finditer(line)]
+        ids = [m.group("id") for m in ANCHOR_TAG.finditer(line) if not sectiontags.is_tag_anchor(m.group(0))]
         if ids:
             removed += len(ids)
             line = drop_anchor_tags(line)
         if ids and not line.strip():
             waiting += ids
             drop_blank = bool(out) and not out[-1].strip()
+            continue
+        if line.strip() and not sectiontags.strip_tags(line).strip():
+            waiting += ids              # section-tag anchors alone: the line stays, the others wait as before
+            out.append(line)
+            drop_blank = False
             continue
         if drop_blank and not line.strip():
             drop_blank = False
@@ -785,7 +806,7 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
     if not removed:
         return AnchorRepair(readme)
 
-    known, rewritten, unresolved = set(slugs), 0, []
+    known, rewritten, unresolved = set(slugs) | set(sectiontags.tags(text)), 0, []     # (a link to a tag stays)
 
     def relink(m: re.Match) -> str:
         nonlocal rewritten
@@ -839,7 +860,9 @@ _BARE_LAYER_ID = re.compile(r"\A(?:(?:Layer|Lane|Part|Stage|Milestone) [A-Za-z0-
 def readme_layers(readme: str) -> list[tuple[str, str, int]]:
     """(id, title, line) of each layer of a README as the progress tools read them (`_LAYER_FORMS`),
     in order, the first heading of each id only: `## Layer 2: Rings (p odd)` is ("Layer 2", "Layer 2:
-    Rings", its line). The coverage block of a roadmap's STATUS.md is keyed by these ids."""
+    Rings", its line). The coverage block of a roadmap's STATUS.md is keyed by these ids. Read without
+    section tags (`sectiontags.strip_tags`): a tag's anchor is no part of a title."""
+    readme = sectiontags.strip_tags(readme or "")
     found = next((ms for ms in (list(rx.finditer(readme)) for rx in _LAYER_FORMS) if ms), [])
     out, seen = [], set()
     for m in found:
@@ -899,7 +922,8 @@ def readme_targets(readme: str) -> list[str]:
     """The targets of a README in TauCetiRoadmap form: the `### k.n` subsections of its layers (the
     README-shape brief), else the bold target names that open paragraphs inside its layers. Bold
     names outside the layers (a consumer named under `## Downstream consumers`) are not targets. A
-    README with no `## Layer` sections is read whole."""
+    README with no `## Layer` sections is read whole. Read without section tags
+    (`sectiontags.strip_tags`): a tag's anchor is no part of a target."""
     def scan(lines: list[str]) -> list[str]:
         subs, bold, fenced = [], [], False
         for line in lines:
@@ -912,7 +936,7 @@ def readme_targets(readme: str) -> list[str]:
             elif (m := TARGET_HEADING.match(line)) and not m.group(1).startswith(NOT_TARGETS):
                 bold.append(m.group(1).strip().rstrip("."))
         return subs or bold
-    lines, layered, inside = (readme or "").splitlines(), [], False
+    lines, layered, inside = sectiontags.strip_tags(readme or "").splitlines(), [], False
     for line in lines:
         if line.startswith("## "):
             inside = line.startswith("## Layer")
@@ -1152,7 +1176,10 @@ class GateOptions:
 
 
 def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateResult:
-    """Every text scanner on one roadmap's README and Suggested.lean (no git, no build)."""
+    """Every text scanner on one roadmap's README and Suggested.lean (no git, no build). The README is
+    read without its section tags (`sectiontags.strip_tags`): every count is its untagged twin's, and
+    every line number of a hit is the file's."""
+    readme = sectiontags.strip_tags(readme or "")
     r = GateResult(name)
     r.add("set_option", scan_set_option(lean))
     r.add("blob", scan_blob_links(readme, opts.content_repo))
@@ -1202,13 +1229,16 @@ GATE_RULES = {
              "Unicode, or put it in a code span",
     "tex": "no TeX-only syntax (`_{`, `^{`, `\\frac`, `\\mathbb`, `\\sum`, ...) outside code spans and code blocks, "
            "headings included: write it in Unicode or put it in a code span, saying the same mathematics; a heading "
-           "you change gets a new slug, so update the internal links `](#...)` that point at it",
+           "you change gets a new slug, so update the internal links `](#...)` that point at it (a section tag's "
+           "anchor glued to the heading stays on it)",
     "prnum": "no pull-request numbers in the README",
     "sorry-data": "no `sorry` in the body of a `def`, `abbrev`, `instance` or `opaque`",
     "sorry-examples": "every `example` is proved: an admitted example tests nothing",
     "residue": "no process residue: in the README none of `(removed)`, packet, checkpoint, handoff, lean-check, "
-               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags (except a line `<a id=\"old-id\"></a>` "
-               "before a renamed heading whose old id another roadmap links to), TODO, XXX, bold job numbers like "
+               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags (except a section tag's anchor "
+               "`<a id=\"7k2qxm\"></a>` glued to a unit's heading or bold label, which stays, and a line "
+               "`<a id=\"old-id\"></a>` before a renamed heading whose old id another roadmap links to), TODO, XXX, "
+               "bold job numbers like "
                "`**T123**`, job id, review round; in Suggested.lean no `#print axioms`, `#eval`, `#synth`, `lemma`, "
                "`: True :=` or `: Prop := sorry`",
     "private-paths": "no machine paths (home directories, temporary folders) in the README or Suggested.lean",

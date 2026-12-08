@@ -242,6 +242,9 @@ def test_the_label_rule_reads_the_verdicts_it_needs_in_one_query(monkeypatch):
             if "object(expression:" not in query:
                 return super().graphql(query, **variables)
             self.blob_queries += 1
+            heads = re.findall(r'(b\d+): object\(expression: "[0-9a-f]{40}:[^"]+/README\.md"\)', query)
+            if heads:                       # the heads' READMEs, read for section tags: these carry none
+                return {"repository": {alias: {"text": "# Roadmap\n", "isTruncated": False} for alias in heads}}
             paths = re.findall(r'f\d+: object\(expression: "main:([^"]+)"\)', query)
             return {"repository": {f"f{i}": {"text": self.files[p]} if p in self.files else None
                                    for i, p in enumerate(paths)}}
@@ -262,6 +265,18 @@ def test_the_label_rule_reads_the_verdicts_it_needs_in_one_query(monkeypatch):
     gh = VerdictGH(nodes, files=files)
     intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), operator="bot", dry_run=False))
     assert (gh.blob_queries, gh.raw_reads) == (0, 3)
+    # With `[prreview] tags_only`: nothing more here, since every folder has a review of the present head and so
+    # stays planned without a read. Without those reviews the plan reads the three heads' READMEs, each the one
+    # change of its folder, for the anchors of section tags (`intake.tags_only_folders`; none here, so nothing
+    # more is read), in one GraphQL query whatever `graphql_batch` says: `prbatch.blob_texts` asks GraphQL for
+    # four pairs a query at least.
+    cfg.prreview.tags_only = True
+    for batch, reviewed, counts in ((15, jobs, (1, 0)), (0, jobs, (0, 3)), (15, [], (1, 0)), (0, [], (1, 0))):
+        cfg.board.graphql_batch = batch
+        gh = VerdictGH(nodes, files=files)
+        intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(reviewed)), operator="bot",
+                                               dry_run=False))
+        assert (gh.blob_queries, gh.raw_reads) == counts, (batch, len(reviewed))
 
 
 def test_the_batch_size_is_configurable_and_never_negative():
@@ -575,3 +590,34 @@ def test_a_board_run_reads_git_objects_through_the_cache_in_its_state_directory(
     assert cli.board_cmd(args) == 0
     assert capsys.readouterr().out.splitlines() == ["GitHub API calls this run: 1 (rate limit not readable)"]
     assert len(gh.queries) == 3
+
+
+def test_merge_bases_are_read_once_per_head_and_kept_in_the_object_cache(tmp_path):
+    head, other, base = "a" * 40, "c" * 40, "b" * 40
+
+    class CompareGH:
+        def __init__(self):
+            self.asked = []
+
+        def api(self, path, paginate=False):
+            self.asked.append(path)
+            if path.endswith(f"...{head}"):
+                return {"merge_base_commit": {"sha": base}, "files": []}
+            raise GHError(f"GET {path}: 404")
+    gh = CompareGH()
+    assert prbatch.merge_bases(gh, "o/r", "main", [head, other, ""]) == {head: base}
+    assert sorted(gh.asked) == [f"repos/o/r/compare/main...{head}", f"repos/o/r/compare/main...{other}"]
+    prbatch.use_cache(tmp_path / "git-objects.sqlite")
+    try:
+        assert prbatch.merge_bases(gh, "o/r", "main", [head]) == {head: base}
+        gh.asked = []
+        assert prbatch.merge_bases(gh, "o/r", "main", [head, other]) == {head: base}
+        assert gh.asked == [f"repos/o/r/compare/main...{other}"]       # the head's base from the cache; none kept for a 404
+        # a merge base answered from the cache is not written again
+        written = []
+        cache = prbatch._cache
+        real_put, cache.put = cache.put, lambda kind, repo, answers: written.append(dict(answers))
+        assert prbatch.merge_bases(gh, "o/r", "main", [head]) == {head: base} and written == [{}]
+        cache.put = real_put
+    finally:
+        prbatch.use_cache(None)

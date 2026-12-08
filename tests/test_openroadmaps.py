@@ -9,6 +9,8 @@ import pytest
 from tauceti_roadmap_worker import cli, config, gitops, openroadmaps
 from tauceti_roadmap_worker.paths import HERE
 
+from .test_sectiontags import tagged
+
 pytestmark = pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
                                 reason="needs git")
 
@@ -175,6 +177,21 @@ def test_resolver_reports_only_what_is_found_nowhere(world):
     report = openroadmaps.report(citations, names, "", index, "README.md")
     assert "## Cross-roadmap citations found nowhere" in report and "- 3: VariationalMethods" in report
 
+
+def test_a_readme_with_section_tags_resolves_as_its_untagged_twin(world):
+    # Citations stay written by number; the anchors on the citing README's units change none of them.
+    cfg, gh = world
+    index = openroadmaps.refresh(gh, cfg)
+    readme = ("# Roadmap: mine\n\n## Layer 1: uses\n\n### 1.1 Uses\n\nLattices §1.2 and Lattices §4.4; ThetaSeries §2.1 and "
+              "ThetaSeries §3.3; VariationalMethods §2.3; Lattices Layer 9.\n")
+    twin = tagged(readme)
+    assert twin.count("<a id=") == 2
+    plain = openroadmaps.citation_problems(cfg.state_dir(), index, readme, own="Mine")
+    assert sorted(plain) == ["7: Lattices Layer 9: Lattices has no Layer 9 (checked main)",
+                             "7: Lattices §4.4: Lattices has no 4.4 (checked main)",
+                             "7: ThetaSeries §3.3: ThetaSeries has no 3.3 (checked #7)",
+                             "7: VariationalMethods §2.3: no roadmap VariationalMethods on main or in an open pull request"]
+    assert openroadmaps.citation_problems(cfg.state_dir(), index, twin, own="Mine") == plain
 
 def test_library_tokens_are_read_once_per_pin(world, tmp_path):
     cfg, _gh = world

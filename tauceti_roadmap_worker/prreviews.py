@@ -473,6 +473,9 @@ PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "reject
 PR_COVERS = ("This review covers one of the {n} roadmaps this pull request changes; the pull request is accepted "
              "when each of them is.")
 PR_COVERS_LEAD = "This review covers one of the "
+# The sentence on the folders of the pull request that changed in their section tags only and are not reviewed.
+PR_TAGS_ONLY = "The pull request also changes {folders} in {their} section tags only, which need{s} no review."
+PR_TAGS_ONLY_LEAD = "The pull request also changes "
 PR_STATUS_LINES = {
     "accepted": ("The AI review accepts this head: the pull request is ready for a human's final approval. The AI "
                  "does not approve or merge; a human does."),
@@ -507,11 +510,12 @@ PR_ACCEPTED_ONE_OF = ("The AI review accepts this roadmap folder at this head. T
 
 def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed: str,
                      validation: str = "", conditional: list[str] | None = None, *, folder: str = "",
-                     others: int = 0, pass_note: str = "", roadmap: str = "") -> str:
+                     others: int = 0, pass_note: str = "", roadmap: str = "", tags_only=()) -> str:
     """A pull-request review's comment, in the posted layout (`render_posted`): `head`
     (`pr_review_head`), the verdict line naming the roadmap folder `roadmap` (`pr_verdict_line`), with
     `others` other roadmap folders of the pull request the sentence that the review covers one of them
-    (`PR_COVERS`), and the gaps an acceptance is conditional on; the head reviewed (`Reviewed head:
+    (`PR_COVERS`), the folders `tags_only` that changed in their section tags only and are no part of the
+    acceptance (`PR_TAGS_ONLY`), and the gaps an acceptance is conditional on; the head reviewed (`Reviewed head:
     <sha>`), the roadmap folder (`folder`), `pass_note` for a pass before the
     final review, then the report's `**Summary.**` (composed by `posted_summary` when the report has
     none: with `others` other roadmap folders an acceptance covers this one only), its findings
@@ -525,6 +529,11 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
     p.head = head
     p.verdict_line = pr_verdict_line(status, roadmap)
     p.covers = PR_COVERS.format(n=others + 1) if others else ""
+    if tags_only:
+        names = ", ".join(f"`{f}/`" for f in tags_only)
+        one = len(list(tags_only)) == 1
+        p.covers = " ".join(x for x in (p.covers, PR_TAGS_ONLY.format(folders=names, their="its" if one else "their",
+                                                                        s="s" if one else "")) if x)
     if status == "accepted" and conditional:
         p.conditional_line = "Conditional on the announced gaps: " + ", ".join(f"`{g}`" for g in conditional)
     p.reviewed = f"Reviewed head: {reviewed}"
@@ -714,7 +723,7 @@ def read_posted(body: str) -> Posted | None:
         text = "\n".join(para)
         if re.match(r"^\W*verdict\W", lead, re.IGNORECASE) and not p.verdict_line:
             p.verdict_line = para[0]
-            p.covers = next((x for x in para[1:] if x.startswith(PR_COVERS_LEAD)), "")
+            p.covers = next((x for x in para[1:] if x.startswith((PR_COVERS_LEAD, PR_TAGS_ONLY_LEAD))), "")
             p.conditional_line = next((x for x in para[1:] if x.startswith("Conditional on")), "")
         elif lead.startswith("Reviewed head:") and not p.reviewed:
             p.reviewed = para[0]
