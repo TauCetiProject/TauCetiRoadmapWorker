@@ -27,7 +27,7 @@ def test_every_rule_of_the_gate_is_described_and_classified(tmp_path):
                 "private-paths", "forbidden", "dropped", "outside-folder", "stray-files", "dirty"):
         assert gates.rule_kind(key) == gates.SUBSTANCE, key
     for key in ("latex", "tex", "prnum", "residue", "round-labels", "long-fences", "layer-ids", "empty-sections",
-                "imports", "mathlib-subimports", "no-import-mathlib", "lean-lines", "metadata", "blob",
+                "imports", "no-imports", "lean-lines", "metadata", "blob",
                 "readme-ids-missing", "target-ids"):
         assert gates.rule_kind(key) == gates.FORMAT, key
 

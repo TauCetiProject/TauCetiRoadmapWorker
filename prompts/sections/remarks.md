@@ -25,8 +25,8 @@ write within the hour. It has three kinds of remark, numbered apart so that no t
   no longer describes the change. One or two short paragraphs each. They do not block.
 - **Format notes** (`N01`, `N02`, …): form only. Section order and README shape, TeX or LaTeX syntax,
   pull-request numbers or process words in the text, heading and label style, bullets against
-  prose, a library name without its namespace, import style and line limits of `Suggested.lean`, a
-  suggested extra Check, wording. One or two lines each. They never block.
+  prose, a library name without its namespace, a declaration without its docstring and line limits
+  of `Suggested.lean`, a suggested extra Check, wording. One or two lines each. They never block.
 
 An acceptance may carry small corrections and format notes; your summary then says so ("accepted;
 two small corrections and one format note, none blocking").

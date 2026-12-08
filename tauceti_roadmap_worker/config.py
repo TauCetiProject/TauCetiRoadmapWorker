@@ -137,6 +137,8 @@ class Gates:
     build: str = "lake build {module}"
     elaborate: str = "lake env lean {file}"
     max_lean_lines: int = 5000
+    # Not read: `Suggested.lean` imports the Mathlib modules it needs (`gates.scan_lean_imports`), so
+    # `import Mathlib.<Module>` is the correct form. Accepted so that a configuration that sets it loads.
     forbid_mathlib_subimports: bool = True
     forbidden_patterns: list[str] = field(default_factory=list)
     dropped_names_file: str = ""

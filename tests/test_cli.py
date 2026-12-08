@@ -39,8 +39,12 @@ def test_gate_cli_exit_codes(worktree, tmp_path, capsys):
     order = str(tmp_path / "ORDER.txt")
     args = ["--conf", EXAMPLE, "gate", str(worktree), "Toy", "--base", "HEAD~1", "--order", order]
     assert cli.main(args + ["--out", str(tmp_path / "gate.json")]) == 0
-    assert capsys.readouterr().out.startswith("gate Toy:")
+    out = capsys.readouterr().out
+    assert out.startswith("gate Toy:") and " OK\n" in out
+    # The file imports all of Mathlib: a note, printed, never a failure (the exit code is 0).
+    assert "  note: Suggested.lean line 1, about form: `import Mathlib` imports all of Mathlib" in out
     assert '"ok": true' in (tmp_path / "gate.json").read_text()
+    assert "#min_imports" in (tmp_path / "gate.json").read_text()
     (worktree / "README.md").write_text("outside the folder\n")
     git(worktree, "add", "-A")
     git(worktree, "commit", "-q", "-m", "outside")

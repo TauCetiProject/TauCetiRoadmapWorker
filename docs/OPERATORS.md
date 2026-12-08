@@ -50,14 +50,20 @@ does not count. When elaboration still
 cannot run (no `lake`, the fetch failed, the guard tripped) the lane never skips it silently: the
 brief's `Elaborate` line says why, the worker's check adds the problem
 `Suggested.lean: not elaborated — <reason>`, the package lane's repair pass receives it and the
-round fails with it. Before any elaboration the text gates refuse a `Suggested.lean` whose imports
-are not `import Mathlib` followed only by the individual `TauCeti.*` modules actually used (count
-`imports`: never `Mathlib.<submodule>` lines, no roadmap module, no duplicate, nothing below the
-header, and no `TauCeti.*` module missing from the pinned Tau Ceti's sources when the checkout
-holds them) or that carries a `set_option` (count `set_option`); an elaboration that fails on a
-missing object file with an import that is neither Mathlib nor an existing `TauCeti.*` module is
-explained in its problem line. The shared packages hold Tau Ceti's sources without object files,
-so a `Suggested.lean` that imports `TauCeti.*` modules is elaborated through the targeted build of
+round fails with it. A `Suggested.lean` imports the Mathlib modules it needs rather than all of
+Mathlib, and the individual `TauCeti.*` modules it uses, in any order; the list need not be minimal
+(`#min_imports` gives a starting list). Before any elaboration the text gates refuse a file whose
+imports break that (count `imports`: a roadmap module, another package, a duplicate, an import below
+the header, or a `Mathlib.*` or `TauCeti.*` module missing from the pinned sources when the checkout
+holds them, `.lake/packages/mathlib/Mathlib` with its `Init.lean` and
+`.lake/packages/TauCeti/TauCeti`), a file with no import (count `no-imports`), or one that carries a
+`set_option` (count `set_option`). A bare `import Mathlib` passes: the gate reports it as a note
+about form in `GateResult.notes` (`note:` lines of `tauceti-roadmap gate`, `notes` of its JSON, a
+"Notes" section of the reviewer's `gate.md`), which no lane counts as a failure (every lane decides
+by the counts) and no review raises. An elaboration that fails on a missing object file with an
+import that is neither an existing Mathlib module nor an existing `TauCeti.*` module is explained in
+its problem line. The shared packages hold Tau Ceti's sources without object files, so a
+`Suggested.lean` that imports `TauCeti.*` modules is elaborated through the targeted build of
 its module (`[gates] build`, the command the port lane runs): the package's file is synced to
 `<active_dir>/<Name>/Suggested.lean` in the content checkout for the build's duration, the build
 runs under the pin's lock, the disk guard and a timeout, and the Tau Ceti object files it makes
