@@ -85,7 +85,7 @@ PR_REPORT = ("# Review of {leaf}\n\n**Verdict:** {v}\n\n{finding}## Verified sou
 PR_FINDING = "## R01 (P1) — the hypothesis on p is missing\n\nLocation: README line 4. Witness: p = 2.\n\n"
 
 
-def pr_comment(status: str, folder: str = "Alpha", others: int = 0, roadmap: bool = True) -> str:
+def pr_comment(status: str, folder: str = "Alpha", others: int = 0, roadmap: bool = True, tags_only=()) -> str:
     """A pull-request review comment of `folder` as the lane renders it (`roadmap=False`: the form before
     the verdict line named its roadmap)."""
     leaf = folder.rsplit("/", 1)[-1]
@@ -93,7 +93,7 @@ def pr_comment(status: str, folder: str = "Alpha", others: int = 0, roadmap: boo
     marker = {"job": f"PRREVIEW-{leaf}~1", "head": PR_HEAD, "verdict": status}
     return prreviews.render_pr_review(prreviews.pr_review_head("claude", "fable", PR_HEAD), status, report, marker,
                                       PR_HEAD, folder=f"TauCetiRoadmap/{folder}", others=others,
-                                      roadmap=folder if roadmap else "")
+                                      roadmap=folder if roadmap else "", tags_only=tags_only)
 
 
 COVERS_3 = ("This review covers one of the 3 roadmaps this pull request changes; the pull request is accepted when "
@@ -121,6 +121,23 @@ def test_the_sentence_on_several_roadmaps_is_there_exactly_when_the_pull_request
         # Read back and rebuilt, the comment is unchanged (`reformat-reviews` leaves it as it is).
         assert prreviews.render_posted(p) == several
         assert prreviews.reformat_posted(several, "0" * 12) == several
+
+
+def test_a_folder_changed_in_its_section_tags_only_is_named_and_not_counted():
+    # One other folder reviewed, one changed in its section tags only: the review covers one of 2 roadmaps, and
+    # says the other changed in its tags only. With no other reviewed folder only that sentence is there.
+    tagged = ["TauCetiRoadmap/Gamma"]
+    several = pr_comment("accepted", others=1, tags_only=tagged)
+    covers = ("This review covers one of the 2 roadmaps this pull request changes; the pull request is accepted when "
+              "each of them is. The pull request also changes `TauCetiRoadmap/Gamma/` in its section tags only, which "
+              "needs no review.")
+    assert several.split("\n")[3] == covers and "also adds or changes 1 other roadmap folder," in several
+    alone = pr_comment("accepted", tags_only=[*tagged, "TauCetiRoadmap/Delta"])
+    assert alone.split("\n")[3] == ("The pull request also changes `TauCetiRoadmap/Gamma/`, `TauCetiRoadmap/Delta/` in "
+                                    "their section tags only, which need no review.")
+    assert "other roadmap folder" not in alone
+    for body in (several, alone):                   # read back and rebuilt, unchanged
+        assert prreviews.render_posted(prreviews.read_posted(body)) == body
 
 
 def test_every_reader_in_the_package_takes_both_forms():

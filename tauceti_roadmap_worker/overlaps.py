@@ -51,7 +51,7 @@ from itertools import combinations, pairwise
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import depgraph
+from . import depgraph, sectiontags
 from . import openroadmaps as o
 
 NEIGHBOURS = 5          # closest open roadmaps listed for a README
@@ -168,7 +168,7 @@ class Copy:
 
 # --- reading the mirror ---------------------------------------------------------------------------
 
-def _batch(state: Path, specs: list[str]) -> list[str | None]:
+def _batch(state: Path, specs: list[str], strip: bool = True) -> list[str | None]:
     """The text of each `<tree-ish>:<path>` of the mirror, None when absent.
 
     Most of what is asked for is the same file many times over: a roadmap's README on main is read once
@@ -177,7 +177,11 @@ def _batch(state: Path, specs: list[str]) -> list[str | None]:
     --batch-check`), each distinct one is read once (`--batch`), and the specs that name the same blob
     share one string. Read spec by spec, the overlap report of one roadmap held 8 GB of README text (a
     string with one character outside the Basic Multilingual Plane takes four bytes a character), in
-    every worker that was preparing a brief (2026-12-07, measured)."""
+    every worker that was preparing a brief (2026-12-07, measured).
+
+    A README (a spec whose path ends in `README.md`) is given without the anchors of its section tags
+    (`sectiontags.strip_tags`, once per blob; `strip` off: as it is): every reader of the mirror reads it
+    as its untagged twin. Nothing read here is written back. A Lean file is given as it is."""
     if not specs:
         return []
     git = ["git", "-C", str(o.mirror(state)), "cat-file"]
@@ -200,7 +204,18 @@ def _batch(state: Path, specs: list[str]) -> list[str | None]:
             i = end + 1
             by_blob[blob] = out[i:i + size].decode("utf-8", errors="replace")
             i += size + 1
-    return [by_blob[b] if b is not None else None for b in blobs]
+    stripped: dict[bytes, str] = {}
+    out_texts: list[str | None] = []
+    for spec, b in zip(specs, blobs, strict=True):
+        if b is None:
+            out_texts.append(None)
+        elif strip and spec.endswith("README.md"):
+            if b not in stripped:
+                stripped[b] = sectiontags.strip_tags(by_blob[b])
+            out_texts.append(stripped[b])
+        else:
+            out_texts.append(by_blob[b])
+    return out_texts
 
 
 def _merge_base(state: Path, a: str, b: str) -> str:
@@ -316,7 +331,7 @@ KEEP_IDS = ("Each of these is repaired in this folder, and the roadmaps that cit
             "\"A1.2 is now §1.2\" does not replace it. A heading anchor (`#old-heading-slug`) of a heading whose "
             "words changed while its id stayed stays linkable when the line `<a id=\"old-heading-slug\"></a>` "
             "stands before the heading, with a blank line between; the gate allows an anchor tag whose id another "
-            "roadmap links to.")
+            "roadmap links to. A section tag's anchor glued to the heading (`<a id=\"7k2qxm\"></a>`) stays on it.")
 
 
 def _label(c: Citation) -> re.Pattern:
@@ -405,7 +420,19 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
     on main there too, or, when main has moved the roadmap since (no README at that path on main, none
     at main's path at the merge base), where main keeps it now. A folder new at its path is a revision
     only when the pull request moves a roadmap there (`rename_source`), read at the source; another
-    folder of the same name is another roadmap."""
+    folder of the same name is another roadmap.
+
+    A head whose README differs from the merge base's in the anchors of its section tags alone (added, or
+    moved with their units, none removed: `sectiontags.tags_only`) is no revision when the index was built
+    with `[prreview] tags_only` (`index["tags_only"]`), and a revision as any other otherwise. Either way the
+    texts a revision or a copy holds are read without those anchors."""
+    understood = bool(index.get("tags_only"))
+
+    def stripped(text):
+        """`text` without its tags' anchors. Not cached: a cache keyed by the string's identity gave one
+        README's text for another's once a string read inside the loop had been freed, and stripping a
+        README takes a tenth of a millisecond."""
+        return None if text is None else sectiontags.strip_tags(text)
     main_ref, on_main = f"refs/heads/{index.get('branch', 'main')}", index.get("main_folders") or {}
     dirs = tuple(index.get("dirs", []))
     found = [(p, folder.rsplit("/", 1)[-1], folder) for p in index.get("prs", []) if not pr or p["pr"] == pr
@@ -417,7 +444,7 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
     specs = [f"{at}:{path}/README.md" for p, name, folder in found
              for at, path in ((bases[p["pr"]], folder), (main_ref, folder), (bases[p["pr"]], on_main[name]),
                               (main_ref, on_main[name]), (o.pr_ref(p["pr"]), folder))]
-    texts = _batch(state, specs)
+    texts = _batch(state, specs, strip=False)
     out, copies = [], []
     for i, (p, name, folder) in enumerate(found):
         base, main, base_there, main_there, head = texts[5 * i:5 * i + 5]
@@ -428,15 +455,16 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
             source = rename_source(state, bases[p["pr"]], o.pr_ref(p["pr"]), folder, p.get("files") or [],
                                    on_main, dirs)
             if source:
-                base, main = _batch(state, [f"{bases[p['pr']]}:{source}/README.md", f"{main_ref}:{source}/README.md"])
+                base, main = _batch(state, [f"{bases[p['pr']]}:{source}/README.md", f"{main_ref}:{source}/README.md"],
+                                    strip=False)
             elif (base_there is None and head and (main or main_there) and head != (main or main_there)
                   and any(f.get("path") == f"{folder}/README.md" and f.get("change") == "added"
                           for f in p.get("files") or [])):
-                copies.append(Copy(p, name, folder, bases[p["pr"]], main or main_there, head))
+                copies.append(Copy(p, name, folder, bases[p["pr"]], stripped(main or main_there), stripped(head)))
         if main is None or base is None:
             continue                     # the roadmap is not on main, or not yet where the head branched
-        if (head or "") != base:
-            out.append(Revision(p, name, main, base, head or ""))
+        if (head or "") != base and not (understood and head and sectiontags.tags_only(base, head)):
+            out.append(Revision(p, name, stripped(main), stripped(base), stripped(head) or ""))
     return out, copies
 
 
@@ -483,7 +511,8 @@ def readme_facts(state: Path, index: dict, readme: str, own: str, *, pr: int = 0
                  changed: list[Revision] | None = None) -> tuple[list[Removal], list[Removal]]:
     """(the ids `readme` cites that an open revision drops, those it cites that only an open revision
     defines), the revisions of `pr` itself aside: an id its own revision of the cited roadmap defines
-    too is its own, whichever other revision adds it as well."""
+    too is its own, whichever other revision adds it as well. `readme` is read without its section tags."""
+    readme = sectiontags.strip_tags(readme or "")
     changed = revisions(state, index) if changed is None else changed
     mine = {r.name: r.head for r in changed if pr > 0 and r.pr["pr"] == pr}
     by_name: dict[str, list[Revision]] = {}
@@ -629,7 +658,9 @@ def dependency_record(state: Path, index: dict, readme: str, lean: str, name: st
       roadmap is not on main is a supplier instead, met once that roadmap is on main whichever pull
       request brings it (so "- [ ] PlanarTopology (no pull request yet)" waits too).
 
-    The roadmaps the pull request itself carries are never its dependencies."""
+    The roadmaps the pull request itself carries are never its dependencies. `readme` is read without its
+    section tags (`sectiontags.strip_tags`)."""
+    readme = sectiontags.strip_tags(readme or "")
     main = set(index.get("main_roadmaps", []))
     own = {name} | next((set(p.get("roadmaps", [])) for p in index.get("prs", []) if p["pr"] == pr), set())
     adders: dict[str, list[int]] = {}
@@ -853,7 +884,9 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
     pull request `pr` when it is one: the other open pull requests that change its folder, the ids it
     cites that an open pull request drops or that only an open revision defines, the ids `pr` drops
     that other roadmaps cite, and its closest neighbours, open and on main. First of all, when `pr`
-    adds a roadmap main already has, that it is a second copy."""
+    adds a roadmap main already has, that it is a second copy. `readme` is read without its section tags
+    (`sectiontags.strip_tags`), as `texts` are."""
+    readme = sectiontags.strip_tags(readme or "")
     texts = readmes(state, index) if texts is None else texts
     lines, facts = _header(index, f"Overlaps of {name} with the open roadmap pull requests"), 0
 

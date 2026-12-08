@@ -15,6 +15,13 @@ whatever the pinned libraries contain:
    subject. A new layer gets a new id; no layer is renumbered so that an existing id changes
    meaning, and no id is reused. The same holds for the numbered milestones, parts and sections the
    README on main uses as its tracked structure.
+
+   **Section tags.** A unit (a layer, a section, a numbered bold label) may carry a section tag: an
+   anchor such as `<a id="7k2qxm"></a>`, glued to the last character of its heading or right after
+   the closing `**` of its bold label. Tags are permanent identifiers. An agent never adds, removes,
+   alters or invents a tag, and never moves an anchor off its unit; a unit that moves, inside its README
+   or to another README, takes its anchor with it. A new unit gets its tag from the roadmap repository's
+   tool, not by hand. An untagged unit is not a finding. A tag anchor is not process residue.
 3. **A completed item names what realises it.** Where the pinned Tau Ceti has the declarations that
    realise an item, the item names them exactly, after its statement, on a line
    `` *In Tau Ceti:* `Foo.bar`, `Foo.baz`. `` The names help the reader; the statement stays. They

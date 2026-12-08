@@ -303,6 +303,12 @@ small_change_lines = 150
 # every other file of the folder unchanged; the `layout` command) holds the same files as before: the
 # acceptance of the earlier head carries, however many lines moved. On by default.
 # carry_layout = true
+# Section tags understood: a folder whose whole change against the merge base is anchors of section tags
+# added to its README's units is not reviewed (when no round of the present head names it and the pull
+# request changes nothing outside its folders); with carry_layout an acceptance carries across such a
+# change; and the overlap report takes such a head as no revision. Each costs reads: a README per such
+# folder and a merge base per head, cached by commit. Off by default: none of the three runs.
+# tags_only = true
 # Authors whose pull requests' reviews are taken after every other job, and their exceptions.
 # late_authors = []
 # late_except = []

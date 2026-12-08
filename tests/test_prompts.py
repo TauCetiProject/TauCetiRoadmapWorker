@@ -194,6 +194,25 @@ def test_briefs_that_write_or_review_a_readme_keep_the_roadmaps_record(lane):
         assert phrase in text, f"{lane}: {phrase}"
 
 
+SECTION_TAG_RULES = ("**Section tags.**", "`<a id=\"7k2qxm\"></a>`", "Tags are permanent identifiers.",
+                     "An agent never adds, removes, alters or invents a tag, and never moves an anchor off its unit; a "
+                     "unit that moves, inside its README or to another README, takes its anchor with it.",
+                     "A new unit gets its tag from the roadmap repository's tool, not by hand.",
+                     "An untagged unit is not a finding.", "A tag anchor is not process residue.")
+
+
+@pytest.mark.parametrize("lane", RECORD_BRIEFS)
+def test_briefs_that_write_or_review_a_readme_say_what_section_tags_are(lane):
+    text = " ".join(prompts.render(lane, all_values()).split())
+    for phrase in SECTION_TAG_RULES:
+        assert phrase in text, f"{lane}: {phrase}"
+    assert text.count("**Section tags.**") == 1
+    for gone in ("HTML anchors in the roadmap text", "tagged citation", "[§1.9][", "formatter", "definitions block"):
+        assert gone not in text, f"{lane}: {gone}"
+    overview = " ".join(prompts.template("overview").split())
+    assert "An anchor `<a id=\"...\"></a>` of a section tag in the old opening stays in yours as it is" in overview
+
+
 @pytest.mark.parametrize("lane", prompts.BRIEFS)
 def test_no_brief_deletes_what_the_pinned_libraries_have_without_distinction(lane):
     text = " ".join(prompts.render(lane, all_values()).split())

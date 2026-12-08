@@ -16,6 +16,8 @@ from tauceti_roadmap_worker import (
 from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.paths import HERE
 
+from .test_sectiontags import tagged
+
 pytestmark = pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
                                 reason="needs git")
 
@@ -301,6 +303,59 @@ def test_report_for_a_citing_roadmap_and_for_the_revision(world):
     assert "- Lattices #layer-1-basics: cited by Groups (main line 3)" in text
     assert "- Lattices §1.3: cited by Groups (main line 3); ThetaSeries (#8 line 3)" in text
     assert facts == 3                                                   # one other pull request, two dropped ids
+
+
+def tag_files(files: dict, start: int = 0) -> dict:
+    """The files with their READMEs tagged (`tagged`: an anchor on every unit)."""
+    return {k: tagged(v, start=start + 50 * i) if v and str(k).endswith("README.md") else v
+            for i, (k, v) in enumerate(files.items())}
+
+
+def facts_of(cfg, index, readme: str) -> tuple:
+    state = cfg.state_dir()
+    return (sorted((r.pr, r.citation.label(), r.citation.citer, r.citation.where, r.citation.line)
+                   for r in overlaps.removals(state, index)),
+            sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)),
+            [(where, name, text) for where, name, text in overlaps.readmes(state, index)],
+            [(r.pr, r.citation.label(), r.citation.line) for part in overlaps.readme_facts(state, index, readme, "Mine")
+             for r in part],
+            overlaps.revision_dependencies(state, index, readme, "Mine"),
+            overlaps.dependency_record(state, index, readme, "", "Mine"),
+            overlaps.report(state, index, "Mine", readme)[1])
+
+
+def test_a_tagged_tree_reads_as_its_untagged_twin(tmp_path, monkeypatch):
+    # Rows 17-25 of the readers' study: citations, heading anchors (a glued anchor is no part of a slug: the
+    # link `#layer-1-basics` still finds its heading), revisions, the texts every reader of the mirror gets
+    # (`readmes`: word counts, neighbours, a nested README's links), the dependency record and the report.
+    readme = "# Roadmap: mine\n\n### 1.1 Foo\n\n*Needs:* Lattices §1.2 and Helper §2.\n\nUses Lattices §1.4 and Lattices §1.3.\n"
+    prs = [(7, "alice", 0, RENUMBER), (9, "carol", 0, CONFLICT), (8, "bob", 0, THETA)]
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "tagged").mkdir()
+    plain = facts_of(*build(tmp_path / "plain", monkeypatch, [MAIN], prs), readme)
+    twin = facts_of(*build(tmp_path / "tagged", monkeypatch, [tag_files(MAIN)],
+                           [(n, a, b, tag_files(f, start=1000 * n)) for n, a, b, f in prs]), tagged(readme))
+    assert twin == plain
+    assert (7, "Lattices #layer-1-basics", "Groups", "main", 3) in plain[0] and (7, "Lattices §1.4", 7) in plain[3]
+    assert "<a id=" in tag_files(MAIN)[LATTICES] and tagged(readme) != readme
+
+
+def test_a_head_that_only_changes_section_tags_revises_nothing(tmp_path, monkeypatch):
+    # `[prreview] tags_only` (recorded in the index): every roadmap the head tags keeps what it was at the merge
+    # base, so nothing asks it about a citation and no other pull request waits for it. A head that tags and
+    # renumbers is a revision as before, and so is a head that drops a tag.
+    dropped = {LATTICES: tag_files(MAIN)[LATTICES].replace('<a id="72222b"></a>', "")}
+    cfg, index = build(tmp_path, monkeypatch, [tag_files(MAIN)], [(7, "alice", 0, tag_files(MAIN, start=0) | {
+        LATTICES: tag_files(MAIN)[LATTICES].replace("### 1.2 Poisson summation", '### 1.2 Poisson summation<a id="9zzzzz"></a>')}),
+        (9, "carol", 0, tag_files(RENUMBER, start=500)), (11, "dora", 0, dropped)])
+    state = cfg.state_dir()
+    assert index["tags_only"] is False                                   # the example configuration: off
+    assert sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)) == [
+        (7, "Lattices"), (9, "Lattices"), (11, "Lattices")]               # off: every changed README revises
+    index["tags_only"] = True
+    assert sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)) == [(9, "Lattices"), (11, "Lattices")]
+    assert {r.pr for r in overlaps.removals(state, index)} == {9}
+    assert overlaps.revision_dependencies(state, index, "Uses Lattices §1.4.\n", "Mine") == [(9, "Lattices", "carol")]
 
 
 def test_a_citation_of_a_revisions_numbering_makes_it_a_dependency(world):
@@ -1130,3 +1185,26 @@ def test_citations_are_those_every_line_and_every_name_gave():
                 assert overlaps.citations(text, chosen, where="#5", citer=citer) == \
                     _old_citations(text, chosen, where="#5", citer=citer), (chosen, citer)
     assert {c.cited for c in overlaps.citations(text, set(names))} >= {"Widgets", "Gadget-Theory", "SprocketSpaces"}
+
+
+def test_each_revision_of_a_moved_tagged_roadmap_holds_its_own_readme(tmp_path, monkeypatch):
+    # Six pull requests each move a roadmap whose README carries section tags. Each revision's texts are read
+    # inside the loop and stripped of their anchors; a cache of stripped texts keyed by the string's identity
+    # once gave five of the six the first roadmap's README, after the freed strings' identities were reused.
+    def readme(name):
+        return f"# Roadmap: {name}\n\n" + "".join(
+            f'### 1.{i} {name} topic {i}<a id="7k2q{"bcdfghjkm"[i]}{"bcdfgh"["BCDFGH".index(name[0])]}"></a>\n\n'
+            f"Text of {name} {i}.\n\n" for i in range(1, 8))
+
+    names = ["Bbb", "Ccc", "Ddd", "Fff", "Ggg", "Hhh"]
+    on_main = {f"TauCetiRoadmap/{n}/README.md": readme(n) for n in names}
+    prs = [(200 + k, "someone", 0, {(f"TauCetiRoadmap/{n}/README.md", f"Completed/{n}/README.md"):
+                                     on_main[f"TauCetiRoadmap/{n}/README.md"] + f"### 1.9 {n} more\n"})
+           for k, n in enumerate(names)]
+    cfg, index = build(tmp_path, monkeypatch, [{**MAIN, **on_main}], prs)
+    revs = overlaps.revisions(cfg.state_dir(), index)
+    assert sorted(r.name for r in revs) == names
+    for r in revs:
+        assert r.main.startswith(f"# Roadmap: {r.name}\n") and r.base.startswith(f"# Roadmap: {r.name}\n"), r.name
+        assert "<a id=" not in r.main + r.base + r.head, r.name          # read without the tags' anchors
+        assert f"### 1.9 {r.name} more" in r.head, r.name

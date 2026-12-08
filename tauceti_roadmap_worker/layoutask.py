@@ -31,7 +31,7 @@ import json
 import time
 from pathlib import Path
 
-from . import intake, layout, openroadmaps, prbatch
+from . import intake, layout, openroadmaps, prbatch, sectiontags
 from .gh import GHError, GHHalt, GHRateLimited
 
 REQUEST_MARK = "tauceti-roadmap-layout-request"
@@ -66,7 +66,8 @@ def readme_paths(cfg, folders) -> dict[str, str]:
 
 def lacking(ctx, repo: str, head: str, folders, kinds, batch: int) -> dict[str, dict[str, str]] | None:
     """folder -> what its README at `head` lacks of `kinds`; None when GitHub did not give a README the
-    answer needs. A folder whose README is not there (any more) lacks nothing that can be asked for."""
+    answer needs. A folder whose README is not there (any more) lacks nothing that can be asked for. The
+    README is read without its section tags (`sectiontags.strip_tags`)."""
     paths = readme_paths(ctx.cfg, folders)
     texts = prbatch.blob_texts(ctx.gh, repo, [(head, path) for path in paths.values()], batch)
     out = {}
@@ -74,7 +75,7 @@ def lacking(ctx, repo: str, head: str, folders, kinds, batch: int) -> dict[str, 
         if (head, path) not in texts:
             return None
         text = texts[(head, path)]
-        found = {k: v for k, v in layout.lacks(text).items() if k in kinds} if text else {}
+        found = {k: v for k, v in layout.lacks(sectiontags.strip_tags(text)).items() if k in kinds} if text else {}
         if found:
             out[folder] = found
     return out

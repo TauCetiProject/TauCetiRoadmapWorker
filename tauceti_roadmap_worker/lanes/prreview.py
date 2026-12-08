@@ -58,7 +58,8 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies, sources, summary
+from .. import (board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies, sectiontags, sources,
+               summary)
 from ..board import Job
 from ..depgraph import read_order
 from ..gh import GHError, transient
@@ -136,9 +137,23 @@ def folder_line(active_dir: str, folder: str) -> str:
 
 def other_folders(job: Job) -> list[str]:
     """The other roadmap folders of the job's pull request at its head (`inputs.roadmaps`, relative to
-    the active directory), each reviewed by a job of its own."""
+    the active directory), each reviewed by a job of its own, or changed in its section tags only
+    (`tags_only_folders`)."""
     own = board.prreview_folder(job)
     return [f for f in (str(x).strip("/") for x in job.inputs.get("roadmaps") or []) if f and f != own]
+
+
+def tags_only_folders(job: Job) -> list[str]:
+    """The other roadmap folders of the job's pull request that changed in their section tags only and are
+    not reviewed (`inputs.tags_only`, `intake.tags_only_folders`): its own, and no part of its acceptance."""
+    own, tagged = board.prreview_folder(job), {str(x).strip("/") for x in job.inputs.get("tags_only") or []}
+    return [f for f in other_folders(job) if f in tagged and f != own]
+
+
+def reviewed_folders(job: Job) -> list[str]:
+    """The other roadmap folders of the job's pull request that have a review of their own."""
+    tagged = set(tags_only_folders(job))
+    return [f for f in other_folders(job) if f not in tagged]
 
 
 def family_folders(folder: str) -> list[str]:
@@ -391,7 +406,8 @@ def base_change(wt: Path, base: str, folder: str) -> str:
     not (it adds it), then gives `git diff --stat`, the headings of the folder's Markdown files that the
     change removes and adds (a heading on both sides, moved or unchanged, is left out), and the Lean
     declarations it removes, adds and restates (a declaration whose first line changed is on both
-    sides); for a roadmap on `base`, also the README's layers at the merge base that the head lacks or
+    sides; a heading is read without its section tag, `sectiontags`); for a roadmap on
+    `base`, also the README's layers at the merge base that the head lacks or
     retitles (`layers_section`). When `base` cannot be compared with the head, it says so."""
     span, title = f"{base}...HEAD", f"## The change to `{folder}/` against `{base}` (computed by the worker)"
     try:
@@ -399,6 +415,8 @@ def base_change(wt: Path, base: str, folder: str) -> str:
         stat = gitops.git(wt, "diff", "--stat", span, "--", folder).strip("\n")
         gone_h, new_h = signed_entries(gitops.git(wt, "diff", "-U0", "--no-color", span, "--", f"{folder}/*.md"),
                                        HEADING_LINE)
+        # (a heading is compared without its section tag: a tag added, moved or removed changes no heading)
+        gone_h, new_h = (list(dict.fromkeys(sectiontags.strip_tags(h) for h in hs)) for hs in (gone_h, new_h))
         gone_d, new_d = signed_entries(gitops.git(wt, "diff", "-U0", "--no-color", span, "--", f"{folder}/*.lean"),
                                        DECLARATION_LINE)
         on_base = on_branch(wt, base, folder)
@@ -1352,7 +1370,8 @@ class PRReviewLane(Lane):
         moves is, and counts at `live` as that one does (`intake.unchanged_folders`). False for a round
         that reads the pull request's text or an answer given at its head (`intake.folder_round`), when
         something outside the active directory changed between the two heads (`intake.outside_unchanged`),
-        and when GitHub does not give the trees."""
+        and when GitHub does not give the trees. The trees are compared by id only: a folder whose README
+        changed in its section tags alone has moved here, since `carry` needs the files the review read."""
         from ..intake import folder_round, outside_unchanged  # here: the intake imports the lanes
         if not ctx.cfg.prreview.carry_unchanged_folders or not live or not folder_round(job):
             return False
@@ -1662,10 +1681,15 @@ class PRReviewLane(Lane):
         files = "\n".join(f"- `{p}`" for p in [readme, *leans])
         files += ("\n\nThe Lean form rules below apply to each `.lean` file listed; the build is of "
                   f"`{leans[0].name}`'s module.")
-        if others:
+        tagged_only, reviewed = tags_only_folders(job), reviewed_folders(job)
+        if reviewed:
             files += ("\n\nThe pull request also adds or changes the roadmap folders "
-                      + ", ".join(f"`{active}/{f}/`" for f in others) + " (data: each has a review of its own). They "
+                      + ", ".join(f"`{active}/{f}/`" for f in reviewed) + " (data: each has a review of its own). They "
                       "are its own, not changes outside the folder: read them where this roadmap relies on them.")
+        if tagged_only:
+            files += ("\n\nThe pull request also changes " + ", ".join(f"`{active}/{f}/README.md`" for f in tagged_only)
+                      + " in its section tags only (anchors `<a id=\"...\"></a>` added to its units): that change is "
+                      "the pull request's own, needs no review, and is no change outside the folder.")
         if family:
             files += (f"\n\nThis roadmap is nested: the files directly in `{active}/{family[-1]}/` (the family's "
                       "index) are the pull request's own as well.")
@@ -1815,7 +1839,8 @@ class PRReviewLane(Lane):
             prreviews.pr_review_head(ctx.agent, ctx.model, head, since), status, report, marker, head,
             replies.validation_sentence(head[:7], gate) if gate is not None else "",
             conditional if isinstance(conditional, list) else None,
-            folder=f"{active}/{own}", others=len(other_folders(job)), roadmap=own,
+            folder=f"{active}/{own}", others=len(reviewed_folders(job)), roadmap=own,
+            tags_only=[f"{active}/{f}" for f in tags_only_folders(job)],
             pass_note=PASS_NOTE.format(label=ctx.cfg.prreview.label) if job.inputs.get("pre") else "")
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
@@ -2386,8 +2411,9 @@ class PRReviewLane(Lane):
 
     def folders_not_accepted(self, job: Job, ctx: Context, pr: int, head: str) -> int:
         """How many of the pull request's other roadmap folders no finished review of `head` accepts:
-        the latest verdict of each, read from the board's main (`intake.latest_verdict`)."""
-        others = other_folders(job)
+        the latest verdict of each, read from the board's main (`intake.latest_verdict`). A folder that
+        changed in its section tags only is not reviewed and is not waited for (`tags_only_folders`)."""
+        others = reviewed_folders(job)
         if not others:
             return 0
         from ..intake import latest_verdict  # here: the intake imports the lanes

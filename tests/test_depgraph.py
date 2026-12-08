@@ -5,6 +5,8 @@ import pytest
 from tauceti_roadmap_worker.depgraph import (check_order, declared_consumers, read_order, strongly_connected,
                                             supplier_edges, units)
 
+from .test_sectiontags import tagged
+
 ORDER = read_order("# suppliers first\nAlpha\nBeta\nGamma  # a trailing comment\n\nBeta\n")
 
 
@@ -196,6 +198,28 @@ def test_headings_nested_in_a_consumers_section_are_consumers_too():
     # "What this roadmap consumes" is not a consumers section: its nested `### From` headings still count.
     text = "## What this roadmap consumes\n\n### From Alpha\n\nThe carrier.\n"
     assert set(supplier_edges({"Beta": text}, {"Alpha"})["Beta"]) == {"Alpha"}
+
+
+def test_the_supplier_graph_reads_a_tagged_readme_as_its_untagged_twin():
+    # Rows 15 and 16 of the readers' study, anchors only: an anchor on the consumers heading made it no
+    # consumers section, so a consumer named under it (here in a sentence that says "supplier") read as a
+    # supplier; the edges keep their line numbers.
+    plain = readme("""\
+        ## Layer 1: z
+        ### 1.1 Zed
+        Prove `z`. *Needs:* Alpha §1. Gamma §4 consumes the result; the supplier of 1.1 is Alpha.
+
+        ## Downstream consumers
+        - Gamma, whose supplier we are.
+
+        ### Dependencies
+        Alpha Layer 1 supplies `w`.
+        """)
+    text = tagged(plain).replace("## Downstream consumers\n", '## Downstream consumers<a id="7k2qxm"></a>\n')
+    assert text.count("<a id=") == 3
+    known = {"Alpha", "Gamma", "Delta", "Epsilon", "Zeta"}
+    assert supplier_edges({"Beta": text}, known) == supplier_edges({"Beta": plain}, known)
+    assert set(supplier_edges({"Beta": text}, known)["Beta"]) == {"Alpha"}
 
 
 def test_x_consumes_and_consumed_by_x_name_consumers():
