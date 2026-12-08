@@ -58,7 +58,7 @@ are the product's contract, not advice:
 - The packages: the `packages/` tree of the board (a separate repository is supported, as
   `[repositories] packages`) holds the intermediate artefacts: design, package README and
   Suggested.lean, review reports, sources manifest. An explorer import carries a package with its
-  README's anchor tags removed, a sources manifest made from its packet, and its place in the merge
+  README's anchor tags removed (a section tag's anchor stays), a sources manifest made from its packet, and its place in the merge
   order.
 - Claims: a separate writable namespace, `TauCetiProject/tauceti-roadmap-claims`, in TauCetiWorker's
   lease format (OPERATORS.md, "Claims and separation").
@@ -98,7 +98,7 @@ checkout, submits a PR to the board, and the intake advances the state.
    the family defaults.
 5. `fix` — resolves a review's findings in the package files only. Before its agent runs, a
    package fix runs the package gate on the package as it stands: it repairs the anchor-tag residue
-   itself and lists every other failure, with its rule, in a mandatory section of the brief, so the
+   (never a section tag's anchor) itself and lists every other failure, with its rule, in a mandatory section of the brief, so the
    agent clears what the gate after it will refuse.
 
    A design or package is reviewed on its own submission pull request on the board, which is not
@@ -149,6 +149,10 @@ checkout, submits a PR to the board, and the intake advances the state.
     folder and no gate round of that pull request is open, and closes a review nobody took once its
     pull request moves on or closes. A chore is not reviewed: a pull request titled `chore`, or one
     that edits more than `[prreview] max_folders` roadmap folders without adding every one of them.
+    Nor is a folder whose whole change against the merge base is anchors of section tags in its README,
+    when every file the pull request changes lies in its planned folders and no review round of the
+    present head names the folder (`intake.tags_only_folders`, with `[prreview] tags_only`, off by
+    default).
     The lane reviews one folder and is read-only on the pull request: it runs the push gate with the
     targeted build of that folder's Suggested module on the head, an agent on the review models
     reviews the folder's README and Lean files there as a package review does (seeded source sample,

@@ -40,6 +40,8 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from . import sectiontags
+
 EXCL = re.compile(
     r"consumed by|consumer|(?i:downstream)|\bNo\b[^.]{0,80}\binput\b|not an input|not a prerequisite|supplies to|"
     r"exports? to|\b(?:It|it|This|this|this result|which|that|section|layer|roadmap) supplies\b|supplies [A-Z][a-z]+[A-Z]|"
@@ -234,13 +236,15 @@ def supplier_edges(readmes: dict[str, str], known: set[str] | None = None,
     """Edges consumer -> supplier -> README line numbers, among the roadmaps in `readmes` (and
     `known`, if given). Roadmaps already on main that are being extended (`main_extended`) are
     suppliers for everyone and never consumers. A roadmap the README declares as its consumer is
-    not taken from a prose line (see the module docstring)."""
+    not taken from a prose line (see the module docstring). Each README is read without its section
+    tags (`sectiontags.strip_tags`): the same edges, at the same line numbers, as its untagged twin."""
     ours = set(readmes) - set(main_extended)
     names = ours | set(known or ())
     graph: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
     for consumer, text in readmes.items():
         if consumer in main_extended:
             continue
+        text = sectiontags.strip_tags(text or "")
         declared = declared_consumers(text, consumer)
         for line_no, unit, prose in _units(text, consumer):
             if EXCL.search(unit):

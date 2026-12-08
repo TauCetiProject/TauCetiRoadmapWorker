@@ -34,6 +34,13 @@ dropped when the cache is opened. Whatever goes wrong with the file (it cannot b
 process holds its lock longer than `CACHE_TIMEOUT` seconds, it is corrupt, the disk is full) leaves the
 read or write concerned to GitHub: the cache never raises and never changes an answer. Without a
 `use_cache` call there is no cache, and nothing is written.
+
+`merge_bases` reads the merge base of a head with the base branch (REST, one comparison per head) and
+keeps it in the same cache under the head's sha. It is not strictly immutable: it moves when the
+branch takes part of the head (a commit of it merged by another pull request). A cached one is then
+older than the true one; a comparison against it usually sees more change (the commits the branch
+took), and can see less (a commit the branch took that the head later reverts). The one caller,
+`intake.tags_only_folders`, asks for it only to exempt a README whose change is anchors alone.
 """
 
 from __future__ import annotations
@@ -501,3 +508,22 @@ def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> dict
                 continue
     _keep("blob_text", repo, out, [pair for pair in pending if pair not in failed])
     return out
+
+
+def merge_bases(gh, repo: str, branch: str, heads) -> dict[str, str]:
+    """head -> the merge base of `branch` and that head, read by REST (`compare/<branch>...<head>`, one
+    request each) and kept in the object cache (kind `merge_base`, the branch as the path); a head
+    GitHub gave no merge base for is left out (nothing is known about it)."""
+    out: dict = {}
+    read = []
+    for head, path in _cached("merge_base", repo, [(str(h), branch) for h in heads if h], out):
+        try:
+            compared = gh.api(f"repos/{repo}/compare/{branch}...{head}") or {}
+        except GHError:
+            continue
+        sha = (compared.get("merge_base_commit") or {}).get("sha") if isinstance(compared, dict) else None
+        if isinstance(sha, str) and sha:
+            out[(head, path)] = sha
+            read.append((head, path))
+    _keep("merge_base", repo, out, read)          # (only what was read: a cached row is not written again)
+    return {head: sha for (head, _path), sha in out.items()}

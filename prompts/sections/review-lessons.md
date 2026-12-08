@@ -22,8 +22,8 @@ its review without a round:
   Checks are not what the pull-request review checks, and neither is a reason to hold a package.)
 - **Locator slips and the source manifest**: the sampled locators checked against the text, and
   every cited work recorded in the manifest.
-- **Process residue**: pull-request numbers, dates, hand-off notes and HTML anchors in the roadmap
-  text, and the import header (`import Mathlib`, then only the `TauCeti.*` modules used), are format
+- **Process residue**: pull-request numbers, dates, hand-off notes and HTML anchors other than
+  section tags (the section on the roadmap as a record) in the roadmap text, and the import header (`import Mathlib`, then only the `TauCeti.*` modules used), are format
   notes; a machine path is a finding.
 - **Supplier drift**: a cited section or declaration of a supplier that no longer exists at the
   supplier's current head (the open pull requests move); resolve each citation now.

@@ -14,6 +14,7 @@ from tauceti_roadmap_worker.board import Board, new_job
 from tauceti_roadmap_worker.gh import GHError
 
 from .fakes import FakeBoard, FakeIssuesGH, FakeTransport, example_config, job_issue
+from .test_sectiontags import tagged
 
 SHA = "a" * 40
 LIBRARY = "https://github.com/TauCetiProject/TauCeti"
@@ -316,6 +317,21 @@ def test_a_report_whose_anchor_is_not_on_main_is_not_filed():
             "(or main could not be read); not filed") in out
     assert (f"reports: {LIBRARY}/pull/2: Elsewhere README.md: the anchor is not in the file on main (or main could "
             "not be read); not filed") in out
+
+
+def test_a_quoted_passage_is_found_in_a_tagged_readme_as_in_its_untagged_twin():
+    # Row 35 of the readers' study: a passage quoted as GitHub renders it, or from a version without tags, runs
+    # across a tagged bold label; read without tags on both sides, it is found. A Lean file is read as it is.
+    plain = "**1.2 Equivalence.** Two forms of rank one are equivalent (QuadraticForms §1.9) iff their chains agree.\n"
+    text = tagged(plain)
+    assert "**<a id=" in text
+    for anchor in ("1.2 Equivalence.** Two forms", "equivalent (QuadraticForms §1.9) iff", "Two forms of rank one"):
+        assert reports.quoted_in(anchor, README, plain) and reports.quoted_in(anchor, README, text)
+    assert reports.quoted_in(text.split("\n")[0][3:60], README, plain)          # quoted from the tagged file
+    assert not reports.quoted_in("Equivalence.** Two", "TauCetiRoadmap/QuadraticFormInvariants/Suggested.lean", text)
+    gh = ReportsGH([item(1, body=marker(anchor="1.2 Equivalence.** Two forms of rank one"))], files={README: text})
+    reports.sync_reports(ctx := context(gh), now=NOW)
+    assert len(ctx.board.created) == 1
 
 
 def test_a_report_on_a_completed_roadmap_is_filed():

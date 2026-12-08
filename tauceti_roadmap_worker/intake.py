@@ -57,6 +57,7 @@ from . import (
     prreviews,
     replies,
     reports,
+    sectiontags,
     summary,
 )
 from .board import Job, Outcome
@@ -1931,6 +1932,64 @@ def review_plan(entry: dict, cfg, on_main: set[str]) -> tuple[dict[str, str], st
     return folders, ""
 
 
+def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple[dict[str, str], str]],
+                      batch: int, skip=frozenset()) -> dict[int, set[str]]:
+    """Pull request -> its planned roadmap folders whose whole change against the merge base is in the
+    section tags of their README.md (`sectiontags.tags_only`: anchors added, or moved with their units,
+    none removed, nothing else of the README changed), every other file of the folder the same.
+
+    Only a pull request every changed file of which lies inside a roadmap folder of its plan can have
+    one (`review_plan`; a chore's plan is left alone): what else a pull request changes (a family's
+    index, a file under the completed directory, a repository file, a folder's `metadata.toml` outside
+    the plan) is read by the reviews of its folders, so none of them is exempted then. A candidate is a
+    folder whose one listed change is its README.md, modified, and whose README at the head carries a
+    tag: one GraphQL read of those READMEs (`prbatch.blob_texts`, kept in the object cache by commit),
+    then, for those with a tag, the merge base (`prbatch.merge_bases`, one REST comparison per head,
+    cached) and the folder at both commits (`LayoutCheck`, kind "tags"). The rule fails towards
+    reviewing: a folder any of these reads did not answer for is not tags-only, and is planned as before.
+    `skip`: (pull request, folder) pairs that are not asked about (a review round of the present head names
+    the folder: its verdict counts, whatever the change), and for which nothing is read."""
+    active = ctx.cfg.roadmap.active_dir.strip("/")
+    heads = {int(e["pr"]): str(e.get("head") or "") for e in listed}
+    candidates: dict[int, list[str]] = {}
+    for entry in listed:
+        number = int(entry["pr"])
+        folders, why = plans.get(number, ({}, ""))
+        if why or not folders or not heads[number]:
+            continue
+        prefixes = [f"{active}/{folder}/" for folder in folders]
+        paths = [str(x) for f in entry.get("files") or [] for x in (f.get("path"), f.get("previous")) if x]
+        if not paths or not all(any(path.startswith(prefix) for prefix in prefixes) for path in paths):
+            continue                     # it changes something outside its planned folders
+        for folder, prefix in zip(folders, prefixes):
+            mine = [f for f in entry.get("files") or [] if str(f.get("path", "")).startswith(prefix)
+                    or str(f.get("previous") or "").startswith(prefix)]
+            listed_change = [(f.get("path"), f.get("change"), f.get("previous")) for f in mine]
+            if listed_change == [(f"{prefix}README.md", "modified", None)] and (number, folder) not in skip:
+                candidates.setdefault(number, []).append(folder)
+    if not candidates:
+        return {}
+    path_of = {folder: f"{active}/{folder}" for fs in candidates.values() for folder in fs}
+    texts = prbatch.blob_texts(ctx.gh, repo, [(heads[n], f"{path_of[f]}/README.md") for n, fs in candidates.items()
+                                              for f in fs], batch)
+    tagged = {n: [f for f in fs if sectiontags.has_tags(texts.get((heads[n], f"{path_of[f]}/README.md")) or "")]
+              for n, fs in candidates.items()}
+    tagged = {n: fs for n, fs in tagged.items() if fs}
+    if not tagged:
+        return {}
+    bases = prbatch.merge_bases(ctx.gh, repo, ctx.cfg.project.branch, [heads[n] for n in tagged])
+    check = LayoutCheck(ctx.gh, repo, batch, tags=True)
+    pairs = {n: [(bases[heads[n]], heads[n], path_of[f]) for f in fs] for n, fs in tagged.items() if heads[n] in bases}
+    found = check.same([pair for ps in pairs.values() for pair in ps])
+    out = {}
+    for n, ps in pairs.items():
+        only = {f for f, pair in zip(tagged[n], ps, strict=True)
+                if found.get(pair) and check.kinds.get(pair) == "tags"}
+        if only:
+            out[n] = only
+    return out
+
+
 AGGREGATE_MARK = "tauceti-roadmap-aggregate"
 AGGREGATE_RE = re.compile(r"<!--\s*" + AGGREGATE_MARK + r"\b(.*?)-->", re.DOTALL)
 
@@ -1974,7 +2033,8 @@ def aggregate_recorded(events, trusted: set[str]) -> dict[str, set[str]]:
 
 def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[str, list[tuple[int, str]]],
                     ids: dict[tuple[str, str], str | None], settled: set[int],
-                    undecided: set[int], recorded: dict[str, set[str]] | None = None) -> tuple[bool | None, str]:
+                    undecided: set[int], recorded: dict[str, set[str]] | None = None,
+                    unreviewed: dict[int, set[str]] | None = None) -> tuple[bool | None, str]:
     """What its members say of an aggregate pull request (`[prreview] aggregate_prs`) at `head`:
     (True, how many folders) when every roadmap folder in `folders` holds there the files a settled
     member holds at its own head; (False, why) when a folder does not; (None, why) when that cannot be
@@ -1987,7 +2047,12 @@ def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[s
     not accepted counts against the aggregate; one whose member is undecided, or was not read, is
     not told. `recorded`: folder -> the object ids the aggregate's own records name (`aggregate_recorded`):
     a folder that no other open pull request carries is accepted while it holds recorded files (its
-    member was accepted with them, and is closed since); while a member is open, the member decides."""
+    member was accepted with them, and is closed since); while a member is open, the member decides.
+    `unreviewed`: member -> its folders that left its plan as changed in their section tags only
+    (`tags_only_folders`) and that no accepting review of the member stands behind: a settled member does
+    not settle those, so that the aggregate gets nothing from the exemption it would not have without it.
+    The folders are compared by git tree id: a folder whose files differ from a member's in their section
+    tags alone differs from it."""
     waiting, unknown, kept = [], [], 0
     for folder in sorted(folders):
         path = path_of[folder]
@@ -2001,7 +2066,7 @@ def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[s
                 unread = True
             elif mine is not None and ids[(their_head, path)] == mine:
                 same.append(number)
-        if any(n in settled for n in same):
+        if any(n in settled and folder not in (unreviewed or {}).get(n, ()) for n in same):
             continue
         if unread or any(n in undecided for n in same):
             unknown.append(folder)
@@ -2481,21 +2546,31 @@ class LayoutCheck:
     top-level sections (`[prreview] carry_layout`): the folder's entries at both commits
     (`prbatch.tree_entries`) agree except `README.md`, and the two READMEs (`prbatch.blob_texts`) hold
     the same opening and the same sections, each byte for byte, in any order
-    (`layout.section_permutation`). Any other difference, however small, is a change. Read through
-    GraphQL, each pair once per run (`same`), and only for a pair whose folder trees differ: the
-    callers ask when an earlier head's acceptance or settlement would otherwise be lost."""
+    (`layout.section_permutation`). With `tags` (`[prreview] tags_only`) the READMEs may also differ in
+    the anchors of their section tags alone (`sectiontags.tags_only`, kind "tags"), and are compared
+    without those anchors (`sectiontags.strip_tags`): an anchor added to a unit, or moved with it, changes
+    nothing a review reads, while a README at `b` that lacks a tag the one at `a` carries is a change
+    (`sectiontags.keeps_tags`). Any other difference, however small, is a change. Read through GraphQL,
+    each pair once per run (`same`), and only for a pair whose folder trees differ: the carried acceptance
+    asks when an earlier head's acceptance or settlement would otherwise be lost, and, with `[prreview]
+    tags_only`, the review plan (`tags_only_folders`) asks every run for each folder of a pull request
+    whose one change is a README that carries a tag at the head (the object cache keeps the answers)."""
 
-    def __init__(self, gh, repo: str, batch: int):
-        self.gh, self.repo, self.batch = gh, repo, batch
+    def __init__(self, gh, repo: str, batch: int, tags: bool = False):
+        self.gh, self.repo, self.batch, self.tags = gh, repo, batch, tags
         self.known: dict[tuple[str, str, str], bool | None] = {}
-        # "order": only the order of the sections changed; "overview": an overview pass
-        # (`layout.rewrite_problems`: the opening rewritten as well, a guide folded into it, direction
-        # words swapped in the sections that moved), which counts only with its record (`overview_recorded`)
+        # "tags": only anchors of section tags were added or moved; "order": only the order of the sections
+        # changed (and anchors were added or moved, for the pairs in `retagged`); "overview": an overview pass
+        # (`layout.rewrite_problems`: the opening rewritten as well, a guide folded into it, direction words
+        # swapped in the sections that moved), which counts only with its record (`overview_recorded`).
+        # "tags" and "order" need no record.
         self.kinds: dict[tuple[str, str, str], str] = {}
+        self.retagged: set[tuple[str, str, str]] = set()
 
     def same(self, pairs) -> dict[tuple[str, str, str], bool | None]:
         """(commit a, commit b, folder path) -> whether the folder at `b` is the folder at `a` up to the
-        order of its README's sections; None when GitHub did not give what the answer needs."""
+        order of its README's sections and its section tags; None when GitHub did not give what the answer
+        needs."""
         todo = [x for x in dict.fromkeys(pairs) if x not in self.known]
         if todo:
             entries = prbatch.tree_entries(self.gh, self.repo, [(sha, path) for a, b, path in todo for sha in (a, b)],
@@ -2521,27 +2596,48 @@ class LayoutCheck:
                     self.known[(a, b, path)] = None
                 elif texts[old] is None or texts[new] is None:
                     self.known[(a, b, path)] = False
-                elif layout.section_permutation(texts[old], texts[new]):
+                elif not self.tags:                   # (section tags not understood: the texts as they are)
+                    kind = ("order" if layout.section_permutation(texts[old], texts[new])
+                            else "overview" if not layout.rewrite_problems(texts[old], texts[new]) else "")
+                    self.known[(a, b, path)] = bool(kind)
+                    if kind:
+                        self.kinds[(a, b, path)] = kind
+                elif not sectiontags.keeps_tags(texts[old], texts[new]):
+                    self.known[(a, b, path)] = False
+                elif sectiontags.tags_only(texts[old], texts[new]):
+                    self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "tags"
+                elif layout.section_permutation(*(sectiontags.strip_tags(texts[x]) for x in (old, new))):
                     self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "order"
-                elif not layout.rewrite_problems(texts[old], texts[new]):
+                    if not layout.section_permutation(texts[old], texts[new]):
+                        self.retagged.add((a, b, path))
+                elif not layout.rewrite_problems(*(sectiontags.strip_tags(texts[x]) for x in (old, new))):
                     self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "overview"
                 else:
                     self.known[(a, b, path)] = False
         return {x: self.known[x] for x in pairs}
 
     def kind(self, pairs) -> str:
-        """"overview" when one of the pairs `same` found equal is an overview pass, else "order"."""
-        return "overview" if any(self.kinds.get(x) == "overview" for x in pairs) else "order"
+        """"overview" when one of the pairs `same` found equal is an overview pass, else "order" when one
+        is a reordering, else "tags" when every one changed section tags only ("order" for none)."""
+        found = {self.kinds.get(x) for x in pairs}
+        return ("overview" if "overview" in found else "tags" if found == {"tags"} else "order")
+
+    def tags_changed(self, pairs) -> bool:
+        """Whether section tags changed in one of the pairs `same` found equal (kind "tags", or a reordering
+        that added or moved an anchor as well)."""
+        return any(x in self.retagged or self.kinds.get(x) == "tags" for x in pairs)
 
 
 LAYOUT_MARK = "tauceti-roadmap-layout"
 LAYOUT_RE = re.compile(r"<!--\s*" + LAYOUT_MARK + r"\b(.*?)-->", re.DOTALL)
 
 
-def layout_note(source: str, head: str, folders, kind: str = "order") -> str:
+def layout_note(source: str, head: str, folders, kind: str = "order", tags: bool = False) -> str:
     """The housekeeping note on a pull request whose head differs from an accepted head only in the
-    order of its READMEs' sections (`kind` "order"), or by an overview pass (`kind` "overview": the
-    opening rewritten as well, `overview`), with its record (`layout_record`). It opens with a
+    order of its READMEs' sections (`kind` "order"; with `tags`, anchors of section tags were added or
+    moved as well), by an overview pass (`kind` "overview": the opening rewritten as well, `overview`),
+    or in the anchors of their section tags alone (`kind` "tags"), with its record (`layout_record`). It
+    opens with a
     housekeeping prefix and says that no further change is needed, so that no reading of the timeline
     takes it for a review (`replies.is_review`), whoever posts it."""
     folders = list(folders)
@@ -2554,10 +2650,16 @@ def layout_note(source: str, head: str, folders, kind: str = "order") -> str:
                 "of the layers is unchanged: every other section reads as it did there, word for word, apart "
                 "from direction words such as \"below\" in the sections that moved, and every other file of the "
                 f"roadmap folder{rest} is unchanged")
+    elif kind == "tags":
+        what = (f"only the section tags of the README changed in {names} since `{source[:7]}` (anchors "
+                "`<a id=\"...\"></a>` added to its units or moved with them, none removed). With those anchors "
+                f"taken out the README reads as it did there, word for word, and every other file of the roadmap "
+                f"folder{rest} is unchanged")
     else:
         what = (f"only the order of the README's sections changed in {names} since `{source[:7]}`. Every section "
-                f"reads as it did there, word for word, and every other file of the roadmap folder{rest} is "
-                "unchanged")
+                "reads as it did there, word for word" + (" apart from its section tags (anchors added to its units "
+                                                          "or moved with them, none removed)" if tags else "")
+                + f", and every other file of the roadmap folder{rest} is unchanged")
     return (f"Housekeeping at `{head[:7]}`: {what}, so the AI review's acceptance of `{source[:7]}` holds for "
             "this head: no further change is needed and no new review is filed.\n\n"
             f"<!-- {LAYOUT_MARK} {json.dumps(data, sort_keys=True)} -->\n")
@@ -2603,12 +2705,12 @@ def layout_record(body: str) -> dict | None:
 def layout_words(kind: str, folders) -> str:
     """The clause of a log line on a carry across a layout change of `folders`' READMEs."""
     what = ("the opening overview and the order of the README sections" if kind == "overview"
-            else "the order of the README sections")
+            else "the section tags of the README" if kind == "tags" else "the order of the README sections")
     return f", up to {what} of " + ", ".join(folders)
 
 
 def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, threads: dict, batch: int,
-                kind: str = "order") -> str:
+                kind: str = "order", tags: bool = False) -> str:
     """The housekeeping note of a layout-only change (`layout_note`) on the pull request, once per head:
     '' when a comment records it already (the command that made the change posts it), else what was
     done. A note GitHub refuses (a token that cannot write to the content repository) is reported."""
@@ -2623,10 +2725,12 @@ def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, th
         return ""
     try:
         ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": layout_note(source, head, folders,
-                                                                                          kind)})
+                                                                                          kind, tags)})
     except GHError as exc:
         return f"#{number}: layout note not posted ({str(exc).splitlines()[0][:160]})"
-    return f"#{number}: layout note posted ({head[:7]} only reorders the README sections of {source[:7]})"
+    what = ("only changes the section tags of the README of" if kind == "tags"
+            else "only reorders the README sections of")
+    return f"#{number}: layout note posted ({head[:7]} {what} {source[:7]})"
 
 
 REVIEWED_HEADS = 3            # earlier heads a moved head is compared with (`unchanged_acceptance`), per source
@@ -2694,7 +2798,8 @@ def unchanged_folders(ctx, repo: str, head: str, folders, jobs: list[Job], small
             ok = recorded() if recorded is not None else False
             if ok is None:
                 return {}, False
-            same = same if ok else [f for f in same if layout_check.kinds.get((moved[f], head, path_of[f])) == "order"]
+            same = same if ok else [f for f in same
+                                    if layout_check.kinds.get((moved[f], head, path_of[f])) in ("order", "tags")]
         out.update({f: moved[f] for f in same})
     return out, True
 
@@ -2764,7 +2869,7 @@ def unchanged_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: 
             if not verdict or verdict.get("status") != "accepted":
                 return "", True
     known = True
-    check = LayoutCheck(ctx.gh, repo, batch) if p.carry_layout else None
+    check = LayoutCheck(ctx.gh, repo, batch, tags=p.tags_only) if p.carry_layout else None
 
     def accepted(source: str) -> bool:
         return bool(folders_accepted(ctx, folders, jobs, source, texts)[0]
@@ -2813,6 +2918,7 @@ def unchanged_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: 
                     return "", True
         if how is not None:
             how["layout"], how["kind"] = differ, kind
+            how["tags"] = check.tags_changed([(source, head, path_of[f]) for f in differ])
         return source, True
     return "", known
 
@@ -2873,7 +2979,8 @@ def next_review_round(reviews, leaf: str) -> int:
     return 1 + max((board.parse_job_id(j.id).round for j in reviews if j.name == leaf), default=0)
 
 
-def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, batch: int) -> set[str]:
+def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, batch: int,
+                   layout_check: LayoutCheck | None = None) -> set[str]:
     """With `[prreview] carry_unchanged_folders` and passes before the final review: the roadmap folders
     of a pull request (`jobs`: its PRREVIEW jobs) whose latest finished review is a pass that asked for
     nothing (`PASSED`), read at an earlier head, and which hold at `head` the files that pass read (one
@@ -2881,7 +2988,10 @@ def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, b
     branch, so the pass left this folder where it was: its next round is the final review, as it is
     when the head itself stays. 2026-11-24: on a pull request of 92 roadmap folders every folder was
     getting a second and a third pass on files a pass had accepted, because another folder's repair had
-    moved the head. A tree GitHub did not give names no folder: that folder gets another pass."""
+    moved the head. A tree GitHub did not give names no folder: that folder gets another pass. With
+    `layout_check` (`[prreview] carry_layout`), a folder whose README differs from the one the pass read
+    in its section tags alone, every other file the same (`LayoutCheck`, kind "tags"), holds those files
+    too."""
     found: dict[str, str] = {}
     for folder in folders:
         done = [j for j in jobs if board.prreview_folder(j) == folder and j.state == "done"
@@ -2900,8 +3010,16 @@ def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, b
     path_of = {folder: f"{base}/{str(folder).strip('/')}" for folder in found}
     ids = prbatch.tree_ids(ctx.gh, repo, [(sha, path_of[folder]) for folder, start in found.items()
                                           for sha in (head, start)], batch)
-    return {folder for folder, start in found.items()
-            if ids.get((head, path_of[folder])) and ids.get((head, path_of[folder])) == ids.get((start, path_of[folder]))}
+    out = {folder for folder, start in found.items()
+           if ids.get((head, path_of[folder])) and ids.get((head, path_of[folder])) == ids.get((start,
+                                                                                                path_of[folder]))}
+    tagged = [(start, head, path_of[folder]) for folder, start in found.items() if folder not in out
+              and ids.get((head, path_of[folder])) and ids.get((start, path_of[folder]))]
+    if tagged and layout_check is not None:
+        same = layout_check.same(tagged)
+        out |= {folder for folder, start in found.items() if same.get((start, head, path_of[folder]))
+                and layout_check.kinds.get((start, head, path_of[folder])) == "tags"}
+    return out
 
 
 def outside_unchanged(ctx, repo: str, pairs, batch: int) -> dict[tuple[str, str], bool]:
@@ -2945,7 +3063,9 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
     heads either (`outside_unchanged`): across a merge of the base branch the review's repair could not
     be carried onto the branch (`PRReviewLane.carry`), so such a round is closed and filed again at the
     new head (2026-11-24: rounds kept across a merge of main reviewed, repaired, and could not push).
-    A round GitHub gave no tree for is left as it is for this run: nothing is known."""
+    A round GitHub gave no tree for is left as it is for this run: nothing is known. The folders are
+    compared by tree id only: across a change of section tags alone the round is closed and filed again,
+    since its repair is carried onto the branch only when the folder holds the files it read."""
     if not moved:
         return set(), set()
     base = ctx.cfg.roadmap.active_dir.strip("/")
@@ -3053,6 +3173,29 @@ def sync_pr_reviews(ctx) -> list[str]:
         except (TypeError, ValueError):
             return 0
 
+    # With `[prreview] tags_only`: a roadmap folder whose whole change against the merge base is anchors of
+    # section tags (`tags_only_folders`) is not reviewed and holds no label back. It leaves the plan, for the
+    # label rule and the filing below alike, unless a review round of the present head names it, open or
+    # ended: then it is planned as any folder and its verdict counts. A pull request all of whose folders are
+    # such (`tags_whole`) is filed nothing; its label follows the acceptance of an earlier head carried to
+    # this one, as for any head. `plans_all`, the plan before, names the folders of a pull request in its
+    # review jobs (`roadmaps`), decides who is a member of an aggregate, and is the label rule's plan for a
+    # pull request in `tags_whole`. Off, nothing of this runs and nothing is read for it.
+    plans_all = dict(plans)
+    tags_whole: dict[int, int] = {}
+    tags_part: dict[int, list[str]] = {}
+    reviewed_here = {(pr_of(j), board.prreview_folder(j)) for j in reviews if pr_of(j) in live
+                     and j.inputs.get("head") == live[pr_of(j)].get("head") and board.SUPERSEDED_LABEL not in j.labels}
+    tags_found = (tags_only_folders(ctx, repo, listed, plans, cfg.board.graphql_batch, skip=reviewed_here)
+                  if p.tags_only else {})
+    for number, only in tags_found.items():
+        folders, why = plans[number]
+        plans[number] = ({f: c for f, c in folders.items() if f not in only}, why)
+        if plans[number][0]:
+            tags_part[number] = sorted(only)
+        else:
+            tags_whole[number] = len(folders)
+
     batch = cfg.board.graphql_batch
     available = [j for j in reviews if j.state == "available"]
     unlisted = prbatch.PullReader(ctx.gh, repo, {pr_of(j) for j in available if pr_of(j) not in live}, batch)
@@ -3075,16 +3218,22 @@ def sync_pr_reviews(ctx) -> list[str]:
         if state != "open":
             note = f"Closed: #{number} is closed"
         elif head != job.inputs.get("head"):
-            if job.id in kept_rounds or job.id in untold:
+            if board.prreview_folder(job) in tags_found.get(number, ()):
+                # (a round of an earlier head, for a folder the plan now leaves out: its change is in the
+                # section tags alone, whether or not it held the same files there)
+                note = (f"Superseded: #{number} is at {head[:7]}, where {board.prreview_folder(job)} changed in "
+                        "its section tags only and needs no review")
+            elif job.id in kept_rounds or job.id in untold:
                 continue             # its folder holds the same files there, or GitHub did not say this run
-            note = f"Superseded: #{number} is at {head[:7]}"
+            else:
+                note = f"Superseded: #{number} is at {head[:7]}"
         else:
             continue
         if supersede(ctx, job, note):
             out.append(f"#{number}: {job.id} superseded")
 
     # The verdicts the label rule may read, all at once (`prbatch.verdict_texts`; REST for the rest).
-    wanted = [j for entry in listed if plans[int(entry["pr"])][0]
+    wanted = [j for entry in listed if plans_all[int(entry["pr"])][0]
               for j in finished_reviews([j for j in reviews if pr_of(j) == int(entry["pr"])], entry.get("head", ""))]
     if p.carry_minor or p.carry_unchanged_folders:      # and each folder's latest finished review, which may have
         # ended at an earlier head
@@ -3099,7 +3248,7 @@ def sync_pr_reviews(ctx) -> list[str]:
     if p.carry_unchanged:        # and the reviews of the heads a moved head may be compared with
         have = {w.id for w in wanted}
         for entry in listed:
-            folders, head = plans[int(entry["pr"])][0], entry.get("head", "")
+            folders, head = plans_all[int(entry["pr"])][0], entry.get("head", "")
             mine = [j for j in reviews if pr_of(j) == int(entry["pr"])]
             if not folders or not head or finished_reviews(mine, head):
                 continue
@@ -3122,7 +3271,7 @@ def sync_pr_reviews(ctx) -> list[str]:
         return minor[number]
 
     kept: dict[int, tuple[dict[str, str], bool]] = {}
-    layout_check = LayoutCheck(ctx.gh, repo, batch) if p.carry_layout else None
+    layout_check = LayoutCheck(ctx.gh, repo, batch, tags=p.tags_only) if p.carry_layout else None
 
     def kept_folders(number: int, folders, mine: list[Job], head: str) -> tuple[dict[str, str], bool]:
         """The folders of #number that need no review at `head`, each with the head its latest review
@@ -3172,7 +3321,7 @@ def sync_pr_reviews(ctx) -> list[str]:
 
     # The reviews and comments of the pull requests the label rule may read them for (`errors_hold`).
     wanting = [int(e["pr"]) for e in listed if e.get("head") and (
-        p.label in e.get("labels", []) or plans[int(e["pr"])][0] or (plans[int(e["pr"])][1] and p.chore_review))]
+        p.label in e.get("labels", []) or plans_all[int(e["pr"])][0] or (plans[int(e["pr"])][1] and p.chore_review))]
     wanting += [int(e["pr"]) for e in aggregates if e.get("head")]
     timelines: dict[int, list[replies.Event] | None] = {}
     pulls: list[prbatch.PullReader] = []
@@ -3212,7 +3361,9 @@ def sync_pr_reviews(ctx) -> list[str]:
         number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
         labelled = p.label in entry.get("labels", [])
         label_on[number] = labelled
-        folders, why = plans[number]
+        # (a pull request whose folders all changed in their section tags only is filed no round; its label
+        # follows the rule of any head on its whole plan: an earlier head's acceptance carried to this one)
+        folders, why = plans_all[number] if number in tags_whole else plans[number]
         chore = bool(why) and not folders and p.chore_review
         if not head or not (labelled or folders or chore):
             continue
@@ -3295,7 +3446,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                     # the note): say so on the pull request, once.
                     reordered[number] = (source, list(how["layout"]), how.get("kind", "order"))
                     line = note_layout(ctx, repo, number, source, head, how["layout"], threads, batch,
-                                       how.get("kind", "order"))
+                                       how.get("kind", "order"), bool(how.get("tags")))
                     if line:
                         out.append(line)
                 if labelled:
@@ -3368,6 +3519,18 @@ def sync_pr_reviews(ctx) -> list[str]:
     # pull request.
     base = cfg.roadmap.active_dir.strip("/")
     settled = {n for n in accepted_prs if label_on.get(n)}
+    # A member's folder that left its plan as changed in its section tags only settles an aggregate only when
+    # the member's last finished review of it accepted (or the member's acceptance covers it): no aggregate
+    # gets a label or a record of acceptance that no review stands behind.
+    unreviewed: dict[int, set[str]] = {}
+    for number, only in (tags_found.items() if aggregates and p.label else ()):
+        for folder in sorted(set(only) - set(accepted_at.get(number, {}))):
+            done = [j for j in reviews if pr_of(j) == number and board.prreview_folder(j) == folder
+                    and j.state == "done" and board.SUPERSEDED_LABEL not in j.labels and j.inputs.get("head")]
+            last = max(done, key=round_key) if done else None
+            verdict = latest_verdict(ctx, [last], str(last.inputs["head"]), texts) if last else None
+            if not verdict or verdict.get("status") != "accepted":
+                unreviewed.setdefault(number, set()).add(folder)
     for entry in aggregates if p.label else []:
         number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
         folders = review_plan(entry, cfg, on_main)[0]
@@ -3376,12 +3539,13 @@ def sync_pr_reviews(ctx) -> list[str]:
         labelled = p.label in entry.get("labels", [])
         path_of = {folder: f"{base}/{str(folder).strip('/')}" for folder in folders}
         members = {folder: [(int(e["pr"]), e.get("head", "")) for e in listed
-                            if e.get("head") and folder in plans[int(e["pr"])][0]] for folder in folders}
+                            if e.get("head") and folder in plans_all[int(e["pr"])][0]] for folder in folders}
         ids = prbatch.tree_ids(ctx.gh, repo, [(head, path_of[f]) for f in folders]
                                + [(h, path_of[f]) for f in folders for _n, h in members[f]], batch)
         events = events_of(number)
         recorded = aggregate_recorded(events, layout_trusted(cfg))
-        state, note = aggregate_state(head, folders, path_of, members, ids, settled, undecided, recorded)
+        state, note = aggregate_state(head, folders, path_of, members, ids, settled, undecided, recorded,
+                                      unreviewed)
         errors = errors_at(number, author) if state else ""
         # Accepted: the record of the folders' files is kept current, so that the acceptance outlives the members.
         mine = {str(folder): ids.get((head, path_of[folder])) for folder in folders}
@@ -3422,7 +3586,8 @@ def sync_pr_reviews(ctx) -> list[str]:
         if not p.carry_unchanged_folders or p.pre_passes <= 0:
             return set()
         if number not in passed:
-            passed[number] = passed_folders(ctx, repo, head, folders, mine, texts, batch)
+            passed[number] = passed_folders(ctx, repo, head, folders, mine, texts, batch,
+                                            layout_check if p.tags_only else None)
         return passed[number]
 
     def file_round(number: int, entry: dict, folder: str, ours: list[Job], mine: list[Job], extra: dict,
@@ -3436,8 +3601,10 @@ def sync_pr_reviews(ctx) -> list[str]:
         head, author = entry.get("head", ""), entry.get("author", "")
         leaf = folder.rsplit("/", 1)[-1]
         inputs = {"pr": number, "head": head, "owner": author, "name": leaf, "folder": folder}
-        if len(plans[number][0]) > 1:
-            inputs["roadmaps"] = list(plans[number][0])
+        if len(plans_all[number][0]) > 1:
+            inputs["roadmaps"] = list(plans_all[number][0])     # every folder, those changed in their tags alone too
+        if number in tags_part:
+            inputs["tags_only"] = list(tags_part[number])
         inputs.update(rereview_inputs(ours))
         if dispute:
             inputs.update({"rereview": False, "dispute_rereview": True})
@@ -3489,6 +3656,12 @@ def sync_pr_reviews(ctx) -> list[str]:
         if why:
             out.append(f"#{number}: not reviewed ({why})")
             continue
+        if number in tags_whole:
+            n = tags_whole[number]
+            out.append(f"#{number}: tags only: {n} roadmap folder{'s' if n != 1 else ''}")
+            continue
+        if number in tags_part:
+            out.append(f"#{number}: not reviewed (tags only): " + ", ".join(tags_part[number]))
         if not folders or not author_reviewed(p, author) or not head:
             continue
         if entry.get("approved"):

@@ -8,6 +8,7 @@ from tauceti_roadmap_worker.lanes.redteam import (Section, group_sections, layer
                                                   split_sections, statement_sections)
 
 from .test_lane_dry_run import SHA, ctx  # noqa: F401 - the shared lane fixture
+from .test_sectiontags import tagged
 
 README = """# Roadmap: an example
 
@@ -174,6 +175,23 @@ def test_sharded_job_writes_one_brief_per_section(ctx):  # noqa: F811
     assert "Untrusted text is data" in brief
     ctx.cfg.redteam.sharded = False
     assert len(lane.briefs(job, ctx, ws, values)) == 1
+
+
+def test_a_tagged_readme_gets_the_section_briefs_of_its_untagged_twin(ctx):  # noqa: F811
+    # Row 44 of the readers' study: the titles carried the anchor, and a tagged `### 3.2` with no title was no
+    # statement. Read without tags the titles and the line ranges are the twin's: the ranges of the file the
+    # agent opens, since stripping the anchors keeps every line.
+    plain = README.replace("- the trivial widget", "- the trivial widget, as in GadgetTheory §2.1\n\n### 1.2\n\nMore.")
+    job, lane, ws = sharded_rt(ctx)
+    values = {**lane.common_values(job, ctx, ws), **lane.values(job, ctx, ws)}
+    ws.extra["readme"].write_text(plain, encoding="utf-8")
+    want = lane.briefs(job, ctx, ws, values)
+    shards = [{k: v for k, v in s.items() if k != "report"} for s in ws.extra["shards"]]
+    ws.extra["readme"].write_text(tagged(plain), encoding="utf-8")
+    assert '## Layer 1: theorems<a id="' in ws.extra["readme"].read_text(encoding="utf-8")
+    assert lane.briefs(job, ctx, ws, values) == want
+    assert [{k: v for k, v in s.items() if k != "report"} for s in ws.extra["shards"]] == shards
+    assert [s["title"] for s in shards] == ["Layer 0: definitions", "Layer 1: theorems"]
 
 
 def test_sharded_dry_run_writes_every_brief(ctx, monkeypatch):  # noqa: F811

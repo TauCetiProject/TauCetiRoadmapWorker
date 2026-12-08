@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from . import board, fetcher, prbatch
+from . import board, fetcher, prbatch, sectiontags
 from .gh import GHError
 
 MARKER = "<!--tauceti-roadmap-report:v1 "
@@ -65,6 +65,15 @@ class Report:
 def normalise(text: str) -> str:
     """Runs of whitespace as one space, ends trimmed (case kept)."""
     return " ".join(str(text or "").split())
+
+
+def quoted_in(anchor: str, path: str, text: str) -> bool:
+    """Whether the passage `anchor` a report quotes is in the file `path` whose text is `text`, white space
+    aside. A README and the passage are read without their section tags (`sectiontags.strip_tags`), so
+    that a passage quoted as GitHub renders it, or from a version without tags, is found all the same."""
+    if path.endswith("README.md"):
+        anchor, text = sectiontags.strip_tags(str(anchor or "")), sectiontags.strip_tags(text or "")
+    return normalise(anchor) in normalise(text)
 
 
 def _names(data: dict, key: str) -> tuple[tuple[str, ...], str]:
@@ -380,7 +389,7 @@ def sync_reports(ctx, now: dt.datetime | None = None) -> list[str]:
             out.append(f"reports: {url}: {what}: already {job.id}; source noted" + " (dry run)" * ctx.dry_run)
             continue
         here = [(p, texts.get((head, p))) for p in paths(cfg, rep.roadmap, rep.file)]
-        place = next((p for p, text in here if text is not None and normalise(rep.anchor) in normalise(text)), "")
+        place = next((p for p, text in here if text is not None and quoted_in(rep.anchor, p, text)), "")
         if not place:
             out.append(f"reports: {url}: {what}: the anchor is not in the file on main (or main could not be "
                        "read); not filed")

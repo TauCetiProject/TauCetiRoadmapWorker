@@ -78,7 +78,9 @@ def gate_section(problems: list[str], result: gates.GateResult | None, repairs: 
         lines += ["", "Say in the report, after the finding sections, what you changed for each of them."]
     if repairs:
         lines += ["", "Repaired by the worker before this round, mechanically (no longer a gate failure; do not undo "
-                  "it): " + "; ".join(repairs) + ". GitHub gives every heading its own id, so the tags were residue."]
+                  "it): " + "; ".join(repairs) + ". GitHub gives every heading its own id, so those tags were residue; "
+                  "a section tag's anchor (`<a id=\"7k2qxm\"></a>` glued to a unit's heading or bold label) is not, "
+                  "and the worker left every section tag as it was."]
     return "\n".join(lines)
 
 

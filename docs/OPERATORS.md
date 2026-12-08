@@ -600,7 +600,7 @@ there is no minimum size.
 
 Before the agent of a package fix (or of a red-team fix on a board pull request) runs, the lane runs
 the package gate on the package as it stands. It removes `<a id>` anchor tags itself (internal links
-pointed at the heading slugs) and lists every other failure in the brief's mandatory section "Gate
+pointed at the heading slugs; a section tag's anchor, and a link to it, stay) and lists every other failure in the brief's mandatory section "Gate
 failures to clear": the round log's line, the gate's rule and every hit (logged `before the agent: ...`).
 The gate after the agent is unchanged.
 
@@ -819,6 +819,27 @@ hold a README.md), and works out each pull request's roadmap folders:
   `#N: not reviewed (chore by its title)`: a pull request titled as a conventional-commit chore or as an archive (`Archive X after …`: housekeeping that only touches the consumers of a roadmap moved to the completed directory)
   (`chore: ...`, `chore(Name): ...`), or one that edits more than `max_folders` roadmap folders,
   unless it adds the README.md of every one of them (a bundle of new roadmaps is reviewed).
+- With `tags_only` (off by default), a roadmap folder whose whole change against the merge base is
+  the anchors of section tags in its README (anchors added to its units, or moved with them, none
+  removed, nothing else of the README changed: `sectiontags.tags_only`; no other file of the folder
+  changed) is not reviewed and holds no label back, the log saying `#N: not reviewed (tags only):
+  Foo`. Its review jobs still name it among the pull request's folders (`roadmaps`, and `tags_only`):
+  the review of another folder takes it as the pull request's own, its posted comment says it changed in
+  its section tags only and does not count it among the roadmaps the acceptance needs, and the lane's own
+  label step does not wait for it. A round of an earlier head that names it is closed as superseded,
+  saying so. A pull request all of whose folders are such is reported `#N: tags only: 3 roadmap
+  folders` and is filed no round; its label follows the rule of any head on its whole plan: it is on
+  when the acceptance of an earlier head carries to this one (the difference since being tags only,
+  `carry_layout`), so it comes back after a review that pointed out errors is answered, and off when no
+  head of it was ever accepted. An aggregate counts a member's tags-only folder as settled only when the
+  member's last review of it accepted. The rule applies only to a pull request every changed file of
+  which lies in a roadmap folder of its plan (a chore stays a chore), never to a folder that a review
+  round of the present head names, open or ended (its verdict counts), and it fails towards reviewing: a
+  folder whose README, merge base or tree GitHub did not give this run is planned as before. The reads,
+  with the switch on: each run, one GraphQL read of the head README of every folder whose one listed
+  change is its README.md, modified; for those with a tag, one REST comparison per head for the merge
+  base, then the folder's entries and the two READMEs (`LayoutCheck`). All of them are kept in the object
+  cache by commit, so with the cache a head is read once. Off, none of this runs and nothing is read.
 
 Each roadmap folder gets its own job, `PRREVIEW-<Leaf>~k` (`<Leaf>` the folder's last component, `k`
 one more than that name's earlier reviews), with inputs `folder` (relative to the active directory),
@@ -945,7 +966,8 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `carry_minor` | `false` | an acceptance with small corrections applies them in one small commit on a pool author's pull request (and, in reviews before 2026-11-18, a review whose every finding is P3 ended with its repair): no further review of that folder is filed for the repaired head, and the pull request is labelled once every folder is settled (below) |
 | `carry_unchanged` | `true` | a head that moved without changing the pull request's roadmap folders (a rebase, a merge of the base branch) keeps the acceptance of the head it came from: the label stays and no review of the new head is filed (below) |
 | `carry_unchanged_folders` | `true` | the same folder by folder, on a pull request with several roadmap folders: a folder whose latest review settled the files it still holds is not reviewed again when another folder's repair moves the head, and counts as accepted there; a waiting round of a folder whose files did not change stays on the board (below) |
-| `carry_layout` | `true` | with the two above, a roadmap folder whose README only had its top-level sections reordered, every other file unchanged, holds the same files: the acceptance carries however many lines moved, and the pull request gets one housekeeping note (below) |
+| `carry_layout` | `true` | with the two above, a roadmap folder whose README only had its top-level sections reordered, every other file unchanged, holds the same files: the acceptance carries however many lines moved, and the pull request gets one housekeeping note (below); with `tags_only`, so does one whose README only gained or moved anchors of section tags |
+| `tags_only` | `false` | section tags understood: a folder whose whole change against the merge base is anchors of section tags is not reviewed (above), an acceptance carries across such a change (kind `tags`, with `carry_layout`), and the overlap report takes such a head as no revision; off, none of the three runs and none of their reads is made |
 | `defer_outside` | `false` | a repair may settle a finding as `outside this folder: <where>`; the review's verdict records it and later reviews of the folder do not raise it again (below) |
 | `repair_pool` | `true` | a review that asks for changes on a pool author's pull request, by a pool operator, repairs it in the same job |
 | `repair_models` | `{}` | the model such a repair runs on, by the model that reviewed: `{ fable = "claude-opus-5-5" }` has a worker reviewing with `fable` run the repair with `claude-opus-5-5` (a model of the same agent; the usage record names the model that ran). A reviewing model that is not listed repairs with itself |
@@ -1049,6 +1071,18 @@ a format note. The build failing or a real cycle or upward supplier is always a 
 refuses a report whose posted parts name a check's label (`prnum`, `readme-ids-missing`, "gate:
 residue"), a file or folder of the worker, a job id or a local path, and asks for the sentence.
 The worker's own pushes (ports, repairs) still pass every rule, form included.
+
+A README may carry section tags, which the roadmap repository's own tool assigns and checks
+(`.github/scripts/section_tags.py`): an anchor `<a id="7k2qxm"></a>` glued to a unit's heading or
+right after its bold label. Citations stay written by number. The worker copies that repository's
+`strip_tags` (`sectiontags.py`, to be kept equal to it), which removes those anchors and nothing else,
+and its parsers read the README without them: the gate (`scan_folder`, `readme_layers`,
+`readme_targets`), the supplier graph, the overlap report and the resolver, the layout request, the
+heading list of a review's change against the base, the red-team section passes and the report intake.
+Every count and every line number is that of the untagged twin. The residue rule never counts a tag's
+anchor, and the briefs say what a tag is and that agents never add, remove, alter, invent or move one.
+What writes a README (`layout`, `overview`, the anchor repair) keeps every tag where it is; what shows a
+diff or a file to a model or a person shows it as it is.
 
 The worker posts one comment on the pull request per folder, in the posted layout (the section on
 `reformat-reviews` below): the header lines (`🤖 AI review (<agent>, <model>) of <sha>`, then
@@ -1204,10 +1238,21 @@ nothing else: the folder's entries at both heads agree except `README.md`, and t
 same opening and the same `##` sections, each byte for byte, in another order
 (`layout.section_permutation`; the blank lines between sections are not text). There is no limit on
 the lines moved. Any other difference in the folder, a word in a section, a new section, a change to
-`Suggested.lean`, is a change, and the folder is reviewed as before. The comparison costs reads only
-where an acceptance would otherwise be lost: it is made when a folder's tree differs from that of an
-accepted (or settled) earlier head, with one GraphQL query for the folder entries and, when only the
-README differs, one for the two READMEs. When the acceptance carries this way the log reads
+`Suggested.lean`, is a change, and the folder is reviewed as before. With `tags_only` the two READMEs
+are compared without the anchors of their section tags (`sectiontags.strip_tags`): a README that only
+gained anchors, or had them moved with their units, holds the same files too, with no record needed (kind
+`tags`: the log reads `up to the section tags of the README of Foo`, the note `only the section tags
+of the README changed in Foo/ …`); a reordering that also added or moved anchors is a reordering, its
+note saying "apart from its section tags". A README that lost a tag is a change. A pass that asked
+for nothing keeps its folder's next round the final review across such a change of tags
+(`passed_folders`). Without `tags_only` the READMEs are compared as they are. Three comparisons stay by git tree id: a round nobody took is closed and filed
+again across a change of tags (`unmoved_rounds`, `PRReviewLane.folder_unmoved`: its repair is carried
+onto the branch only when the folder holds the files it read), and an aggregate's folder that differs
+from its member's in tags alone differs (`aggregate_state`). For the carried acceptance the comparison
+costs reads only where an acceptance would otherwise be lost: it is made when a folder's tree differs
+from that of an accepted (or settled) earlier head, with one GraphQL query for the folder entries and,
+when only the README differs, one for the two READMEs; with `tags_only`, the review plan's rule (above)
+asks it every run for the folders it reads. When the acceptance carries this way the log reads
 `ai-found-no-errors kept (the roadmap folders at <sha7> are those of <sha7>, up to the order of the README
 sections of Foo, whose acceptance stands: …)`, and `board sync` posts one housekeeping note on the pull
 request (`Housekeeping at <sha7>: only the order of the README's sections changed in Foo/ since
@@ -1534,8 +1579,8 @@ jobs repository, beforehand to give them a colour and a description.
 The README-shape brief puts `## Scope and ownership` and `## Exact supplier contracts` at the end,
 just before `## References`, and `## How to read the build` directly after the opening summary. Older
 roadmaps have them near the top. `tauceti-roadmap layout` moves them as a pure reordering: each
-section moves whole, no byte of any section changes, the blank lines between sections stay where they
-were, and the result is checked to be a permutation of the original's sections (the command refuses a
+section moves whole (a section tag's anchor with its heading), no byte of any section changes, the blank
+lines between sections stay where they were, and the result is checked to be a permutation of the original's sections (the command refuses a
 README it cannot read as sections). Only those three headings move, matched exactly: a heading that
 mixes them with other matter (`## Scope and conventions`) stays where its author put it. It is
 idempotent: a README in order is left alone.
@@ -1628,7 +1673,8 @@ direction fixes it proposes in the sections that moved (accepted only as swaps o
 following/preceding, later/earlier, after/before, of a phrase found once in that section), and, for
 the operator, where each headline and neighbour comes from. The opening is held to its form (it opens
 with `**Summary.**`, at most about 500 words, no heading, no locator, no pull-request number, no Lean
-name the old opening did not use); one refusal is sent back to the agent once. Then the whole README is
+name the old opening did not use, and the anchors of section tags the old opening had, no more, no
+fewer); one refusal is sent back to the agent once. Then the whole README is
 checked against the one at the head (`layout.rewrite_problems`): it may differ only in (a) the
 opening, (b) the order of the top-level sections, (c) a `## How to read the build` section gone whole,
 (d) direction-word swaps inside the scope, the supplier contracts and the guide. A README the check
@@ -2051,8 +2097,8 @@ that asks for changes or has no readable verdict, a roadmap the board already ha
 waiting in an open import pull request. Every job records the explorer job and issue it rests on
 (`inputs.explorer`), so reruns import nothing twice.
 
-On the way a README loses its `<a id>` anchor tags (process residue to the package gate), its internal
-links pointed at the heading slugs, and a roadmap whose `packets/<Name>.json` lists sources gets a
+On the way a README loses its `<a id>` anchor tags (process residue to the package gate; a section
+tag's anchor stays), its internal links pointed at the heading slugs, and a roadmap whose `packets/<Name>.json` lists sources gets a
 `sources.toml` made from them: each work `uncertified` (licence class `none`, since the board has
 fetched none), with the URL, arXiv id, edition and the SHA-256 of the copy the explorer read; a lane
 that fetches one with `sources fetch --id <id>` records it as certified. Once the pull requests are

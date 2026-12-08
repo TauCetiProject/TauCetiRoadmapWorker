@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .. import board, gitops, prompts, prreviews
+from .. import board, gitops, prompts, prreviews, sectiontags
 from ..board import Job
 from .base import (
     Context,
@@ -259,6 +259,9 @@ class RedTeamLane(Lane):
             return runs
         readme = ws.extra.get("readme")
         text = readme.read_text(encoding="utf-8") if readme and readme.is_file() else ""
+        # (read without the anchors of section tags: the titles carry none, and every line keeps its
+        # number, so the ranges are those of the file the agent opens)
+        text = sectiontags.strip_tags(text)
         groups = group_sections(statement_sections(layer_units(split_sections(text))), ctx.cfg.redteam.shard_max)
         ws.extra["shards"] = []
         for k, group in enumerate(groups, 1):
