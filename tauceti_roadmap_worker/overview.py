@@ -35,7 +35,7 @@ from pathlib import Path
 from . import agents, gates, intake, layout, openroadmaps, prbatch, prompts, relayout
 from .gh import GHError, GHHalt, GHRateLimited
 
-OUT_NAME, PLAN_NAME, CHECK_NAME = "opening.md", "overview.json", "check.json"
+OUT_NAME, PLAN_NAME, CHECK_NAME, SENTENCES_NAME = "opening.md", "overview.json", "check.json", "sentences.json"
 WORD_LIMIT = 850          # words of an opening the worker refuses beyond (the brief asks for 250 to 700)
 TIMEOUT = 30 * 60
 LEAN_NAME = re.compile(r"`([A-Za-z_][\w']*(?:\.[A-Za-z_][\w']*)+|[A-Za-z][\w']*_[\w'.]+)`")
@@ -221,6 +221,29 @@ def agent_values(ctx, workdir: Path, folder: str, original: str, fixed: list[tup
             "MECHANICAL": "\n".join(f"- in `## {h}`: “{a}” became “{b}”" for h, a, b in fixed) or "- none"}
 
 
+SENTENCE_END = re.compile(r"([.!?][\"”’)*_]*)\s+(?=[\"“‘(*_`\[$]*[A-Z])")
+ITEM = re.compile(r"\n(?=\s*(?:[-*+]|\d+[.)])\s)")
+
+
+def sentences(opening: str) -> list[str]:
+    """The opening cut into the spans its reader answers for, in order: its sentences, more or less. The
+    cut is mechanical (a stop, then a capital; a list item; a paragraph), so an abbreviation can end a
+    span early; what matters is that the spans cover every word, so that an answer for each of them is
+    an answer for the whole opening. A span of under four words (a bold label) joins the next."""
+    out: list[str] = []
+    for block in re.split(r"\n\s*\n", opening):
+        short = ""
+        for item in ITEM.split(block):
+            for span in SENTENCE_END.sub("\\1\n", " ".join(item.split())).split("\n"):
+                span = (short + " " + span).strip()
+                short = span if len(span.split()) < 4 else ""
+                if span and not short:
+                    out.append(span)
+        if short:
+            out.append(short)
+    return out
+
+
 def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: int, *, agent: str, model: str,
                 launch=None) -> tuple[list[str], bool]:
     """(what a second agent, which did not write the opening, finds in it that the rest of the README
@@ -228,23 +251,31 @@ def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: i
     to its form and the layers to their words; whether a sentence of the opening says what a layer says
     is a reading, and the acceptance is carried across the push with no review, so this is the only one
     (2026-11-18: an opening said a notion did not depend "on the metric" where the layer proves it for
-    any two continuous Riemannian metrics; a referee found it a day later). The reader gets the opening
-    and the README without it in a folder of its own (`check-<attempt>`), and writes `check.json`: one
-    entry for each asserting sentence. No answer, or an answer that lists no sentence, is a problem too,
-    and so is a reader that did not finish: what it wrote before it failed covers part of the opening."""
+    any two continuous Riemannian metrics; a referee found it a day later). The reader gets the opening,
+    its sentences numbered (`sentences`, as `sentences.json`) and the README without it in a folder of
+    its own (`check-<attempt>`), and writes `check.json`: one entry for each number, saying that the
+    README supports the sentence, that it does not, or that the sentence asserts nothing. The answer is
+    held to the numbers: a sentence with no entry is unread, and an opening with an unread sentence is
+    not proposed, nor one of which the reader says that no sentence asserts anything. A reader that did
+    not finish has not read it either, whatever it wrote first."""
     cfg, where = ctx.cfg, workdir / f"check-{attempt}"
     if where.exists():
         shutil.rmtree(where)
     where.mkdir(parents=True)
     title, opening = layout.split_opening(new)
     found = layout.parts(new)
+    asked = sentences(opening)
     (where / OUT_NAME).write_text(opening + "\n", encoding="utf-8")
+    (where / SENTENCES_NAME).write_text(
+        json.dumps([{"n": k, "sentence": s} for k, s in enumerate(asked, 1)], indent=1, ensure_ascii=False) + "\n",
+        encoding="utf-8")
     (where / "README.md").write_text(
         layout.join([layout.Part("", title + "\n", "\n"), *found[1:]], ["\n", *[p.gap for p in found[1:]]]), encoding="utf-8")
     (where / "Suggested.lean").write_text(lean, encoding="utf-8")
     brief = prompts.render("overview-check", {
         "ROADMAP": folder.rsplit("/", 1)[-1], "OPENING": str(where / OUT_NAME), "README": str(where / "README.md"),
-        "LEAN": str(where / "Suggested.lean"), "OUT": str(where / CHECK_NAME)})
+        "SENTENCES": str(where / SENTENCES_NAME), "LEAN": str(where / "Suggested.lean"),
+        "OUT": str(where / CHECK_NAME)})
     result = agents.run_agent(agents.AgentRun(
         agent=agent, model=model, workdir=where, brief=brief, log_out=where / "run.out", log_err=where / "run.err",
         timeout=TIMEOUT, sandbox_profile=cfg.sandbox.profile, proxy_url=cfg.sandbox.proxy_url,
@@ -256,14 +287,19 @@ def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: i
                 + ("timed out" if result.timed_out else f"exit {result.exit_code}") + ")"], False
     try:
         answer = json.loads((where / CHECK_NAME).read_text(encoding="utf-8"))
-        sentences = [x for x in answer["sentences"] if isinstance(x, dict) and str(x.get("sentence") or "").strip()]
+        entries = {x["n"]: x for x in answer["sentences"]
+                   if isinstance(x, dict) and isinstance(x.get("n"), int) and not isinstance(x["n"], bool)}
     except (OSError, ValueError, KeyError, TypeError):
         return [f"the reader of the opening wrote no usable `{CHECK_NAME}`"], False
-    if not sentences:
-        return [f"the reader of the opening listed no sentence in `{CHECK_NAME}`"], False
-    return [f"the README does not support “{' '.join(str(x['sentence']).split())[:300]}”"
-            + (f" ({' '.join(str(x['why']).split())[:300]})" if x.get("why") else "")
-            for x in sentences if x.get("supported") is not True], False
+    unread = [k for k in range(1, len(asked) + 1) if k not in entries]
+    if unread:
+        return [f"the reader of the opening answered for {len(asked) - len(unread)} of its {len(asked)} sentences "
+                f"(not for {', '.join(map(str, unread[:12]))}{', …' if len(unread) > 12 else ''})"], False
+    judged = [(s, entries[k]) for k, s in enumerate(asked, 1) if entries[k].get("asserts") is not False]
+    if not judged:
+        return ["the reader of the opening found no sentence that asserts anything"], False
+    return [f"the README does not support “{s[:300]}”" + (f" ({' '.join(str(x['why']).split())[:300]})" if x.get("why") else "")
+            for s, x in judged if x.get("supported") is not True], False
 
 
 def propose(ctx, workdir: Path, folder: str, path: str, readme: str, lean: str, *, agent: str, model: str,

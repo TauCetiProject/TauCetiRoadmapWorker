@@ -226,13 +226,21 @@ def writer_and_reader(opening, plan, answers, exit_code=0):
 def test_a_second_agent_reads_the_opening_against_the_rest_before_it_is_proposed(tmp_path):
     ctx, plan = context(tmp_path), {"fold_guide": False, "directions": []}
     args = (ctx, tmp_path / "w", "Toy", "TauCetiRoadmap/Toy/README.md", OLD, "import Mathlib\n")
-    good = {"sentences": [{"sentence": "It proves Lagrange's theorem.", "where": "2.1", "supported": True}]}
-    bad = {"sentences": [good["sentences"][0], {"sentence": "The order divides the order of every group.",
-                                                "where": "2.1", "supported": False, "why": "2.1 is for finite groups"}]}
-    # Supported throughout: proposed. The reader had the opening and the README without it, nothing else.
+    assert overview.sentences(OPENING) == [
+        "**Summary.** This roadmap develops the order of an element of a finite group and proves Lagrange's theorem: "
+        "the order of a subgroup of a finite group divides the order of the group.",
+        "It builds on Mathlib's index of a subgroup.",
+        "Layer 1 defines the order; Layer 2 proves Lagrange's theorem."]
+    assert overview.sentences("**Scope.** See e.g. §2. It has:\n- one layer. Two targets.\n- A gap.") == [
+        "**Scope.** See e.g. §2.", "It has: - one layer.", "Two targets. - A gap."]     # short spans join the next
+    yes = [{"n": 1, "asserts": True, "where": "2.1", "supported": True}, {"n": 2, "where": "suppliers", "supported": True}]
+    good = {"sentences": yes + [{"n": 3, "asserts": False}]}
+    bad = {"sentences": [{"n": 1, "where": "2.1", "supported": False, "why": "2.1 is for finite groups"}, *good["sentences"][1:]]}
+    # Supported throughout: proposed. The reader had the opening, its sentences and the README without it.
     launch, seen = writer_and_reader(OPENING, plan, [good])
     got = overview.propose(*args, agent="claude", model="m", launch=launch, check=True)
     assert got.new and len(seen) == 1 and seen[0][overview.OUT_NAME].strip() == OPENING.strip()
+    assert [x["n"] for x in json.loads(seen[0][overview.SENTENCES_NAME])] == [1, 2, 3]
     assert "**Summary.**" not in seen[0]["README.md"] and "## Layer 2: Lagrange's theorem" in seen[0]["README.md"]
     assert seen[0]["README.md"].startswith("# Roadmap: toy groups\n")
     # A sentence the README does not support goes back to the writer once; unsupported again, nothing is proposed.
@@ -240,13 +248,19 @@ def test_a_second_agent_reads_the_opening_against_the_rest_before_it_is_proposed
     assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True).new and len(seen) == 2
     launch, seen = writer_and_reader(OPENING, plan, [bad, bad])
     got = overview.propose(*args, agent="claude", model="m", launch=launch, check=True)
-    assert got.new == "" and got.why == ("refused: the README does not support “The order divides the order of every "
-                                         "group.” (2.1 is for finite groups)")
-    # A reader that leaves no answer, or lists nothing, or omits `supported`, never passes an opening.
-    for answer, why in ((None, "the reader of the opening wrote no usable `check.json`"),
-                        ({"sentences": []}, "the reader of the opening listed no sentence in `check.json`"),
-                        ({"sentences": [{"sentence": "It proves Lagrange's theorem."}]},
-                         "the README does not support “It proves Lagrange's theorem.”")):
+    assert got.new == "" and got.why.startswith("refused: the README does not support “**Summary.** This roadmap develops")
+    assert got.why.endswith("divides the order of the group.” (2.1 is for finite groups)")
+    # The answer is held to the worker's numbers: support for one sentence of three is not a reading of the
+    # opening, nor is an answer by the reader's own list, nor one that calls every sentence orientation.
+    no = "the reader of the opening "
+    for answer, why in ((None, no + "wrote no usable `check.json`"),
+                        ({"sentences": yes[:1]}, no + "answered for 1 of its 3 sentences (not for 2, 3)"),
+                        ({"sentences": [{"sentence": "It proves Lagrange's theorem.", "supported": True}]},
+                         no + "answered for 0 of its 3 sentences (not for 1, 2, 3)"),
+                        ({"sentences": yes + [{"n": True, "supported": True}]}, no + "answered for 2 of its 3 sentences (not for 3)"),
+                        ({"sentences": [{"n": k, "asserts": False} for k in (1, 2, 3)]}, no + "found no sentence that asserts anything"),
+                        ({"sentences": yes + [{"n": 3}]},
+                         "the README does not support “Layer 1 defines the order; Layer 2 proves Lagrange's theorem.”")):
         launch, seen = writer_and_reader(OPENING, plan, [answer, answer])
         assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True).why == "refused: " + why
     # A reader that fails after writing its support for one sentence has not read the opening.
