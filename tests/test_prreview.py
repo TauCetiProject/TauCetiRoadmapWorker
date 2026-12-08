@@ -229,9 +229,102 @@ def test_a_roadmap_folder_carrying_sources_notes_or_scratch_fails_the_gate(tmp_p
     # never the check's label, which a review must not cite.
     assert "## A roadmap folder holds only README.md" in report and "About substance. 4 hits:" in report
     assert "stray-files" not in report and "A false positive is dropped" in report
+    # A note (a bare `import Mathlib`) is shown apart, fails nothing and is no remark of the review.
+    result.notes = gates.whole_mathlib_notes("import Mathlib\n")
+    report = lane_prreview.gate_document(result, H1)
+    assert ("## Notes (no check failed for them; neither a finding nor a format note of the review)\n\n"
+            "- Suggested.lean line 1, about form: `import Mathlib`") in report
+    passing = gates.GateResult("Toy", counts={"imports": 0}, notes=result.notes)
+    assert lane_prreview.gate_document(passing, H1).startswith(
+        f"# The worker's automatic checks at {H1[:7]} (data)\n\nEvery check passed.\n\n## Notes (no check failed")
     # A project may allow more files by name.
     allowed = gates.GateOptions(roadmap_files=["README.md", "Suggested.lean", "metadata.toml", "PROGRESS.md"])
     assert gates.run_gate(root, "Toy", allowed).counts["stray-files"] == 3
+
+
+REMOVED_CHECKS = ("mathlib-subimports", "no-import-mathlib")       # counts of another version of the gate
+
+
+def test_a_kept_gate_record_keeps_its_notes_and_one_where_a_check_the_gate_does_not_have_failed_is_set_aside(
+        tmp_path):
+    record = tmp_path / "gate.json"
+    result = gates.GateResult("Toy", counts={"imports": 0, "no-imports": 0, "build": 1},
+                              details={"build": ["Suggested.lean:3:0: error: unknown identifier"]},
+                              notes=gates.whole_mathlib_notes("import Mathlib\n"))
+    lane_prreview.save_gate(record, H1, result)
+    kept = lane_prreview.load_gate(record, H1)
+    assert kept is not None and kept.notes == result.notes and kept.counts == result.counts and not kept.ok
+    assert lane_prreview.load_gate(record, H2) is None                         # another head
+    assert not any(key in gates.GATE_RULES for key in REMOVED_CHECKS)
+    # A removed check that failed, or an `imports` failure beside a removed key (the other version's rule may
+    # have counted it), sets the record aside: the gate runs again.
+    data = json.loads(record.read_text(encoding="utf-8"))
+    for counts in ({"imports": 0, "mathlib-subimports": 1, "no-import-mathlib": 0},
+                   {"imports": 0, "mathlib-subimports": 0, "no-import-mathlib": 1},
+                   {"imports": 1, "mathlib-subimports": 0, "no-import-mathlib": 0}):
+        record.write_text(json.dumps({**data, "counts": counts}), encoding="utf-8")
+        assert lane_prreview.load_gate(record, H1) is None, counts
+    # Without a removed key, an `imports` failure is this gate's own and the record stands.
+    record.write_text(json.dumps({**data, "counts": {"imports": 1}}), encoding="utf-8")
+    assert lane_prreview.load_gate(record, H1).counts == {"imports": 1}
+
+
+def test_a_review_gate_record_whose_removed_checks_counted_zero_is_reused_without_them(dry_ctx, monkeypatch):  # noqa: F811
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane = lane_for(job)
+    ws = lane.prepare(job, dry_ctx)
+    ran = []
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        ran.append(name)
+        return gates.GateResult(name, counts={"imports": 0, "build": 0})
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    ctx = dataclasses.replace(dry_ctx, dry_run=False)
+    record = ws.job_dir / lane_prreview.GATE_RECORD
+    old = gates.GateResult("Foo", counts={"imports": 0, "mathlib-subimports": 0, "no-import-mathlib": 0, "build": 0},
+                           details={"mathlib-subimports": []}, notes=gates.whole_mathlib_notes("import Mathlib\n"))
+    lane_prreview.save_gate(record, ws.extra["head"], old)
+    kept = lane.review_gate(job, ctx, ws)
+    assert ran == [] and kept.ok and kept.counts == {"imports": 0, "build": 0} and kept.details == {}
+    assert kept.notes == old.notes
+    # A failed removed check: the gate runs again and its result replaces the record.
+    old.counts["no-import-mathlib"] = 1
+    lane_prreview.save_gate(record, ws.extra["head"], old)
+    assert lane.review_gate(job, ctx, ws).ok and ran == ["Foo"]
+    assert json.loads(record.read_text(encoding="utf-8"))["counts"] == {"imports": 0, "build": 0}
+
+
+def test_a_repair_gate_record_whose_removed_checks_counted_zero_carries_the_repair_on(dry_ctx, monkeypatch):  # noqa: F811
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane = lane_for(job)
+    ws = lane.prepare(job, dry_ctx)
+    ctx = dataclasses.replace(dry_ctx, dry_run=False)
+    pushed = []
+    monkeypatch.setattr(lane_prreview, "owes", lambda ctx, job, effect: False)        # the repair is made
+    monkeypatch.setattr(lane_prreview, "repaired_head", lambda ctx, job: H2)
+    monkeypatch.setattr(lane_prreview, "carried_onto", lambda ctx, job: "")
+    monkeypatch.setattr(lane_prreview, "merged_base", lambda ctx, job: "")
+    monkeypatch.setattr(lane, "carry_record", lambda job, ctx, ws: None)
+    monkeypatch.setattr(lane_prreview, "push_and_reply",
+                        lambda lane, ctx, job, ws, report, answered, gate, **kw: pushed.append(gate) or "replied")
+    (ws.job_dir / lane_prreview.REPAIR_REPORT).write_text("## H01 — applied\n", encoding="utf-8")
+    (ws.job_dir / lane_prreview.ANSWERED).write_text("{}\n", encoding="utf-8")
+    record = ws.job_dir / lane_prreview.REPAIR_GATE
+    old = gates.GateResult("Foo", counts={"imports": 0, "mathlib-subimports": 0, "no-import-mathlib": 0, "build": 0})
+    lane_prreview.save_gate(record, H2, old)
+    assert lane.repair_steps(job, ctx, ws) == f"repaired at {H2[:7]} and answered the review (replied)"
+    assert pushed[0].ok and pushed[0].counts == {"imports": 0, "build": 0}
+    # A removed check that failed: the record is incomplete, as a missing one is.
+    old.counts["mathlib-subimports"] = 2
+    lane_prreview.save_gate(record, H2, old)
+    with pytest.raises(LaneError, match="the repair's record is incomplete"):
+        lane.repair_steps(job, ctx, ws)
+
+
+def test_a_repair_leaves_a_bare_import_mathlib_unless_a_remark_asks_for_it():
+    for mode in ("full", "change"):
+        assert ("a bare `import Mathlib` stays as it is unless a remark asks for that import to change"
+                in lane_prreview.remarks_brief("needs_changes", 150, mode))
 
 
 def test_a_clean_roadmap_folder_and_a_family_index_beside_a_nested_one_have_no_stray_file(tmp_path):

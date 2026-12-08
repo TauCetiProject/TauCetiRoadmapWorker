@@ -630,6 +630,8 @@ def gate(args) -> int:
         for key, hits in result.details.items():
             for h in hits[:10]:
                 print(f"  {key}: " + (f"line {h.line}: {h.text}" if isinstance(h, gates.Hit) else str(h)))
+        for note in result.notes:                 # reported, never a failure (a bare `import Mathlib`)
+            print(f"  note: {note}")
     return result.exit_code
 
 

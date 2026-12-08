@@ -130,8 +130,9 @@ elaborate = "lake env lean {file}"
 # Suggested.lean states the roadmap's headline theorems and does not develop: at most this many
 # lines (there is no minimum).
 max_lean_lines = 5000
-# Reject `import Mathlib.<submodule>`: the Mathlib import is the single line `import Mathlib`.
-forbid_mathlib_subimports = true
+# (`forbid_mathlib_subimports` is accepted and not read: Suggested.lean imports the Mathlib modules it
+# needs, `import Mathlib.<Module>`, rather than all of Mathlib, and the Tau Ceti modules it uses; a bare
+# `import Mathlib` is a note about form, never a failure.)
 # Project-specific regular expressions that must not match README.md or Suggested.lean (for
 # example anchors of results the project has decided no roadmap may target). Empty by default.
 forbidden_patterns = []

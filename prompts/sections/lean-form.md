@@ -41,10 +41,20 @@ finished roadmap is tested against, so every statement in it must be one we are 
 - A headline names the roadmap's objects. A theorem about free variables only (functions `ℂ → ℂ`,
   bare scalars, an arbitrary type) whose conclusion is algebra on its hypotheses is not a headline:
   state it on the actual carriers or name it in the docstring as not statable.
-- Imports: the single line `import Mathlib` followed only by the individual `TauCeti.*` modules
-  actually used (the library's root module re-exports nothing; every module named must exist at
-  the pinned Tau Ceti); never `Mathlib.<submodule>` lines, never another roadmap's module, nothing
-  from a roadmap that is still a pull request. The gate refuses any other import.
+- Imports: the Mathlib modules the file needs (`import Mathlib.<Module>` lines) rather than all of
+  Mathlib, and the individual `TauCeti.*` modules it uses (the library's root module re-exports
+  nothing). This is the aim; the list need not be minimal: a module the file needs is right, and an
+  extra module that looks needed is not a finding. The gate refuses an import of another roadmap's
+  module (nothing from a roadmap that is still a pull request either) or of another package, a
+  duplicate, an import below the header and a module that does not exist at the pins. To get a
+  starting list, append `#min_imports` as the file's last line while the file elaborates, put the
+  modules it prints in the header as plain `import` lines, remove the `#min_imports` line again, and
+  check that the file still elaborates with the new header. The suggestion can miss a module when a
+  declaration has an error, and can name a module of another package such as `Batteries.*` or
+  `Lean.*`: then import the Mathlib module that re-exports what is needed, or leave that line out and
+  keep the Mathlib module that provided it before; never leave an import of another package (the
+  gate refuses it). A bare `import Mathlib` is a note about form the gate reports, never a finding: a
+  review writes no remark because a header is not minimal or still has a bare `import Mathlib`.
 - Never `set_option` of any kind (no file-level `set_option`, no `set_option … in`). A statement
   that only elaborates with an override is restated so that it elaborates under the defaults.
 - Form: one module docstring, "<title>: target signatures", saying that the roadmap is README.md

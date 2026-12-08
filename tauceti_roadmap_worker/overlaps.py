@@ -53,6 +53,7 @@ from urllib.parse import unquote
 
 from . import depgraph, sectiontags
 from . import openroadmaps as o
+from .gates import IMPORT_KEYWORD
 
 NEIGHBOURS = 5          # closest open roadmaps listed for a README
 MIN_SIMILARITY = 0.08   # below this cosine two READMEs share only the house style
@@ -560,7 +561,8 @@ LIST_HEAD = re.compile(r"\b(?:depends\s+on|dependencies)\s*:\s*$", re.IGNORECASE
 # The structured list a description may carry: `<!-- depends-on -->`, a header, then one checkbox per
 # dependency, "- [ ] #1126 AnalyticNumberTheoryPartI" or "- [ ] PlanarTopology (no pull request yet)".
 DEPENDS_BLOCK = re.compile(r"<!--\s*depends-on\s*-->(.*?)<!--\s*/depends-on\s*-->", re.DOTALL)
-LEAN_IMPORT = re.compile(r"^\s*(?:public\s+)?import\s+TauCetiRoadmap\.([A-Z][A-Za-z0-9]*)", re.MULTILINE)
+# An import of a roadmap's module, in every form the gate reads (`public`, `meta`, `all`).
+LEAN_IMPORT = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?TauCetiRoadmap\.([A-Z][A-Za-z0-9]*)", re.MULTILINE)
 PATH_SPAN = re.compile(r"`[^`\n]*/[^`\n]*`")     # `ModularForms/LevelOne/TraceFormula/`: a path, no citation
 BLOCK_ITEM = re.compile(r"^\s*[-*+]\s*\[(?P<done>[ xX])\]\s*(?:#(?P<pr>\d+)\b)?\s*(?P<name>[A-Z][A-Za-z0-9]+)?")
 

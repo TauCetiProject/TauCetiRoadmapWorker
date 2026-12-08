@@ -30,6 +30,16 @@ def test_the_version_is_read_before_the_tables():
         config.parse("schema_version = 2\n[project]\nname = 3\n", "conf.toml")    # not `project.name: expected str`
 
 
+def test_a_configuration_that_still_sets_the_removed_import_option_loads_and_changes_nothing():
+    # `[gates] forbid_mathlib_subimports` is accepted and not read: `import Mathlib.<Module>` is the correct form.
+    from tauceti_roadmap_worker import gates
+    for value in ("true", "false"):
+        cfg = config.parse(f'[project]\nname = "P"\n\n[gates]\nforbid_mathlib_subimports = {value}\n', "old.toml")
+        assert cfg.warnings == []
+        opts = gates.GateOptions.from_config(cfg)
+        assert gates.scan_folder("Toy", "# Roadmap: toy\n", "import Mathlib.Data.Nat.Basic\n", opts).ok
+
+
 def test_a_supported_or_absent_version_parses_and_unknown_keys_stay_warnings():
     assert config.parse(TEXT, "conf.toml").schema_version == 1
     bare = config.parse('[project]\nname = "P"\n\n[repositories]\ncontent = "o/c"\nnewer = 1\n', "bare.toml")

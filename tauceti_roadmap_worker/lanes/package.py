@@ -42,6 +42,7 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path) -> tuple[lis
     opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                          siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir),
                                          tauceti=gates.tauceti_sources(ws.content), merged=merged_for(ctx, ws),
+                                         mathlib=gates.mathlib_sources(ws.content),
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
     problems = [f"missing {', '.join(missing)}"] if missing else []
@@ -79,12 +80,13 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
                          name: str = "") -> list[str]:
     """Elaborate Suggested.lean in the content checkout, wired to the machine's shared Lake packages by
     the lane's prepare step (or in `where`, a worktree wired the same way). A file that imports only
-    Mathlib is elaborated with `[gates] elaborate` (`lake env lean`, fast: Mathlib's object files are
-    in the shared packages). A file that imports `TauCeti.*` modules goes through the targeted build
-    of its module (`[gates] build`): the shared packages hold Tau Ceti's sources without object
-    files, and the build makes them, once per machine, for every worker. When the elaboration cannot
-    run — no command configured by the operator is the one silent case — the problem says why, so
-    it reaches the report and the repair pass instead of being skipped. The way taken is a note:
+    Mathlib, all of it or the modules it needs, is elaborated with `[gates] elaborate` (`lake env lean`,
+    fast: the object file of every Mathlib module is in the shared packages). A file that imports
+    `TauCeti.*` modules goes through the targeted build of its module (`[gates] build`): the shared
+    packages hold Tau Ceti's sources without object files, and the build makes them, once per
+    machine, for every worker. When the elaboration cannot run — no command configured by the
+    operator is the one silent case — the problem says why, so it reaches the report and the repair
+    pass instead of being skipped. The way taken is a note:
     `Elaborate Suggested.lean: lake env lean …` or `… targeted build … (built N Tau Ceti modules, M s)`."""
     cfg = ctx.cfg
     if not cfg.gates.elaborate:
@@ -98,7 +100,7 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
         try:
             text = lean.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            text = "import Mathlib\n"        # a missing file is the package scan's finding, not an import's
+            text = ""        # a missing file is the package scan's finding: no import to build for
         modules = gates.tauceti_imports(text)
         if modules and cfg.gates.build:
             raw, how = targeted_build(ctx, ws, lean, where, name or lean.parent.name)
@@ -109,7 +111,8 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
                 raw = raw + [NO_BUILD_FOR_TAUCETI]
         problems = [NOT_ELABORATED + p.removeprefix("build did not run: ") if p.startswith("build did not run: ")
                     else "Suggested.lean: elaboration exited" + p.removeprefix("build exited") if p.startswith("build exited")
-                    else p for p in gates.explain_build_problems(text, raw, gates.tauceti_sources(where))]
+                    else p for p in gates.explain_build_problems(text, raw, gates.tauceti_sources(where),
+                                                                 gates.mathlib_sources(where))]
     notes = ws.extra.setdefault("notes", [])          # the round log shows what happened; a problem shows itself
     if how:
         notes[:] = [n for n in notes if not n.startswith(ELABORATE_NOTE)] + [ELABORATE_NOTE + how]
