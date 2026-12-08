@@ -2037,7 +2037,11 @@ class PRReviewLane(Lane):
             self.refuse_moved(job, ctx, ws, head)
             self.run_repair(job, ctx, ws, report)
         new = repaired_head(ctx, job)
-        gate = load_gate(ws.job_dir / REPAIR_GATE, new)
+        # once pushed, the kept result only words the reply: the push it checked is done
+        required = ctx.cfg.gates.require_section_check and owes(ctx, job, CONTENT_PUSH)
+        gate = load_gate(ws.job_dir / REPAIR_GATE, new, section_check=required)
+        if new and gate is None and load_gate(ws.job_dir / REPAIR_GATE, new) is not None:
+            gate = self.regate_repair(job, ctx, ws, new)
         if not new or gate is None or not report.is_file():
             raise LaneError("the repair's record is incomplete")
         if ws.extra.get("status") == "accepted" and new != head and owes(ctx, job, CONTENT_PUSH):
@@ -2106,6 +2110,23 @@ class PRReviewLane(Lane):
                 or any(path and (not path.startswith(active) or path.startswith(f"{active}{folder}/")) for path in own)):
             raise LaneError(f"the pull request moved from {head[:7]} to {found[:7]} before the repair started; "
                             "no repair was made (the next round reviews that head)")
+
+    def regate_repair(self, job: Job, ctx: Context, ws: Workspace, new: str) -> gates.GateResult:
+        """The gate run again on the repaired head `new`, as `review_gate` runs it again on the head
+        reviewed: its kept result did not run the section check `[gates] require_section_check` now
+        requires. The repair is not pushed (LaneError) unless the worktree is at `new` and the gate
+        passes there, against the head the repair stands on."""
+        wt = ws.workdir
+        if gitops.git(wt, "rev-parse", "HEAD", check=False).strip() != new:
+            raise LaneError(f"the repair's kept checks at {new[:7]} did not run the section check, and the "
+                            "worktree is no longer at that head to run them again")
+        base = carried_onto(ctx, job) or merged_base(ctx, job) or ws.extra["head"]
+        problems, gate = gate_problems(ctx, ws, job.name, board.prreview_folder(job),
+                                       self.gate_options(job, ctx, ws), base=base)
+        if problems:
+            raise LaneError("its checks failed: " + "; ".join(problems[:3]))
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, section_check=ctx.cfg.gates.require_section_check)
+        return gate
 
     def carry(self, job: Job, ctx: Context, ws: Workspace, head: str, new: str,
               gate: gates.GateResult) -> tuple[str, gates.GateResult]:

@@ -3372,6 +3372,50 @@ def test_a_repair_stopped_after_its_push_is_finished_without_a_second_push_or_re
     assert ctx.board.states == [(job.id, "submitted")] and lane_base.read_pending(ctx, job) is None
 
 
+@needs_git
+@pytest.mark.parametrize("resume", ["unchanged", "required", "required-failing"])
+def test_a_repair_gate_kept_with_the_section_check_off_is_run_again_once_it_is_required(
+        hub, monkeypatch, tmp_path, resume):  # noqa: F811
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    ctx = pool_ctx(rh)
+    ctx.cfg.gates.require_section_check = False
+    lane = lane_for(job)
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    push_and_reply = lane_prreview.push_and_reply
+    monkeypatch.setattr(lane_prreview, "push_and_reply", stop)     # the process dies once the repair is checked
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    record = ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.REPAIR_GATE
+    new = lane_prreview.repaired_head(ctx, job)
+    assert json.loads(record.read_text())["section_check"] is False and new != head and rh.head(905) == head
+
+    monkeypatch.setattr(lane_prreview, "push_and_reply", push_and_reply)
+    gated = []
+    failing = gates.GateResult("Foo", counts={"build": 1, "depcheck": 0, "readme-ids-missing": 0})
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append((opts.section_check, base))
+        return failing if resume == "required-failing" else gates.GateResult("Foo", counts={"build": 0})
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.gates.require_section_check = resume != "unchanged"
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    if resume == "unchanged":
+        assert gated == [] and rh.head(905) == new and "repaired at" in result.detail
+    elif resume == "required":
+        assert (True, head) in gated and rh.head(905) == new and "repaired at" in result.detail
+        assert json.loads(record.read_text())["section_check"] is True
+    else:
+        assert (True, head) in gated and rh.head(905) == head
+        assert "repair not pushed: its checks failed: build=1" in result.detail
+
+
 # --- a repair is carried onto a head that moved outside its folder -------------------------------------------
 #
 # 2026-11-10: the three roadmap folders of one pull request were reviewed in parallel. The first repair's

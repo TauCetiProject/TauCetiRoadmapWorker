@@ -568,7 +568,9 @@ before its agent runs (not counted against the job, the result not kept, so the 
 gate again), and no verdict, comment or label is given until a run completes or the check is turned
 off. The review's gate result kept in the job folder records whether its gate ran the section check;
 while the check is required, a result kept with it off (or kept before that was recorded) is not
-used, and the next attempt runs the whole gate again at that head. The briefs give the agents the same check as
+used, and the next attempt runs the whole gate again at that head. The same holds for the gate
+result a repair keeps at its repaired head before its push: an attempt that resumes the repair runs
+the gate again there, and pushes nothing if it fails. The briefs give the agents the same check as
 `tauceti-roadmap gate --sections <README.md> --name <Name> --content <checkout> [--base REF]`, or
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
 it off in every gate.
