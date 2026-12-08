@@ -12,9 +12,9 @@ description quoted as data beside the folder's change against the pull request's
 which the agent reads the text against. The agent reviews the folder's README and every Lean file in it at that
 head and writes a report and a verdict record into the board checkout; it never commits. The worker
 then posts the review as one comment on the pull request (`prreviews.render_pr_review`: `Verdict:
-APPROVE` for an acceptance, which no gate round reads as a review to answer; a review that asks for
-changes is one), puts `[prreview] label` on the pull request when the review accepts the head it
-still has and the reviews of its other folders at that head accept too (else the board's sync adds
+APPROVE (roadmap `<Folder>`)` for an acceptance, which no gate round reads as a review to answer; a
+review that asks for changes is one), puts `[prreview] label` on the pull request when the review
+accepts the head it still has and the reviews of its other folders at that head accept too (else the board's sync adds
 it once the last one does), takes the label off when the review blocks, and submits the report and
 the verdict record to the board, where the intake marks the job done. An acceptance means the
 roadmap folder is ready for a human's final approval: the AI never approves or merges.
@@ -1844,7 +1844,7 @@ class PRReviewLane(Lane):
             prreviews.pr_review_head(ctx.agent, ctx.model, head, since), status, report, marker, head,
             replies.validation_sentence(head[:7], gate) if gate is not None else "",
             conditional if isinstance(conditional, list) else None,
-            folder=f"{active}/{own}", others=len(other_folders(job)),
+            folder=f"{active}/{own}", others=len(other_folders(job)), roadmap=own,
             pass_note=PASS_NOTE.format(label=ctx.cfg.prreview.label) if job.inputs.get("pre") else "")
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:

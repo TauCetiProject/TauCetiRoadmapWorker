@@ -117,3 +117,25 @@ def test_the_hosts_own_table_names_the_authors_whose_pull_requests_it_does_not_r
     assert worker.for_job(fable, asked)[0] is fable and worker.for_job(fable, others)[0] is fable
     assert worker.for_job(opus, new_job("PKG-Foo", inputs={"owner": "dave"}))[0] is opus      # not a review of a pull request
     assert not worker.no_review(example_config(), theirs)                                     # nothing named: nothing changes
+
+
+def test_the_hosts_own_table_names_the_pull_requests_it_does_not_review():
+    """`[worker] no_review_prs`: no worker of this host takes a review of a named pull request, whoever
+    wrote it, whatever the worker runs and whatever the job names; `no_review_except` does not bring it
+    back; other pull requests and other kinds of job are as before."""
+    fable = base(agent="claude", model="fable", agent_fixed=True, model_fixed=True)
+    opus = base(agent="claude", model="claude-opus-5-5", agent_fixed=True, model_fixed=True)
+    free = base()
+    named = new_job("PRREVIEW-Foo~1", inputs={"pr": 12, "owner": "carol"})
+    pinned = new_job("PRREVIEW-Foo~2", inputs={"pr": "12", "owner": "carol"}, requires_agent="claude",
+                     requires_model="claude-opus-5-5")
+    other = new_job("PRREVIEW-Bar~1", inputs={"pr": 14, "owner": "carol"})
+    for ctx in (fable, opus, free):
+        ctx.cfg.worker.no_review_prs, ctx.cfg.worker.no_review_except = [12], [12]
+    why = "this host takes no review of this pull request"
+    for ctx in (fable, opus, free):
+        assert worker.for_job(ctx, named) == (None, why) and worker.for_job(ctx, pinned) == (None, why)
+        assert worker.no_review(ctx.cfg, named) and not worker.no_review(ctx.cfg, other)
+    assert worker.for_job(fable, other)[0] is fable
+    assert worker.for_job(opus, new_job("GATE-Foo~1", inputs={"pr": 12, "owner": "carol"}))[0] is opus    # not a review
+    assert worker.no_review_reason(example_config(), named) == ""                             # nothing named: nothing changes

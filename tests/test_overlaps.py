@@ -1032,3 +1032,101 @@ def test_the_flags_for_the_human_reviewers_are_read_and_announced_under_the_verd
     assert "raises 1 question that a human decides" in one and "It is in the section" in one
     quiet = prreviews.render("Review (claude) of abc1234", "accepted", "## For the human reviewers\n\n- none\n", {})
     assert "**For the human reviewers:**" not in quiet
+
+
+def test_the_same_blob_is_read_once_and_shared(world):
+    cfg, index = world
+    state, main = cfg.state_dir(), "refs/heads/main"
+    readme = f"{main}:{LATTICES}"
+    texts = overlaps._batch(state, [readme, f"{main}:no/such/README.md", readme, f"{main}:TauCetiRoadmap",
+                                    f"{openroadmaps.pr_ref(7)}:{LATTICES}", f"{openroadmaps.pr_ref(8)}:{LATTICES}"])
+    assert texts[0] == MAIN[LATTICES] and texts[2] is texts[0]          # one string for the two specs
+    assert texts[1] is None and texts[3] is None                        # absent; a folder is no file
+    assert texts[4] == RENUMBER[LATTICES]                               # #7 rewrites it
+    assert texts[5] is texts[0]                                         # #8 leaves it as main has it
+    assert overlaps._batch(state, []) == []
+    # Every roadmap at every place, as before: the places that share a README share its text.
+    read = overlaps.readmes(state, index)
+    lattices = [text for _where, name, text in read if name == "Lattices"]
+    assert len(lattices) >= 2 and MAIN[LATTICES] in lattices and RENUMBER[LATTICES] in lattices
+
+
+def test_revisions_of_named_roadmaps_are_those_of_the_full_list(world):
+    cfg, index = world
+    state = cfg.state_dir()
+    every = overlaps.revisions(state, index)
+    assert {r.name for r in every} >= {"Lattices"}
+    assert overlaps.revisions(state, index, names={"Lattices"}) == [r for r in every if r.name == "Lattices"]
+    assert overlaps.revisions(state, index, names=set()) == []
+    assert overlaps.revisions(state, index, names={r.name for r in every}) == every
+
+
+def test_word_counts_given_to_neighbours_change_nothing():
+    shared = "theta modular weight lattice poisson summation"
+    texts = ([("main", f"M{i}", f"roadmap {i} words common text") for i in range(12)]
+             + [("#5", "Theta", shared), ("#6", "ThetaAgain", shared), ("main", "Forms", "theta modular weight forms")])
+    counts = overlaps.word_counts(texts)
+    assert counts[12] is counts[13]                                     # one text at two places: counted once
+    for kwargs in ({"own": "Mine"}, {"own_pr": 5}, {"on_main": True, "k": 3}):
+        assert overlaps.neighbours(texts, "theta modular lattice poisson", counts=counts, **kwargs) == \
+            overlaps.neighbours(texts, "theta modular lattice poisson", **kwargs)
+
+
+def test_a_revision_answers_each_cited_id_once(monkeypatch):
+    main = "# Roadmap: widgets\n\n### 1.2 Gadgets\n\n### 1.3 Sprockets\n"
+    head = "# Roadmap: widgets\n\n### 1.2 Gadgets\n\n### 1.4 Sprockets\n\n### 1.5 Cogs\n"
+    pr = {"pr": 5, "author": "someone"}
+    rev = overlaps.Revision(pr, "Widgets", main, main + "\n", head)
+    asked = []
+    real = overlaps.defines
+    monkeypatch.setattr(overlaps, "defines", lambda text, c: asked.append((text, c.id)) or real(text, c))
+    readme = "Uses Widgets §1.3 and Widgets §1.5.\n"
+    once = overlaps.readme_facts(None, {}, readme, "Citing", changed=[rev])
+    first = len(asked)
+    # Citing each id again, from this README or another, asks the revision nothing more.
+    again = overlaps.readme_facts(None, {}, readme * 3, "Citing", changed=[rev])
+    assert [(r.citation.id, r.citation.line) for r in again[0]] == [("1.3", 1), ("1.3", 2), ("1.3", 3)]
+    assert overlaps.readme_facts(None, {}, "Widgets §1.5 again.\n", "Other", changed=[rev])[1][0].citation.id == "1.5"
+    assert len(asked) == first and first <= 2 * 6          # `drops` and `adds`, three versions each, per id
+    assert ([r.citation.id for r in once[0]], [r.citation.id for r in once[1]]) == (["1.3"], ["1.5"])
+    # The answers kept are those of the formulas, and they are no field of the revision.
+    fresh = overlaps.Revision(pr, "Widgets", main, main + "\n", head)
+    assert rev == fresh and repr(rev) == repr(fresh)
+    for c in overlaps.citations(readme + "Widgets §1.2, Widgets Layer 1.\n", {"Widgets"}):
+        assert rev.drops(c) == (real(main, c) and real(main + "\n", c) and not real(head, c)
+                                and not overlaps.mapped(head, c))
+        assert rev.adds(c) == (real(head, c) and not real(main + "\n", c) and not real(main, c))
+
+
+def _old_citations(text, names, *, where="", citer=""):
+    """`citations` as it was when it searched every line with the pattern of every name: the reference."""
+    pattern = openroadmaps.cite_pattern(n for n in names if n != citer)
+    out = []
+    for number, line in enumerate(text.split("\n"), 1):
+        for m in pattern.finditer(line) if pattern else ():
+            token, layer = openroadmaps.cited_id(m)
+            out.append(overlaps.Citation(where, citer, number, m.group(1), token, "layer" if layer else "section",
+                                         m.group(0).strip()))
+        for m in (*overlaps.LINK.finditer(line), *overlaps.REF_LINK.finditer(line)):
+            if overlaps.PINNED.search(m.group(0)):
+                continue
+            if m.group("name") in names and m.group("name") != citer:
+                out.append(overlaps.Citation(where, citer, number, m.group("name"),
+                                             unquote(m.group("anchor")).lower(), "anchor", m.group(0)))
+    return out
+
+
+def test_citations_are_those_every_line_and_every_name_gave():
+    text = ("# Roadmap: citing\n\nWidgets §1.2 and WidgetsPlus Layer 3, Widgets, A1.2.3; Gadget-Theory §4.\n"
+            "No id here: Widgets and Gadgets.\nSprocketSpaces §Widgets §1.2 (one citation or two).\n"
+            "Widgets_old §2 and Widgets2 §3; Gadgets B1.4; Gadgets Layers 2\n"
+            "[x](../Widgets/README.md#layer-1-basics) [y](../../A/Gadgets/README.md#B2) "
+            "[z](https://example.invalid/blob/0123abc/Widgets/README.md#pinned)\n"
+            "[ref]: ../Gadgets/README.md#Layer-4\n§5 alone, Layer 6 alone, Widgets\n§1.7 across a line\n")
+    names = ["Widgets", "WidgetsPlus", "Gadgets", "Gadget-Theory", "SprocketSpaces", "Widgets2", "Absent"]
+    for k in range(len(names) + 1):
+        for chosen in (set(names[:k]), set(names[k:])):
+            for citer in ("", "Widgets", "Gadgets"):
+                assert overlaps.citations(text, chosen, where="#5", citer=citer) == \
+                    _old_citations(text, chosen, where="#5", citer=citer), (chosen, citer)
+    assert {c.cited for c in overlaps.citations(text, set(names))} >= {"Widgets", "Gadget-Theory", "SprocketSpaces"}

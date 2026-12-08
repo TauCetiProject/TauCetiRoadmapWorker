@@ -137,6 +137,8 @@ def test_nothing_is_asked_of_the_pool_nor_of_an_author_the_reviews_leave_out(tmp
     ctx.cfg.worker.no_review_except = [14]
     assert layoutask.run(ctx, others=True, report=lambda _line: None) == [
         "[dry run] #14 (silent): would ask: Foo lacks overview, sections, order"]
+    ctx.cfg.worker.no_review_prs = [14]                 # a pull request the host reviews none of is not asked either
+    assert layoutask.run(ctx, others=True, report=lambda _line: None) == ["no pull request selected"]
 
 
 def test_the_label_waits_for_the_layout_and_follows_the_reviews_again(tmp_path):

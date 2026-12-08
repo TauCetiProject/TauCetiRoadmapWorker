@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
@@ -427,6 +428,9 @@ MIN_NAME = 8      # shorter CamelCase words before a section sign are source key
 NOT_ROADMAPS = {"TauCeti", "TauCetiRoadmap", "Mathlib", "GitHub", "LeanSearch", "MathOverflow", "ArXiv", "Loogle"}
 CITE_TAIL = (r",?\s+(?:§§?\s?(?P<sec>[0-9A-Za-z](?:[\w.]*[0-9A-Za-z])?)|Layers?\s+(?P<layer>\d+)"
              r"|(?P<pre>[A-Z]{1,3}\d+(?:\.[0-9A-Za-z]+)+))")
+# What every match of CITE_TAIL contains (a section sign, "Layer", or an id such as A1.2): a line without it
+# cites no id, and need not be searched with a `cite_pattern` of hundreds of names.
+CITE_HINT = re.compile(r"§|Layer|[A-Z]\d+\.[0-9A-Za-z]")
 LEAN_NAME = re.compile(r"`(@?[A-Za-z_][\w'!?₀-₉]*(?:\.[A-Za-z_][\w'!?₀-₉]*)+)`")
 TOKEN = re.compile(r"[A-Za-z_][\w'!?₀-₉ₐ-ₜ]*")
 ADDITIVE = (("add", "mul"), ("Add", "Mul"), ("zero", "one"), ("Zero", "One"), ("neg", "inv"), ("Neg", "Inv"),
@@ -469,6 +473,24 @@ def present(text: str, token: str, layer: bool = False) -> bool:
 FOREIGN = re.compile(CAMEL + r",?\s*$")      # text ending in a roadmap name: what follows is its id
 
 
+@lru_cache(maxsize=2048)
+def _id_pattern(token: str, layer: bool) -> re.Pattern:
+    """An id where `defined` looks for it: after "Layer" for a layer, else not inside another id."""
+    return re.compile((r"\bLayers?\s+" + re.escape(token) + r"(?!\d)") if layer else
+                      (r"(?<![\w.])" + re.escape(token) + r"(?![\w])"))
+
+
+def _lines_with(text: str, needle: str):
+    """(start, end) of each line of `text` that contains `needle`, in order. One README is asked about every
+    id its citations name, and a line without the id cannot define it: the text is searched, not split."""
+    i = text.find(needle)
+    while i >= 0:
+        start, end = text.rfind("\n", 0, i) + 1, text.find("\n", i)
+        end = len(text) if end < 0 else end
+        yield start, end
+        i = text.find(needle, end + 1)
+
+
 def defined(text: str, token: str, layer: bool = False) -> bool:
     """The id is defined in the roadmap, not only mentioned: it occurs in a heading or a bold label (a
     bullet's too), anywhere in it (`### 1.3 Theta`, `### 1.1 Spinors (G1.1)`, `- **B1.2**`, `## Layer
@@ -476,9 +498,9 @@ def defined(text: str, token: str, layer: bool = False) -> bool:
     it is item N of the numbered list under its parent id. Stricter than `present`, which another
     roadmap's equal number cited in the text satisfies: two versions of one README are compared by
     this."""
-    tok = re.compile((r"\bLayers?\s+" + re.escape(token) + r"(?!\d)") if layer else
-                     (r"(?<![\w.])" + re.escape(token) + r"(?![\w])"))
-    for line in text.split("\n"):
+    tok = _id_pattern(token, layer)
+    for start, end in _lines_with(text, token):
+        line = text[start:end]
         if not line.lstrip().startswith(("#", "**", "- **", "* **")):
             continue
         if any(not FOREIGN.search(line[:m.start()].rstrip("§ ")) for m in tok.finditer(line)):
@@ -487,19 +509,26 @@ def defined(text: str, token: str, layer: bool = False) -> bool:
     return not layer and bool(parent and last.isdigit()) and _enumerated(text, parent, int(last))
 
 
+NUMBERED = re.compile(r"\s*\d+\.\s")
+
+
 def _enumerated(text: str, parent: str, n: int) -> bool:
     """Whether the section headed by `parent` (a heading or bold label naming it) has at least n
     numbered items before the next heading."""
-    lines = text.split("\n")
     tok = re.compile(r"(?<![\w.])§?\s?" + re.escape(parent) + r"(?![\w])")
-    for i, line in enumerate(lines):
+    for start, end in _lines_with(text, parent):
+        line = text[start:end]
         if line.lstrip().startswith(("#", "**")) and tok.search(line):
-            items = 0
-            for following in lines[i + 1:]:
+            items, at = 0, end + 1
+            while at <= len(text):                  # the lines after it
+                stop = text.find("\n", at)
+                stop = len(text) if stop < 0 else stop
+                following = text[at:stop]
                 if following.startswith("#"):
                     break
-                if re.match(r"\s*\d+\.\s", following):
+                if NUMBERED.match(following):
                     items += 1
+                at = stop + 1
             if items >= n:
                 return True
     return False

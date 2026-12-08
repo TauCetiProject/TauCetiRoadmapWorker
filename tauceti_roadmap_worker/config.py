@@ -499,6 +499,9 @@ class Worker:
     # review, whatever agent or model the job names.
     no_review_authors: list[str] = field(default_factory=list)
     no_review_except: list[int] = field(default_factory=list)
+    # Pull requests this host's workers do not review, whoever wrote them (their operator has read them, or
+    # their maintainer asked for no automated review): no worker of the host takes a review of one.
+    no_review_prs: list[int] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
     # A human reads them first. They count with `[replies] ignore_logins` (`ignored_logins`).
@@ -714,6 +717,8 @@ def validate(cfg: Config) -> None:
         problems.append("worker.no_review_authors must list GitHub logins")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_except):
         problems.append("worker.no_review_except must list pull request numbers")
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_prs):
+        problems.append("worker.no_review_prs must list pull request numbers")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.late_except):
         problems.append("worker.late_except must list pull request numbers")
     if any(not (isinstance(k, str) and re.fullmatch(login, k) and isinstance(v, str) and v)

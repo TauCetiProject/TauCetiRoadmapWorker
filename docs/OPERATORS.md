@@ -102,6 +102,9 @@ the host that runs that model (started with `--model`), and the host's other wor
 `no_review_authors` lists authors whose pull requests the host's workers do not review at all, the pull
 requests `no_review_except` names excepted: no worker of the host takes such a review, whatever agent or
 model the job names, so the operator decides when one is reviewed.
+`no_review_prs` lists pull requests the host's workers do not review, whoever wrote them (the operator
+has read them, or their maintainer asked for no automated review): no worker of the host takes a review
+of one, and `no_review_except` does not bring it back.
 `held_logins` lists logins whose reviews and comments the host answers by hand: its `board sync` files
 no gate round and moves no label for them, and its gate rounds do not count them among the reviews to
 answer, as for the logins of `[replies] ignore_logins`. The
@@ -1073,13 +1076,23 @@ The worker's own pushes (ports, repairs) still pass every rule, form included.
 
 The worker posts one comment on the pull request per folder, in the posted layout (the section on
 `reformat-reviews` below): the header lines (`🤖 AI review (<agent>, <model>) of <sha>`, then
-`Verdict: APPROVE` (an acceptance), `Verdict: CHANGES NEEDED` or `Verdict: REJECT`, `Reviewed head:
-<sha>`, `Roadmap folder: <path>/`), the report's `**Summary.**`, the findings, small corrections,
-format notes, questions for the author, questions for the human reviewers and source issues, one
-collapsed block of what was checked, and the `tauceti-roadmap-prreview` marker. The adversarial table
-and the provenance lines stay in the report on the board, where the lane checks them.
+``Verdict: APPROVE (roadmap `<Folder>`)`` (an acceptance), ``Verdict: CHANGES NEEDED (roadmap
+`<Folder>`)`` or ``Verdict: REJECT (roadmap `<Folder>`)``, `<Folder>` being the folder under the
+active directory (`RepresentationTheory/CompactGroups` for a nested one), and directly under it, on a
+pull request with several roadmap folders, `This review covers one of the <N> roadmaps this pull
+request changes; the pull request is accepted when each of them is.`; then `Reviewed head: <sha>`,
+`Roadmap folder: <path>/`), the report's `**Summary.**`, the findings, small corrections, format
+notes, questions for the author, questions for the human reviewers and source issues, one collapsed
+block of what was checked, and the `tauceti-roadmap-prreview` marker. The adversarial table and the
+provenance lines stay in the report on the board, where the lane checks them. Comments posted before
+the verdict line named its roadmap read `Verdict: APPROVE` alone; every reader takes both forms.
 An acceptance never reads as a review to answer; a review that asks for changes does, so on a pull
-request the board manages it brings a gate round like any other review. A pull request whose author
+request the board manages it brings a gate round like any other review. Only the latest AI review of
+each roadmap folder can wait for an answer (`replies.unanswered`; the folder is the one the marker's
+job names, else the `Roadmap folder:` line's): an earlier review of that folder is settled by the
+later one, but an acceptance of one folder settles nothing of another's, so a pull request whose
+other folders' reviews ask for changes stays `awaiting-author` until they are answered. A review
+without the marker counts for every folder, as before. A pull request whose author
 is the worker's operator is left to another operator, except under `[review] separation = "agent"`.
 
 A re-review of a repaired head (`rereview`) comes first: a worker takes it before every first
@@ -1593,7 +1606,8 @@ of the sections.
 Without `--yes` it says what it would ask. `--others` takes every open roadmap pull request of an
 author outside the pool that the pull-request reviews cover (`[prreview] authors`, `skip_authors`),
 except those of the authors this host reviews no pull requests of (`[worker] no_review_authors`,
-unless `no_review_except` names the pull request). A pull request is asked once (`--again` asks
+unless `no_review_except` names the pull request) and the pull requests it reviews none of
+(`[worker] no_review_prs`). A pull request is asked once (`--again` asks
 again); a pull request of the pool is refused, since `layout` and `overview` do the work there.
 
 The requests are kept in `<state>/layout-requests.json` on the host that asked. While one stands,

@@ -44,7 +44,8 @@ import math
 import re
 import subprocess
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import combinations, pairwise
 from pathlib import Path
@@ -72,6 +73,7 @@ PINNED = re.compile(r"/(?:blob|tree|raw)/[0-9a-f]{7,40}/")
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 HTML_ANCHOR = re.compile(r"<a\s+(?:id|name)=\"([^\"]+)\"")
 FENCE = re.compile(r"^\s*(```|~~~)")
+WORD_RUN = re.compile(r"\w+")
 WORD = re.compile(r"[a-zà-ÿ][a-zà-ÿ'\-]{3,}")
 NAMED = re.compile(r"\b[A-Z][a-zà-ÿ]{3,}(?:[-–][A-Z][a-zà-ÿ]+)*\b")
 SUPPLIER_SECTION = re.compile(r"(?ms)^## (?:Exact )?[Ss]upplier.*?(?=^## |\Z)")
@@ -130,15 +132,24 @@ class Revision:
     main: str            # its README on main
     base: str            # at the merge base of main and the head
     head: str            # at the head ('' when the head deletes or empties it)
+    # ("drops" or "adds", kind, id) -> the answer, which depends on the citation's kind and id alone:
+    # `readme_facts` asks a revision about the same citation for every README that makes it.
+    _verdicts: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def drops(self, c: Citation) -> bool:
         """Main and the merge base define the id and the head neither defines nor maps it (`mapped`): a
         renumbering that says where the old id went keeps its citations valid."""
-        return (defines(self.main, c) and defines(self.base, c) and not defines(self.head, c)
-                and not mapped(self.head, c))
+        key = ("drops", c.kind, c.id)
+        if key not in self._verdicts:
+            self._verdicts[key] = (defines(self.main, c) and defines(self.base, c) and not defines(self.head, c)
+                                   and not mapped(self.head, c))
+        return self._verdicts[key]
 
     def adds(self, c: Citation) -> bool:
-        return defines(self.head, c) and not defines(self.base, c) and not defines(self.main, c)
+        key = ("adds", c.kind, c.id)
+        if key not in self._verdicts:
+            self._verdicts[key] = defines(self.head, c) and not defines(self.base, c) and not defines(self.main, c)
+        return self._verdicts[key]
 
 
 @dataclass(frozen=True)
@@ -158,23 +169,38 @@ class Copy:
 # --- reading the mirror ---------------------------------------------------------------------------
 
 def _batch(state: Path, specs: list[str]) -> list[str | None]:
-    """The text of each `<tree-ish>:<path>` of the mirror, None when absent: one `git cat-file --batch`."""
+    """The text of each `<tree-ish>:<path>` of the mirror, None when absent.
+
+    Most of what is asked for is the same file many times over: a roadmap's README on main is read once
+    for every open pull request that touches it, and a pull request that edits a hundred folders leaves
+    the other READMEs it carries as main has them. So the blobs are named first (`git cat-file
+    --batch-check`), each distinct one is read once (`--batch`), and the specs that name the same blob
+    share one string. Read spec by spec, the overlap report of one roadmap held 8 GB of README text (a
+    string with one character outside the Basic Multilingual Plane takes four bytes a character), in
+    every worker that was preparing a brief (2026-12-07, measured)."""
     if not specs:
         return []
-    out = subprocess.run(["git", "-C", str(o.mirror(state)), "cat-file", "--batch"],
-                         input="\n".join(specs).encode() + b"\n", capture_output=True, check=True).stdout
-    texts, i = [], 0
-    for _spec in specs:
-        end = out.index(b"\n", i)
-        header = out[i:end].split()
-        i = end + 1
-        if len(header) == 3 and header[1] == b"blob":
-            size = int(header[2])
-            texts.append(out[i:i + size].decode("utf-8", errors="replace"))
+    git = ["git", "-C", str(o.mirror(state)), "cat-file"]
+    named = subprocess.run([*git, "--batch-check"], input="\n".join(specs).encode() + b"\n", capture_output=True,
+                           check=True).stdout.split(b"\n")
+    blobs: list[bytes | None] = []
+    for line in named[:len(specs)]:
+        header = line.split()
+        blobs.append(header[0] if len(header) == 3 and header[1] == b"blob" else None)
+    blobs += [None] * (len(specs) - len(blobs))
+    distinct = list(dict.fromkeys(b for b in blobs if b is not None))
+    by_blob: dict[bytes, str] = {}
+    if distinct:
+        out = subprocess.run([*git, "--batch"], input=b"\n".join(distinct) + b"\n", capture_output=True,
+                             check=True).stdout
+        i = 0
+        for blob in distinct:
+            end = out.index(b"\n", i)
+            size = int(out[i:end].split()[2])
+            i = end + 1
+            by_blob[blob] = out[i:i + size].decode("utf-8", errors="replace")
             i += size + 1
-        else:
-            texts.append(None)
-    return texts
+    return [by_blob[b] if b is not None else None for b in blobs]
 
 
 def _merge_base(state: Path, a: str, b: str) -> str:
@@ -242,13 +268,22 @@ def anchors(text: str) -> frozenset[str]:
 
 def citations(text: str, names, *, where: str = "", citer: str = "") -> list[Citation]:
     """The citations a README makes of the roadmaps `names`, its own excepted: ids and heading links."""
-    pattern = o.cite_pattern(n for n in names if n != citer)
+    lines = text.split("\n")
+    # An id is cited only in a line with a section sign, "Layer" or a prefixed id (`o.CITE_HINT`), and a
+    # name of word characters only where it stands as a whole word (`\b...\b`): the pattern is searched in
+    # those lines alone, and holds of such names only those that are words of those lines. It finds the
+    # same; a pattern of every roadmap name tried at every word of a long README is what cost.
+    hinted = [o.CITE_HINT.search(line) is not None for line in lines]
+    words = set(WORD_RUN.findall("\n".join(line for line, hint in zip(lines, hinted) if hint)))
+    pattern = o.cite_pattern(n for n in names if n != citer and (n in words or not WORD_RUN.fullmatch(n)))
     out = []
-    for number, line in enumerate(text.split("\n"), 1):
-        for m in pattern.finditer(line) if pattern else ():
+    for number, (line, hint) in enumerate(zip(lines, hinted), 1):
+        for m in pattern.finditer(line) if pattern and hint else ():
             token, layer = o.cited_id(m)
             out.append(Citation(where, citer, number, m.group(1), token, "layer" if layer else "section",
                                 m.group(0).strip()))
+        if "/README.md#" not in line:
+            continue                      # a heading link, plain or by reference, has it
         for m in (*LINK.finditer(line), *REF_LINK.finditer(line)):
             if PINNED.search(m.group(0)):
                 continue                  # a link to the file at one commit: no later revision moves its target
@@ -355,9 +390,11 @@ def rename_source(state: Path, base: str, ref: str, folder: str, files: list[dic
     return None
 
 
-def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0) -> tuple[list[Revision], list[Copy]]:
+def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
+             names: Collection[str] | None = None) -> tuple[list[Revision], list[Copy]]:
     """(revisions, copies). A revision: a roadmap on main whose README an open pull request changes
-    since its merge base with main (`only` and `pr` narrow it to one roadmap or pull request). A head
+    since its merge base with main (`only` and `pr` narrow it to one roadmap or pull request, `names`
+    to the roadmaps of that collection). A head
     the mirror lacks is skipped. A copy: a roadmap main has now and had neither at the head's path nor
     at its own when the pull request branched, which the head adds all the same (it moves no roadmap
     there): main gained it since, from another pull request. The pull request's own listing must name
@@ -373,8 +410,9 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0) -> tuple[
     dirs = tuple(index.get("dirs", []))
     found = [(p, folder.rsplit("/", 1)[-1], folder) for p in index.get("prs", []) if not pr or p["pr"] == pr
              for folder in folders_of(p, dirs)
-             if folder.rsplit("/", 1)[-1] in on_main and (not only or folder.rsplit("/", 1)[-1] == only)]
-    bases = {p["pr"]: _merge_base(state, main_ref, o.pr_ref(p["pr"])) for p, _n, _f in found}
+             if folder.rsplit("/", 1)[-1] in on_main and (not only or folder.rsplit("/", 1)[-1] == only)
+             and (names is None or folder.rsplit("/", 1)[-1] in names)]
+    bases = {n: _merge_base(state, main_ref, o.pr_ref(n)) for n in dict.fromkeys(p["pr"] for p, _n, _f in found)}
     found = [f for f in found if bases[f[0]["pr"]]]
     specs = [f"{at}:{path}/README.md" for p, name, folder in found
              for at, path in ((bases[p["pr"]], folder), (main_ref, folder), (bases[p["pr"]], on_main[name]),
@@ -402,10 +440,11 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0) -> tuple[
     return out, copies
 
 
-def revisions(state: Path, index: dict, *, only: str = "", pr: int = 0) -> list[Revision]:
+def revisions(state: Path, index: dict, *, only: str = "", pr: int = 0,
+              names: Collection[str] | None = None) -> list[Revision]:
     """Each roadmap on main whose README an open pull request changes since its merge base with main
     (`_changes`)."""
-    return _changes(state, index, only=only, pr=pr)[0]
+    return _changes(state, index, only=only, pr=pr, names=names)[0]
 
 
 def copies(state: Path, index: dict, *, only: str = "", pr: int = 0) -> list[Copy]:
@@ -447,16 +486,18 @@ def readme_facts(state: Path, index: dict, readme: str, own: str, *, pr: int = 0
     too is its own, whichever other revision adds it as well."""
     changed = revisions(state, index) if changed is None else changed
     mine = {r.name: r.head for r in changed if pr > 0 and r.pr["pr"] == pr}
-    changed = [r for r in changed if r.pr["pr"] != pr]
-    cites = citations(readme, {r.name for r in changed}, citer=own, where=f"#{pr}" if pr > 0 else "this README")
+    by_name: dict[str, list[Revision]] = {}
+    for r in changed:
+        if r.pr["pr"] != pr:
+            by_name.setdefault(r.name, []).append(r)
+    cites = citations(readme, set(by_name), citer=own, where=f"#{pr}" if pr > 0 else "this README")
     dropped, adopted = [], []
     for c in cites:
-        for rev in changed:
-            if rev.name == c.cited:
-                if rev.drops(c):
-                    dropped.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
-                elif rev.adds(c) and not (c.cited in mine and defines(mine[c.cited], c)):
-                    adopted.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
+        for rev in by_name.get(c.cited, []):
+            if rev.drops(c):
+                dropped.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
+            elif rev.adds(c) and not (c.cited in mine and defines(mine[c.cited], c)):
+                adopted.append(Removal(rev.pr["pr"], rev.pr.get("author", ""), c))
     return dropped, adopted
 
 
@@ -658,13 +699,27 @@ def _vector(tf: Counter, df: Counter, n: int) -> dict[str, float]:
     return {w: x / norm for w, x in v.items()}
 
 
+def word_counts(texts: list[tuple[str, str, str]]) -> list[Counter]:
+    """The words of each README of `texts` with their counts, for `neighbours`. A text that several
+    places share (`_batch` gives them one string) is counted once."""
+    counted: dict[int, Counter] = {}
+    out = []
+    for _w, _n, text in texts:
+        if id(text) not in counted:
+            counted[id(text)] = Counter(WORD.findall(text.lower()))
+        out.append(counted[id(text)])
+    return out
+
+
 def neighbours(texts: list[tuple[str, str, str]], readme: str, *, own: str = "", own_pr: int = 0,
-               k: int = NEIGHBOURS, on_main: bool = False) -> list[tuple[float, str, str]]:
+               k: int = NEIGHBOURS, on_main: bool = False,
+               counts: list[Counter] | None = None) -> list[tuple[float, str, str]]:
     """The `k` open roadmap folders (where, roadmap) whose README is closest to `readme` in vocabulary,
     as (cosine, where, roadmap), closest first; `texts` as `readmes` gives them. The roadmaps on main
     weigh the words but are not listed, nor is `own` or anything `own_pr` carries. With `on_main` it
-    is the converse: the `k` closest roadmaps on main, the open heads weighing the words."""
-    counts = [Counter(WORD.findall(text.lower())) for _w, _n, text in texts]
+    is the converse: the `k` closest roadmaps on main, the open heads weighing the words. `counts`:
+    `word_counts(texts)`, for a caller that asks twice."""
+    counts = word_counts(texts) if counts is None else counts
     mine_tf = Counter(WORD.findall(readme.lower()))
     df = Counter(mine_tf.keys())
     for tf in counts:
@@ -821,7 +876,10 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
         lines.append("None.")
     lines.append("")
 
-    changed = revisions(state, index)
+    # Only a revision of a roadmap this README cites, or of its own, says anything here: reading every
+    # open revision of every roadmap is some thousands of READMEs for a handful that matter.
+    cited = {c.cited for c in citations(readme, set(index.get("main_folders") or {}), citer=name)}
+    changed = revisions(state, index, names=cited | {name})
     broken, adopted = readme_facts(state, index, readme, name, pr=pr, changed=changed)
     sections = (("## Ids this README cites that an open pull request drops", broken,
                  "changes {cited} and no longer defines it at its head (main and its merge base do)"),
@@ -855,10 +913,12 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
             lines.append("None.")
         lines.append("")
 
-    near = neighbours(texts, readme, own=name, own_pr=pr)
+    counts = word_counts(texts)
+    near = neighbours(texts, readme, own=name, own_pr=pr, counts=counts)
     lines += ["## Open roadmaps closest in vocabulary", ""]
     lines += ([f"- {where} {roadmap} ({score:.2f})" for score, where, roadmap in near] or ["None."])
-    near = neighbours(texts, readme, own=name, own_pr=pr, k=MAIN_NEIGHBOURS, on_main=True)
+    near = neighbours(texts, readme, own=name, own_pr=pr, k=MAIN_NEIGHBOURS, on_main=True, counts=counts)
+    del counts
     lines += ["", "## Roadmaps on main closest in vocabulary", ""]
     lines += ([f"- {where} {roadmap} ({score:.2f})" for score, where, roadmap in near] or ["None."])
     near = subject_neighbours(texts, readme, own=name, own_pr=pr)
