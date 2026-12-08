@@ -167,7 +167,7 @@ def test_a_checkout_without_the_script_is_skipped_and_the_skip_recorded(tmp_path
     assert f"section check skipped: {sections.UNAVAILABLE}" in r.notes and r.to_dict()["notes"] == r.notes
     assert fake.calls() == []
     off = gates.run_gate(content(tmp_path / "on"), "Toy", opts(section_check=False), base="origin/main")
-    assert "section-needs" not in off.counts and off.notes == [] and fake.calls() == []
+    assert "section-needs" not in off.counts and off.notes == gates.whole_mathlib_notes(CLEAN_LEAN) and fake.calls() == []
     cfg = example_config()
     assert GateOptions.from_config(cfg).section_check
     cfg.gates.require_section_check = False

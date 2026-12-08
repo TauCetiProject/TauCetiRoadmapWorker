@@ -113,10 +113,12 @@ def _hits(pattern: str, text: str, flags: int = 0) -> list[Hit]:
     return out
 
 
+# The keyword of an import line: `import`, `public import`, `meta import`, `public meta import`.
+IMPORT_KEYWORD = r"(?:public[ \t]+)?(?:meta[ \t]+)?import"
 DECL_START = re.compile(
     r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
     r"(?P<kw>def|abbrev|instance|theorem|lemma|example|structure|class|inductive|opaque|axiom|namespace|section|end|"
-    r"open|variable|universe|import|public import|set_option|#[a-z_]+)\b", re.M)
+    rf"open|variable|universe|{IMPORT_KEYWORD}|set_option|#[a-z_]+)\b", re.M)
 
 
 def lean_blocks(code: str) -> list[tuple[str, int, str]]:
@@ -133,10 +135,6 @@ def lean_blocks(code: str) -> list[tuple[str, int, str]]:
 
 def scan_set_option(lean: str) -> list[Hit]:
     return _hits(r"\bset_option\b", strip_lean_comments(lean))
-
-
-def scan_mathlib_subimports(lean: str) -> list[Hit]:
-    return _hits(r"^(?:public\s+)?import\s+Mathlib\.\S+", strip_lean_comments(lean), re.M)
 
 
 def scan_sorry_data(lean: str) -> list[Hit]:
@@ -160,16 +158,25 @@ def scan_lean_residue(lean: str) -> list[Hit]:
     return _hits(pattern, code, re.M)
 
 
-def scan_missing_mathlib_import(lean: str) -> list[Hit]:
-    return [] if re.search(r"^(?:public\s+)?import\s+Mathlib\s*$", lean, re.M) else [Hit(1, "no `import Mathlib` line")]
+def scan_no_imports(lean: str) -> list[Hit]:
+    """A file that imports nothing: it cannot state anything about Mathlib's or Tau Ceti's objects."""
+    return [] if lean_imports(lean) else [Hit(1, "no import line")]
 
 
-IMPORT_LINE = re.compile(r"^[ \t]*(?P<text>(?:public\s+)?import\s+(?P<module>[\w.«»]+))", re.M)
-IMPORTS_RULE = ("Suggested.lean imports: `import Mathlib` first, then only the individual `TauCeti.*` modules used "
-                "(never `Mathlib.<submodule>`); found: ")
+# An import line in every form Lean accepts: `public`, `meta` and `all` around the module's name.
+IMPORT_LINE = re.compile(rf"^[ \t]*(?P<text>{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?(?P<module>[\w.«»]+))", re.M)
+MODULE_LINE = re.compile(r"^[ \t]*module[ \t]*$", re.M)          # the module system's first line
+IMPORTS_RULE = ("Suggested.lean imports: the Mathlib modules it needs and the `TauCeti.*` modules it uses, each once "
+                "and all in the header, nothing else; found: ")
 IMPORTS_MISSING = "Suggested.lean imports: TauCeti module {name} does not exist at the pinned Tau Ceti"
+IMPORTS_MISSING_MATHLIB = "Suggested.lean imports: Mathlib module {name} does not exist at the pinned Mathlib"
+# A bare `import Mathlib`: a note about form, reported and never a failure.
+WHOLE_MATHLIB_NOTE = ("Suggested.lean line {line}, about form: `import Mathlib` imports all of Mathlib; the aim is the "
+                      "Mathlib modules the file needs (`#min_imports` gives a starting list). Never a finding.")
 IMPORTS_LISTED = 12
 TAUCETI_SOURCES = Path(".lake") / "packages" / "TauCeti" / "TauCeti"
+MATHLIB_SOURCES = Path(".lake") / "packages" / "mathlib" / "Mathlib"
+MATHLIB_MARKER = "Init.lean"          # a file every Mathlib checkout has: the sources are complete enough to ask
 
 
 def lean_imports(lean: str) -> list[tuple[int, str, str]]:
@@ -177,6 +184,32 @@ def lean_imports(lean: str) -> list[tuple[int, str, str]]:
     code = strip_lean_comments(lean)
     return [(code.count("\n", 0, m.start()) + 1, m.group("module"), " ".join(m.group("text").split()))
             for m in IMPORT_LINE.finditer(code)]
+
+
+def lean_header_end(code: str) -> int | None:
+    """The line of the first command of comment-stripped Lean code that is not an import (None when
+    there is none): the header is what comes before it."""
+    return next((line for kw, line, _ in lean_blocks(code) if not re.fullmatch(IMPORT_KEYWORD, kw)), None)
+
+
+def header_last_line(lean: str) -> int:
+    """The last line of the file's header: its last import line before the first other command, else
+    its `module` line, else 0 (no header)."""
+    code = strip_lean_comments(lean)
+    end = lean_header_end(code)
+    module = MODULE_LINE.search(code)
+    lines = [line for line, _m, _t in lean_imports(lean) if end is None or line < end]
+    if module and (end is None or code.count("\n", 0, module.start()) + 1 < end):
+        lines.append(code.count("\n", 0, module.start()) + 1)
+    return max(lines, default=0)
+
+
+def without_import_header(lean: str) -> str:
+    """The file with the import lines of its header blanked (line numbers kept): a scan for names
+    reads no module path."""
+    end = lean_header_end(strip_lean_comments(lean))
+    header = {line for line, _m, _t in lean_imports(lean) if end is None or line < end}
+    return "\n".join("" if k in header else text for k, text in enumerate(lean.split("\n"), start=1))
 
 
 def tauceti_imports(lean: str) -> list[str]:
@@ -193,31 +226,67 @@ def tauceti_sources(checkout: Path | None) -> Path | None:
     return path if path.is_dir() else None
 
 
+def mathlib_sources(checkout: Path | None) -> Path | None:
+    """Where a checkout wired to its Lake packages holds the pinned Mathlib's sources
+    (`.lake/packages/mathlib/Mathlib`), or None when they are not at hand (nothing to verify against):
+    the directory counts only when it holds `Mathlib/Init.lean`, so that an empty or half-made clone
+    never reports a module missing."""
+    if checkout is None:
+        return None
+    path = Path(checkout) / MATHLIB_SOURCES
+    return path if (path / MATHLIB_MARKER).is_file() else None
+
+
+def is_mathlib_module(module: str) -> bool:
+    """`Mathlib` itself or one of its modules, `Mathlib.<Path>`."""
+    return module == "Mathlib" or module.startswith("Mathlib.")
+
+
+def module_components(module: str) -> list[str]:
+    """The components of a module's name with their `«»` removed: `TauCeti.«Foo».Bar` is
+    `TauCeti`, `Foo`, `Bar` (a dot inside `«»` belongs to its component)."""
+    return [part.replace("«", "").replace("»", "") for part in re.split(r"\.(?![^«]*»)", module)]
+
+
+def _module_file_exists(module: str, sources: Path) -> bool:
+    """Whether `<Root>.<Path>` is a file `<sources>/<Path>.lean` (a directory of that name is not)."""
+    parts = module_components(module)[1:]
+    if not parts or not all(parts):
+        return False
+    return Path(sources, *parts[:-1], parts[-1] + ".lean").is_file()
+
+
+def mathlib_module_exists(module: str, sources: Path | None) -> bool:
+    """Whether `Mathlib.<Path>` is a module of the pinned Mathlib: `<sources>/<Path>.lean` (`Mathlib`
+    itself always is). Without the sources the question cannot be answered and the module passes."""
+    if sources is None or module == "Mathlib":
+        return True
+    return _module_file_exists(module, sources)
+
+
 def tauceti_module_exists(module: str, sources: Path | None) -> bool:
     """Whether `TauCeti.<Path>` is a module of the pinned Tau Ceti: `<sources>/<Path>.lean`. Without
     the sources the question cannot be answered and the module passes."""
     if sources is None:
         return True
-    parts = module.split(".")[1:]
-    if not parts or not all(parts):
-        return False
-    return (Path(sources) / Path(*parts)).with_suffix(".lean").is_file()
+    return _module_file_exists(module, sources)
 
 
-def scan_lean_imports(lean: str, tauceti: Path | None = None) -> list[Hit]:
-    """The header's imports: `import Mathlib` first, then zero or more `import TauCeti.<Path>` lines,
-    each once, nothing else, nothing below the header (the maintainer's rule of 2026-10-19). With the
-    pinned Tau Ceti's sources at hand (`tauceti`), every `TauCeti.*` module must exist there. A file
-    with no import at all is `no-import-mathlib`'s finding."""
-    code = strip_lean_comments(lean)
+def scan_lean_imports(lean: str, tauceti: Path | None = None, mathlib: Path | None = None) -> list[Hit]:
+    """The header's imports: the Mathlib modules the file needs (`import Mathlib.<Path>`) and the
+    `TauCeti.<Path>` modules it uses, in any order, each once, nothing else (no roadmap's module, no
+    other package), nothing below the header. The list need not be minimal: a module the file does not
+    need is not a hit. A bare `import Mathlib` is accepted: a note about form (`whole_mathlib_notes`),
+    never a hit. With the pinned sources at hand (`tauceti`, `mathlib`), every `TauCeti.*` and
+    `Mathlib.*` module must exist there. A file with no import at all is `no-imports`' finding."""
     imports = lean_imports(lean)
     if not imports:
         return []
-    header_end = next((line for kw, line, _ in lean_blocks(code) if kw not in ("import", "public import")), None)
-    found, ok, seen = [], imports[0][1] == "Mathlib", set()
-    for k, (line, module, text) in enumerate(imports):
+    header_end = lean_header_end(strip_lean_comments(lean))
+    found, ok, seen = [], True, set()
+    for line, module, text in imports:
         late = header_end is not None and line > header_end
-        allowed = module == "Mathlib" if k == 0 else module.startswith("TauCeti.")
+        allowed = is_mathlib_module(module) or module.startswith("TauCeti.")
         if not allowed or late or module in seen:
             ok = False
         seen.add(module)
@@ -226,11 +295,18 @@ def scan_lean_imports(lean: str, tauceti: Path | None = None) -> list[Hit]:
     if not ok:
         listed = ", ".join(found[:IMPORTS_LISTED]) + (f", … and {len(found) - IMPORTS_LISTED} more" if len(found) > IMPORTS_LISTED else "")
         hits.append(Hit(imports[0][0], IMPORTS_RULE + listed))
-    if tauceti is not None:
-        for line, module, _text in imports:
-            if module.startswith("TauCeti.") and not tauceti_module_exists(module, tauceti):
-                hits.append(Hit(line, IMPORTS_MISSING.format(name=module)))
+    for line, module, _text in imports:
+        if tauceti is not None and module.startswith("TauCeti.") and not tauceti_module_exists(module, tauceti):
+            hits.append(Hit(line, IMPORTS_MISSING.format(name=module)))
+        if mathlib is not None and is_mathlib_module(module) and not mathlib_module_exists(module, mathlib):
+            hits.append(Hit(line, IMPORTS_MISSING_MATHLIB.format(name=module)))
     return hits
+
+
+def whole_mathlib_notes(lean: str) -> list[str]:
+    """The note about form for each bare `import Mathlib` of the file (`WHOLE_MATHLIB_NOTE`): reported in
+    `GateResult.notes`, never counted."""
+    return [WHOLE_MATHLIB_NOTE.format(line=line) for line, module, _text in lean_imports(lean) if module == "Mathlib"]
 
 
 def scan_lean_length(lean: str, max_lines: int) -> list[Hit]:
@@ -1131,7 +1207,6 @@ class GateOptions:
     content_repo: str = "TauCetiProject/TauCetiRoadmap"
     active_dir: str = "TauCetiRoadmap"
     max_lean_lines: int = 5000
-    forbid_mathlib_subimports: bool = True
     forbidden_patterns: list[str] = field(default_factory=list)
     dropped_names: list[str] = field(default_factory=list)
     outside_folder_allow: list[str] = field(default_factory=list)
@@ -1139,6 +1214,7 @@ class GateOptions:
     sibling_readmes: dict[str, str] = field(default_factory=dict)
     main_extended: list[str] = field(default_factory=list)
     tauceti_sources: Path | None = None      # the pinned Tau Ceti's sources, when a wired checkout holds them
+    mathlib_sources: Path | None = None      # the pinned Mathlib's sources, likewise
     # The roadmap's folder under `active_dir` when it is not `<Name>`: a nested roadmap
     # (`RepresentationTheory/CompactGroups`, module `TauCetiRoadmap.RepresentationTheory.CompactGroups.Suggested`).
     folder: str = ""
@@ -1162,14 +1238,15 @@ class GateOptions:
 
     @classmethod
     def from_config(cls, cfg, order=None, siblings=None, dropped=None, tauceti=None, merged=None,
-                    open_readmes=None, pull_request: int = 0) -> "GateOptions":
+                    open_readmes=None, pull_request: int = 0, mathlib=None) -> "GateOptions":
         g = cfg.gates
         return cls(content_repo=cfg.repositories.content, active_dir=cfg.roadmap.active_dir,
-                   max_lean_lines=g.max_lean_lines, forbid_mathlib_subimports=g.forbid_mathlib_subimports,
+                   max_lean_lines=g.max_lean_lines,
                    forbidden_patterns=list(g.forbidden_patterns), dropped_names=list(dropped or []),
                    outside_folder_allow=list(g.outside_folder_allow), order=order if g.require_depcheck else None,
                    sibling_readmes=dict(siblings or {}), main_extended=list(cfg.roadmap.main_extended),
-                   tauceti_sources=tauceti, roadmap_files=list(g.roadmap_files), merged=set(merged or ()),
+                   tauceti_sources=tauceti, mathlib_sources=mathlib, roadmap_files=list(g.roadmap_files),
+                   merged=set(merged or ()),
                    statement_hygiene=cfg.prreview.statement_hygiene,
                    open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request,
                    section_check=g.require_section_check)
@@ -1190,16 +1267,16 @@ def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateRes
     r.add("sorry-examples", scan_sorry_examples(lean))
     r.add("residue", scan_process_residue(readme, linked_anchors(name, opts.open_readmes)) + scan_lean_residue(lean))
     r.add("private-paths", scan_private_paths(readme) + scan_private_paths(lean))
-    r.add("imports", scan_lean_imports(lean, opts.tauceti_sources))
-    r.add("mathlib-subimports", scan_mathlib_subimports(lean) if opts.forbid_mathlib_subimports else [])
-    r.add("no-import-mathlib", scan_missing_mathlib_import(lean))
+    r.add("imports", scan_lean_imports(lean, opts.tauceti_sources, opts.mathlib_sources))
+    r.add("no-imports", scan_no_imports(lean))
+    r.notes += whole_mathlib_notes(lean)          # a bare `import Mathlib`: a note about form, never counted
     r.add("lean-lines", scan_lean_length(lean, opts.max_lean_lines))
     r.add("statement-hygiene", scan_lean_statement_hygiene(lean) if opts.statement_hygiene else [])
     r.add("forbidden", scan_forbidden(readme, opts.forbidden_patterns) + scan_forbidden(lean, opts.forbidden_patterns))
     # a roadmap names itself (its namespace, its title): the list refuses CITATIONS of dropped roadmaps, not the
-    # roadmap of that name when it is the one under review
+    # roadmap of that name when it is the one under review; a module path in the import header is no citation
     others = [n for n in opts.dropped_names if n != name]
-    r.add("dropped", scan_dropped_names(readme, others) + scan_dropped_names(lean, others))
+    r.add("dropped", scan_dropped_names(readme, others) + scan_dropped_names(without_import_header(lean), others))
     r.add("readme-ids-missing", readme_identifiers_missing(readme, lean))
     r.add("empty-sections", empty_lean_sections(lean))
     r.add("round-labels", round_labels(readme + "\n" + lean))
@@ -1242,10 +1319,10 @@ GATE_RULES = {
                "`**T123**`, job id, review round; in Suggested.lean no `#print axioms`, `#eval`, `#synth`, `lemma`, "
                "`: True :=` or `: Prop := sorry`",
     "private-paths": "no machine paths (home directories, temporary folders) in the README or Suggested.lean",
-    "imports": "Suggested.lean imports `Mathlib` first, then only the individual `TauCeti.*` modules it uses, each "
-               "once and all in the header, and each one exists at the pinned Tau Ceti",
-    "mathlib-subimports": "no `import Mathlib.<submodule>`: the single line `import Mathlib`",
-    "no-import-mathlib": "Suggested.lean has the line `import Mathlib`",
+    "imports": "Suggested.lean imports only Mathlib modules (`import Mathlib.<Module>`) and individual `TauCeti.*` "
+               "modules, each once and all in the header, and each one exists at the pins: no roadmap's module, no "
+               "other package (a bare `import Mathlib` is a note about form, never a failure)",
+    "no-imports": "Suggested.lean has an import line",
     "lean-lines": "Suggested.lean stays within the project's line limit (`[gates] max_lean_lines`)",
     "statement-hygiene": "Suggested.lean states its targets cleanly: no theorem concluding `Nonempty (A ≅ B)` or "
                          "`∃ e : A ≃ B, …` unless named `nonempty_*`/`exists_*`, no choice in the body of a `def`, "
@@ -1343,8 +1420,7 @@ RULE_KINDS = {
     "target-ids": FORMAT,
     "empty-sections": FORMAT,
     "imports": FORMAT,                  # an import that breaks the build fails the build
-    "mathlib-subimports": FORMAT,
-    "no-import-mathlib": FORMAT,
+    "no-imports": FORMAT,
     "lean-lines": FORMAT,
     "metadata": FORMAT,
     "blob": FORMAT,
@@ -1406,7 +1482,7 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
     build is part of the roadmap's: a change that passes its own targeted build can still rename or
     drop a declaration a sibling roadmap imports, and the main branch breaks on merge."""
     prefix = re.escape(f"{active_dir}.{folder.strip('/').replace('/', '.')}")
-    pattern = re.compile(rf"^[ \t]*(?:public\s+)?import\s+{prefix}(?:\.[\w«».]+)?\s*$", re.M)
+    pattern = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?{prefix}(?:\.[\w«».]+)?\s*$", re.M)
     base, own = Path(root) / active_dir, Path(root) / active_dir / folder.strip("/")
     out = []
     for path in sorted(base.rglob("*.lean")) if base.is_dir() else []:
@@ -1477,6 +1553,8 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     lean = lean_path.read_text(encoding="utf-8", errors="replace")
     if opts.tauceti_sources is None:
         opts = _replace(opts, tauceti_sources=tauceti_sources(root))
+    if opts.mathlib_sources is None:
+        opts = _replace(opts, mathlib_sources=mathlib_sources(root))
     r = scan_folder(name, readme_path.read_text(encoding="utf-8", errors="replace"), lean, opts)
     r.add("metadata", metadata_problems(root, opts.active_dir, folder))
     r.add("stray-files", stray_files(root, folder, opts.roadmap_files))
@@ -1498,7 +1576,7 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     if build_cmd:
         built = build_problems(root, build_cmd.format(module=build_targets(root, opts.active_dir, opts.folder or name)),
                                folder=folder)
-        r.add("build", explain_build_problems(lean, built, opts.tauceti_sources))
+        r.add("build", explain_build_problems(lean, built, opts.tauceti_sources, opts.mathlib_sources))
     return r
 
 
@@ -1597,23 +1675,27 @@ def build_output_problems(text: str, returncode: int, folder: str = "") -> list[
     return problems + [msg for _sev, _file, msg in shown]
 
 
-IMPORT_EXPLANATION = ("an import that is neither Mathlib nor a module of the pinned Tau Ceti cannot be elaborated "
-                      "here; Suggested.lean imports Mathlib and the individual `TauCeti.*` modules it uses")
+IMPORT_EXPLANATION = ("an import that is neither a module of the pinned Mathlib nor one of the pinned Tau Ceti "
+                      "cannot be elaborated here; Suggested.lean imports the Mathlib modules it needs and the "
+                      "Tau Ceti modules it uses, never a module of another package")
 
 
-def foreign_imports(lean: str, tauceti: Path | None = None) -> list[str]:
-    """The imported modules that are neither `Mathlib` nor an existing `TauCeti.*` module (with the
-    pinned sources at hand; without them every `TauCeti.*` module counts as existing)."""
+def foreign_imports(lean: str, tauceti: Path | None = None, mathlib: Path | None = None) -> list[str]:
+    """The imported modules that are neither an existing Mathlib module (`Mathlib` or `Mathlib.<Path>`)
+    nor an existing `TauCeti.*` module (with the pinned sources at hand; without them every module of
+    either library counts as existing)."""
     return [m for _l, m, _t in lean_imports(lean)
-            if m != "Mathlib" and not (m.startswith("TauCeti.") and tauceti_module_exists(m, tauceti))]
+            if not (is_mathlib_module(m) and mathlib_module_exists(m, mathlib))
+            and not (m.startswith("TauCeti.") and tauceti_module_exists(m, tauceti))]
 
 
-def explain_build_problems(lean: str, problems: list[str], tauceti: Path | None = None) -> list[str]:
-    """When the first error is a missing object file and the file imports something that is neither
-    Mathlib nor an existing `TauCeti.*` module, say what the error means (the agent otherwise reads
-    it as a broken machine)."""
+def explain_build_problems(lean: str, problems: list[str], tauceti: Path | None = None,
+                           mathlib: Path | None = None) -> list[str]:
+    """When the first error is a missing object file and the file imports something that is neither an
+    existing Mathlib module nor an existing `TauCeti.*` module, say what the error means (the agent
+    otherwise reads it as a broken machine)."""
     first = next((p for p in problems if re.search(r"\berror\b", p)), "")
-    if "object file" in first and foreign_imports(lean, tauceti):
+    if "object file" in first and foreign_imports(lean, tauceti, mathlib):
         return problems + [IMPORT_EXPLANATION]
     return problems
 
@@ -1629,9 +1711,10 @@ PROBE_SORRY = re.compile(r":(\d+):\d+: warning: declaration uses [`']sorry[`']")
 
 def padding_probe_text(lean: str, heartbeats: int = 40000) -> tuple[str, dict[int, str]]:
     """A copy of Suggested.lean in which the `sorry` closing each theorem or lemma is replaced by one
-    trivial tactic that falls back to `sorry`, with a heartbeat cap after the imports. Returns the
-    text and the probed declarations by the line of their keyword (1-based), as the sorry warnings
-    report them. Definitions, instances and examples are left alone."""
+    trivial tactic that falls back to `sorry`, with a heartbeat cap after the header (its last import
+    line, whatever its form, else its `module` line). Returns the text and the probed declarations by
+    the line of their keyword (1-based), as the sorry warnings report them. Definitions, instances and
+    examples are left alone."""
     lines = lean.split("\n")
     probed: dict[int, str] = {}
     current: tuple[int, str] | None = None
@@ -1650,9 +1733,9 @@ def padding_probe_text(lean: str, heartbeats: int = 40000) -> tuple[str, dict[in
             continue
         probed[current[0]] = current[1]
         current = None
-    last_import = max((i for i, l in enumerate(lines) if l.startswith("import ")), default=-1)
-    lines.insert(last_import + 1, f"set_option maxHeartbeats {heartbeats}")
-    shifted = {k + (1 if k > last_import + 1 else 0): v for k, v in probed.items()}
+    last = header_last_line(lean)                  # 1-based; the option becomes line `last + 1`
+    lines.insert(last, f"set_option maxHeartbeats {heartbeats}")
+    shifted = {k + (1 if k > last else 0): v for k, v in probed.items()}
     return "\n".join(lines), shifted
 
 

@@ -510,6 +510,10 @@ def test_the_dependency_record_of_a_head(tmp_path, monkeypatch):
                                     {"roadmap": "Ghost", "prs": [], "cited": True}],
                       "revisions": [{"roadmap": "Lattices", "pr": 7, "ids": ["Lattices §1.4"]}],
                       "declared": [{"pr": 44, "roadmap": None}]}
+    # Every form of an import line names its roadmap, as the gate reads it.
+    assert overlaps.LEAN_IMPORT.findall("module\nimport TauCetiRoadmap.A.Suggested\npublic import TauCetiRoadmap.B.X\n"
+                                        "meta import TauCetiRoadmap.C.X\npublic meta import TauCetiRoadmap.D.X\n"
+                                        "import all TauCetiRoadmap.E.X\nimport TauCeti.F.X\n") == ["A", "B", "C", "D", "E"]
     # A path in a code span and a Lean namespace name no supplier.
     path_only = "### 1.1 A\n\n*Needs:* `Foo/LevelOne/CStar/` supplies it.\n"
     record = overlaps.dependency_record(cfg.state_dir(), index, path_only, "namespace TauCetiRoadmap.Ghost\n", "Mine",

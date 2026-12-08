@@ -272,9 +272,12 @@ def gate_document(result: gates.GateResult | None, head: str) -> str:
         return f"# The worker's automatic checks at {head[:7]}\n\nNot run (a dry run).\n"
     lines = [f"# The worker's automatic checks at {head[:7]} (data)", ""]
     failing = [k for k, v in result.counts.items() if v]
+    # Notes are reported, never failures (a bare `import Mathlib`), and never become a remark of the review.
+    notes = (["## Notes (no check failed for them; neither a finding nor a format note of the review)", "",
+              *(f"- {n}" for n in result.notes), ""] if result.notes else [])
     if not failing:
-        return "\n".join(lines + ["Every check passed."]) + "\n"
-    lines += [GATE_PREAMBLE, ""]
+        return "\n".join(lines + ["Every check passed.", "", *notes]).rstrip() + "\n"
+    lines += [GATE_PREAMBLE, ""] + notes
     for key in failing:
         what = gates.GATE_RULES.get(key, "a check of the worker")
         kind = "substance" if gates.rule_kind(key) == gates.SUBSTANCE else "form"
@@ -728,7 +731,8 @@ def remarks_brief(status: str, small: int, mode: str = "full") -> str:
                 "then carries to the new head without another review." + after)
     return ("The review may also list small corrections (C01, …: true and minor) and format notes (N01, …: form only). "
             "Apply them too, each in an H section of its own, unless one is wrong (`disputed`, with the evidence); "
-            "they do not need a round of their own. A finding's number is F01, F02, …: those must each be answered."
+            "they do not need a round of their own; a bare `import Mathlib` stays as it is unless a remark asks for "
+            "that import to change. A finding's number is F01, F02, …: those must each be answered."
             + after)
 
 
@@ -1350,7 +1354,12 @@ def save_gate(path: Path, head: str, result: gates.GateResult, section_check: bo
 def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateResult | None:
     """The gate result an earlier attempt of the job recorded at `head`, or None. With `section_check`,
     only a result whose gate ran the section check: one kept while `[gates] require_section_check` was
-    off, or in a record that does not say, is None."""
+    off, or in a record that does not say, is None. A record made by another version of the gate may
+    count checks the gate does not have (keys outside `gates.GATE_RULES`). When each such count is zero
+    and the record's `imports` count is zero too, those keys are dropped and the record is kept (its `ok`
+    is that of the counts kept). It is set aside (None) when such a check failed, or when `imports`
+    failed beside one (that count may be the other version's rule): the review's gate then runs again,
+    and a repair's record is incomplete."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1359,8 +1368,12 @@ def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateR
         return None
     if section_check and data.get("section_check") is not True:
         return None
-    return gates.GateResult(str(data.get("name", "")), counts=dict(data["counts"]),
-                            details={k: list(v) for k, v in (data.get("details") or {}).items()},
+    removed = {k for k in data["counts"] if k not in gates.GATE_RULES}
+    if removed and (any(data["counts"][k] for k in removed) or data["counts"].get("imports")):
+        return None
+    return gates.GateResult(str(data.get("name", "")),
+                            counts={k: v for k, v in data["counts"].items() if k not in removed},
+                            details={k: list(v) for k, v in (data.get("details") or {}).items() if k not in removed},
                             notes=list(data.get("notes") or []))
 
 

@@ -23,7 +23,11 @@ its review without a round:
 - **Locator slips and the source manifest**: the sampled locators checked against the text, and
   every cited work recorded in the manifest.
 - **Process residue**: pull-request numbers, dates, hand-off notes and HTML anchors other than
-  section tags (the section on the roadmap as a record) in the roadmap text, and the import header (`import Mathlib`, then only the `TauCeti.*` modules used), are format
-  notes; a machine path is a finding.
+  section tags (the section on the roadmap as a record) in the roadmap text are format notes; a
+  machine path is a finding.
+- **Imports of `Suggested.lean`**: write no format note because a header is not minimal or because
+  it still has a bare `import Mathlib` (that is a note about form the gate reports, never a finding).
+  The only import problems to raise are the ones the gate fails: a roadmap's module, another
+  package, a duplicate, an import below the header, a module that does not exist at the pins.
 - **Supplier drift**: a cited section or declaration of a supplier that no longer exists at the
   supplier's current head (the open pull requests move); resolve each citation now.
