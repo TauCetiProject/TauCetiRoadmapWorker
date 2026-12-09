@@ -19,49 +19,70 @@ decides. The statements the design planned for suppliers: __GAPS__
    rests on. An addition is made only to a roadmap on main under `__ACTIVE_DIR__/`. When the supplier
    is a completed roadmap, or a roadmap that is still a pull request, state the statement in this
    roadmap, in a section of its own, with a sentence saying in which roadmap and layer it belongs.
-3. Append it at the END of that layer: right after the layer's last unit (before its `### Examples`
-   and `### Dependencies`, or before the next layer heading; in a layer with no unit, right after its
-   opening text), never between two units, never between a heading and its text, never after the
-   layer's closing subsections. Where the layer holds numbered groups of numbered units (`### AL.0.3`
-   holding `#### AL.0.3.1`, `#### AL.0.3.2`, ...), append it at the end of the group whose subject it
-   is, right after that group's last unit, with the next free id of that group (`AL.0.3.8`); never in
-   another group. It takes the form of the LAST unit there as it stands: a heading of the same level,
-   or a bold label (`**3.8 Title.** statement`), or a bold label in a list item, with `§` before the id
-   when the last unit has one (a layer of `###` headings whose last unit is a bold label that goes on
-   with the numbering of the heading it stands in, `**5.7**` inside `### 5.5`, takes a bold label; a
-   label of another numbering inside a heading, `**5.5.1**` or `**A.2**` inside `### 5.5`, is part of
-   that heading's unit, and the new unit is then a heading). Its id is the next free one in the
-   supplier's own numbering: the last unit's id with its last number (or its capital letter, after
-   `### 10C` comes `### 10D`) raised by one, and raised again while a heading or a bold label of the
-   README already opens with that id, keeping the prefix, the separators and the zero padding (after
-   `### 4.7` comes `### 4.8`; after `### R07.3.19`, `### R07.3.20`; after `### E5:abstract.5`, `###
+3. Append it at the END of that layer: right after the layer's last unit (before its `### Examples` and
+   `### Dependencies`, or before the next layer heading; in a layer with no unit, right after its
+   opening text), never between two units, never between a heading and its text, never after the layer's
+   closing subsections. Where the layer holds numbered groups of numbered units (`### AL.0.3` holding
+   `#### AL.0.3.1`, `#### AL.0.3.2`, ...), append it at the end of the group whose subject it is, right
+   after that group's last unit, with the next free id of that group (`AL.0.3.8`); never in another
+   group. Where the layer's units stand at one heading level with ids `X.g.n` in runs (`### F.0.1`, `###
+   F.0.2`, then `### F.1.1`, ...), each run is such a group: append it at the end of its run (`###
+   F.0.3` after `### F.0.2`). Where the layer's last unit holds a group (`### D7.7` holding `####
+   D7.7.1` … `#### D7.7.6`), the unit after it is either the group's next (`#### D7.7.7`) or the layer's
+   next (`### D7.8`). It takes the form of the LAST unit there as it stands: a heading of the same
+   level, or a bold label (`**3.8 Title.** statement`), or a bold label in a list item, with `§` before
+   the id when the last unit has one (a layer of `###` headings whose last unit is a bold label that
+   goes on with the numbering of the heading it stands in, `**5.7**` inside `### 5.5`, takes a bold
+   label; a label of another numbering inside a heading, `**5.5.1**` or `**A.2**` inside `### 5.5`, is
+   part of that heading's unit, and the new unit is then a heading). Its id is the next free one in the
+   supplier's own numbering: the last unit's id with its last number (or its capital letter, after `###
+   10C` comes `### 10D`) raised by one, and raised again while a heading or a bold label of the README
+   already opens with that id, keeping the prefix, the separators and the zero padding (after `### 4.7`
+   comes `### 4.8`; after `### R07.3.19`, `### R07.3.20`; after `### E5:abstract.5`, `###
    E5:abstract.6`; when the numbering runs on across layers, as `0.1`–`0.15` in one layer and
-   `0.16`–`0.39` in the next, a unit added to the first takes `0.40`). A number that only appears in a
-   sentence is free. When that id appears in the README as a source locator, after a word that is no
-   roadmap's name (`Quill §2.6`, `[Quill–Fenn], §2.6`, `Lemma 2.6`, `Lemmas 2.6–2.7`), take the
-   first later id that no such locator names (`2.8`), so that the locator is never read as a citation
-   of the new section; the worker takes that one too. Never a lettered id (`2.11a`) while the plain one
-   is free. In a layer with no unit, when the README numbers the units of each other layer by that
-   layer's identifier (`2.1`, `2.2` in `Layer 2`), the first unit is `### 3.1` in `Layer 3`. In a layer
-   whose units carry no id, the new unit has none either: its title, which no heading or label of the
-   README has, identifies it. A README with no layer takes a new section at the end of its top level,
-   in the form of its last top-level unit. Never renumber, never touch an existing line of the
-   supplier, never add a blank line between its old lines: its old text stays line for line, in order.
-   Every line you add lies inside the new unit, which ends where the old text resumes. The only other
-   lines you may add to the supplier: in its `## Downstream consumers`, one entry or sentence for each
-   consumer roadmap (this roadmap; a second one only for another consumer the same change serves): a
-   new list item or paragraph naming it, or a sentence naming it appended at the end of an existing
-   line (that line then changes by the appended sentence only); in its references list, one entry for
-   each source the new unit cites that the list lacks (in the list's own form); in its own list of
-   suppliers (`## Exact supplier contracts`, a `### From other roadmaps` subsection, or the layer's
-   `### Dependencies`), one entry for a roadmap the new unit needs and the supplier did not cite,
-   naming that roadmap and the sections used, in the form of the neighbouring entries; and one line in
-   a contents section before its first layer when it keeps one. Nothing else in its folder changes
-   (`metadata.toml` and every other file stay as they are).
+   `0.16`–`0.39` in the next, a unit added to the first takes `0.40`). When the supplier's README, as it
+   is before your change, mentions that id (it stands there as a token of its own, outside code fences:
+   `Lemma 2.6`, `[Quill], §2.6`, a table cell `§2.6`, "the section numbers 2.6 and 2.9 are not used";
+   not inside a longer id or number, so `(2.4.16)` and `14.16` do not mention `4.16`), take the next id
+   that it does not mention (`2.7`, unless that is mentioned too), so that no old mention reads as a
+   citation of the new section; the worker takes that one too. Skip an id only so: past ids the README
+   mentions, never past one that only your own new text mentions. Never a lettered id (`2.11a`) while
+   the plain one is free. In a layer with no unit, when the README numbers the units of each other layer
+   by that layer's identifier (`2.1`, `2.2` in `Layer 2`), the first unit is `### 3.1` in `Layer 3`. In
+   a layer whose units carry no id, the new unit has none either: its title, which no heading or label
+   of the README has, identifies it. A README with no layer takes a new section at the end of its top
+   level, in the form of its last top-level unit. Never renumber, never touch an existing line of the
+   supplier, never add a blank line between its old lines: its old text stays line for line, in order,
+   and an old line changes only by a sentence appended at its very end, in the lists below. Every other
+   line you add lies inside the new unit, which ends where the old text resumes. The only other lines
+   you may add to the supplier:
+   - in its `## Downstream consumers`, one entry or sentence for each consumer roadmap (this roadmap; a
+     second one only for another consumer the same change serves): a new list item or paragraph
+     naming it, or a sentence naming it appended at the end of an existing line (that line then
+     changes by the appended sentence only);
+   - in its references list, one entry for each source the new unit cites that the list lacks, in the
+     list's own form (a keyed entry, or authors and a title, as its neighbours; a `### Reference: <key>`
+     heading with its entry where the list is made of them); the new unit cites it by its key, or the
+     entry says "cited as <KEY>" with the key the unit uses, or the unit names an author of it;
+   - in its own list of suppliers (`## Exact supplier contracts`, a `### From other roadmaps`
+     subsection, or the layer's `### Dependencies`), an entry for each roadmap the new unit's needs line
+     names, naming that roadmap and the sections used, in the form that list has: a `### From
+     <Roadmap>` subsection (at the level of the list's own) for a roadmap that has none there, added
+     where a subsection ends; a paragraph, list item, bold-labelled paragraph or table row after the
+     LAST line of the subsection of a roadmap that has one; a list item in a list, a paragraph among
+     paragraphs (in the layer's `### Dependencies`, a paragraph of its own after its paragraph), a
+     bold-labelled paragraph among such, a table row in a table; or a sentence appended at the very
+     end of a paragraph or entry (its last line, or a line added right under it). A new section of a
+     roadmap the list names already gets such a new entry or sentence: never insert into an old entry,
+     never extend a range or a list of sections in the middle of a line. Write the roadmap's name as
+     the list writes names (`TauCetiRoadmap.<Name>` only where it writes them so);
+   - one line in a contents section before its first layer when it keeps one.
+   Nothing else in its folder changes (`metadata.toml` and every other file stay as they are).
 4. Write it in the supplier's own style and generality, so that it reads as part of the supplier:
    the hypotheses a text on the supplier's subject would use, not this roadmap's special case. It has
-   a title, the statement, and its needs line citing what it rests on: `*Needs:*`, or `*Prerequisites:*`
-   where the units around it write that label. No other labelled line is required of it. It carries no
+   a title, the statement, and its needs line citing what it rests on: `*Needs:*`, or the labelled
+   line the layer's units write for what they rest on (`*Prerequisites:*`, `*Source and
+   prerequisites.*`), written as they write it. No other labelled line is required of it. It carries no
    record line (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`, `*Origin:*`, `*Method of the formal
    proof:*` and the like): those record work that is done, and a new section has none. When it cites a
    source, it does so with a locator that this roadmap's README or the supplier's README already gives
@@ -71,10 +92,11 @@ decides. The statements the design planned for suppliers: __GAPS__
 5. When the supplier's sections carry signatures in its `Suggested.lean`, add the declaration too:
    whole declarations at the end of the file (or of a namespace or section body), with an import line
    in its header if it needs one, changing no existing line, and no `variable`, `include`, `open`,
-   `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`, `notation`, `syntax`,
-   `elab`, `run_cmd`, `alias` or other command, at the margin or indented, whatever attribute or
-   modifier stands before it (`private axiom` is an `axiom`). It must elaborate, and so must every file
-   that imports it; the checks of this roadmap's own `Suggested.lean` apply to it.
+   `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`, `notation`, `notation3`,
+   `syntax`, `elab`, `run_cmd`, `alias`, `irreducible_def`, `suppress_compilation`, `assert_not_exists`,
+   `library_note`, `erase_aux_lemmas` or other command, at the margin or indented, whatever attribute
+   or modifier stands before it (`private axiom` is an `axiom`). It must elaborate, and so must every
+   file that imports it; the checks of this roadmap's own `Suggested.lean` apply to it.
 6. Cite it from this roadmap as `<Supplier> §<id>` (by its title when it has no id), like any other
    supplier section, and list it under that supplier in `## Exact supplier contracts`.
 7. Where it is written. On a pull request of the roadmap repository (a red-team fix, the repair of a
@@ -86,7 +108,7 @@ decides. The statements the design planned for suppliers: __GAPS__
    supplier writes it, without the #s>", "group": "<in a layer of numbered groups, the group's heading
    without the #s; else leave it out>", "id": "<the id the unit carries>", "title": "<its title>"}]}`
    (`{"additions": []}` when the package adds nothing). The unit carries the next free id of its layer
-   (or group) in the supplier on main, past an id a source locator there names, and this roadmap cites
+   (or group) in the supplier on main that the supplier does not mention, and this roadmap cites
    that id: the worker's check refuses another (an id the supplier has already would be renumbered at
    the port, and with it every citation of the supplier's own section). Every `gaps` entry of the accepted plan has a
    record under its slug: an addition, or a section of this roadmap (this roadmap's name as
