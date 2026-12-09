@@ -292,11 +292,11 @@ def test_an_id_that_already_existed_is_refused():
     again = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.2 Cogs"))
     found = additions.supplier_addition("Clocks", WIDGETS, again, folder="Widgets")
     assert ("Widgets/README.md: the units added to `Layer 1: Basic widgets` are numbered 1.2, not 1.3 (the next free "
-            "ids there in the README's numbering, past a number a source locator of the README names)") in found.problems
+            "ids there in the README's numbering; a free id is skipped only when the README mentions it)") in found.problems
     skipped = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.5 Cogs"))
     assert additions.supplier_addition("Clocks", WIDGETS, skipped).problems == [
         "README.md: the units added to `Layer 1: Basic widgets` are numbered 1.5, not 1.3 (the next free ids there in "
-        "the README's numbering, past a number a source locator of the README names)"]
+        "the README's numbering; a free id is skipped only when the README mentions it)"]
     # the next free id after the layer's last unit: a mention in a label's text takes none, a heading that
     # opens with an id takes it
     o = additions.outline("## Layer A1: x\n\n### A1.3a b\n\n**Note.** See Theorem A1.4.\n\n## Layer A2: y\n\n"
@@ -313,7 +313,7 @@ def test_an_addition_to_the_consumers_list_and_the_contents_is_allowed_and_nothi
     assert found.ok and found.consumers == 1 and found.contents == 1
     assert "does not name Moondials" in additions.supplier_addition("Moondials", WIDGETS, text).problems[0]
     stray = with_cog().replace("## Exact supplier contracts\n", "## Exact supplier contracts\n\nA new paragraph.\n")
-    assert any("added to the supplier's list of suppliers, and it is no new entry" in p
+    assert any("added to `Exact supplier contracts`, and it is not an entry in its form" in p
                for p in additions.supplier_addition("Sundials", WIDGETS, stray).problems)
     # a unit that lacks its needs line; the Source line every other unit carries is not demanded of it
     bare = with_cog(unit="### 1.3 Cogs\n\nEvery sprocket carries a cog.\n\n")
@@ -415,7 +415,7 @@ NOT_ADDITIONS = {
     "a deeper heading": (with_cog(unit=COG.replace("### 1.3", "#### 1.3")), "is one of `####` headings, and the units"),
     "a heading with no id": (with_cog(unit=COG.replace("### 1.3 Cogs", "### Cogs")), "a heading with no id"),
     "a contents line after the first layer": (WIDGETS.replace("Mathlib only.\n", "Mathlib only.\n\n- [Cogs](#13-cogs)\n"),
-                                              "added to the supplier's list of suppliers"),
+                                              "added to `Dependencies`, and it is not an entry in its form"),
     "a line inside a unit": (WIDGETS.replace("Every widget has a unique sprocket.\n",
                                              "Every widget has a unique sprocket.\n- Clocks uses this.\n"),
                              "added lines outside a new unit"),
@@ -683,12 +683,32 @@ def test_a_new_unit_owes_the_needs_line_of_its_layer_and_no_other_labelled_line(
     assert additions.supplier_addition("Clocks", old, new).ok
     second = old + "\n### 2.3 F\n\nF.\n\n*Needs:* §2.2.\n"
     assert additions.supplier_addition("Clocks", old, second).ok
-    # the needs line takes the label its layer writes
-    assert additions.supplier_addition("Clocks", old, new.replace("*Prerequisites:* §1.2.", "*Needs:* §1.2.")).problems \
-        == ["README.md: the added unit 1.3 writes its needs line with another label than `*Prerequisites:*`, which the "
-            "units around it write"]
+    # `*Needs:*` is a needs line in every layer; the label of the layer's own units is one there only
+    assert additions.supplier_addition("Clocks", old, new.replace("*Prerequisites:* §1.2.", "*Needs:* §1.2.")).ok
     assert additions.supplier_addition("Clocks", old, new.replace("\n\n*Prerequisites:* §1.2.", "")).problems == [
-        "README.md: the added unit 1.3 has no `*Prerequisites:*` line"]
+        "README.md: the added unit 1.3 has no `*Needs:*` line (nor `*Prerequisites:*`, the line its layer's units "
+        "write for what they rest on)"]
+    assert additions.supplier_addition("Clocks", old, second.replace("*Needs:* §2.2.", "*Prerequisites:* §2.2.")).problems \
+        == ["README.md: the added unit 2.3 has no `*Needs:*` line"]
+
+
+def test_a_needs_line_takes_the_label_of_its_layer_whatever_its_case_plural_and_punctuation():
+    old = ("## Layer 4: tides\n\n### Spring tides\n\nSpring tides exist.\n\n*Source and prerequisites.* Abc90; §1.\n\n"
+           "### Neap tides\n\nNeap tides exist.\n\n*Source and prerequisites.* Abc90; Moons §2.\n\n## Exact supplier "
+           "contracts\n\n### From Moons\n\nMoons §2 supplies the orbit.\n")
+    unit = "### Ebb tides\n\nEbb tides exist.\n\n{line} Moons §3.\n\n"
+    def added(line):
+        return old.replace("## Exact supplier", unit.format(line=line) + "## Exact supplier")
+    for line in ("*Sources and prerequisites.*", "*source and prerequisites:*", "**Source and prerequisite.**",
+                 "*Needs:*"):
+        assert additions.supplier_addition("Clocks", old, added(line)).ok, line
+    assert additions.supplier_addition("Clocks", old, added("*Prerequisites:*")).problems == [
+        "README.md: the added unit Ebb tides has no `*Needs:*` line (nor `*Source and prerequisites.*`, the line its "
+        "layer's units write for what they rest on)"]
+    # the clause under that label is a needs line: the entry for the roadmap it names is one a new unit needs
+    listed = added("*Sources and prerequisites.*").replace("orbit.\n", "orbit.\n\nMoons §3 supplies the ebb.\n")
+    found = additions.supplier_addition("Clocks", old, listed, roadmaps={"Moons", "Clocks"})
+    assert found.ok and found.contracts == 1, found.problems
 
 
 def test_repeated_and_reworded_layer_headings_are_found():
@@ -1007,8 +1027,9 @@ def test_an_addition_follows_the_supplier_when_main_moves(tmp_path):
     pkg, active = package_tree(tmp_path, readme, [COG_RECORD], {"cog.md": COG, "cog.lean": COG_DECLARATION}, [COG_GAP],
                                supplier=MOVED_WIDGETS)
     assert additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active) == [
-        "additions.json cog: its unit carries the id 1.3, and the next free id of `Layer 1: Basic widgets` in Widgets "
-        "on main is 1.4 (1.3 is a section Widgets has already): number the unit 1.4 and cite `Widgets §1.4`"]
+        "additions.json cog: its unit carries the id 1.3, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (1.3 is a section Widgets has already): number the unit 1.4, the id the worker gives it, and cite "
+        "`Widgets §1.4`"]
     applied = additions.apply_addition(MOVED_WIDGETS, "Layer 1: Basic widgets", COG, WIDGETS_LEAN, COG_DECLARATION)
     assert applied.ids == {"1.3": "1.4"} and applied.unit.id == "1.4" and applied.inserted
     assert additions.supplier_addition("Clocks", MOVED_WIDGETS, applied.readme, WIDGETS_LEAN, applied.lean).ok
@@ -1671,8 +1692,9 @@ def test_a_unit_that_carries_an_id_the_supplier_has_is_refused_at_the_package_ch
     pawl = COG.replace("### 1.3 Cogs", "### 1.2 Cogs")
     pkg, active = package_tree(tmp_path, readme, [{**COG_RECORD, "id": "1.2"}], {"cog.md": pawl}, [COG_GAP])
     assert additions.package_problems(pkg, "Clocks", None, active) == [
-        "additions.json cog: its unit carries the id 1.2, and the next free id of `Layer 1: Basic widgets` in Widgets "
-        "on main is 1.3 (1.2 is a section Widgets has already): number the unit 1.3 and cite `Widgets §1.3`"]
+        "additions.json cog: its unit carries the id 1.2, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (1.2 is a section Widgets has already): number the unit 1.3, the id the worker gives it, and cite "
+        "`Widgets §1.3`"]
 
 
 def port_setup(tmp_path, monkeypatch, main: str, units: dict, records: list, readme: str = CLOCKS):
@@ -2139,6 +2161,261 @@ def test_apply_puts_a_unit_at_the_end_of_its_group_and_never_in_another(tmp_path
     assert additions.read_records(pkg)[0][0]["group"] == "AL.0.1 Annihilators"
 
 
+def test_a_unit_named_by_no_group_goes_to_the_group_its_id_opens_with():
+    layer = "Layer AL.0: Fourier analysis"
+    first = additions.apply_addition(GROUPED, layer, grouped_unit("AL.0.1.9"))
+    assert first.unit.id == "AL.0.1.3" and first.readme == GROUPED.replace(
+        "### AL.0.3 Distributions", grouped_unit("AL.0.1.3") + "\n### AL.0.3 Distributions")
+
+
+# A layer whose last unit holds a group: its units end the layer.
+CLOSED = """## Layer D7: Duality
+
+### D7.6 Pairings
+
+A pairing.
+
+*Needs:* Mathlib.
+
+### D7.7 Mapping fibres
+
+#### D7.7.1 Fibres
+
+A fibre.
+
+*Needs:* §D7.6.
+
+#### D7.7.2 Their duality
+
+A duality.
+
+*Needs:* §D7.7.1.
+
+### Examples
+
+None.
+"""
+
+
+def test_after_a_group_that_ends_its_layer_the_next_unit_of_the_layer_or_of_the_group_is_taken():
+    for unit in ("### D7.8 Local conditions\n\nConditions.\n\n*Needs:* §D7.7.\n\n",
+                 "#### D7.7.3 Local conditions\n\nConditions.\n\n*Needs:* §D7.7.\n\n"):
+        found = additions.supplier_addition("Clocks", CLOSED, CLOSED.replace("### Examples", unit + "### Examples"))
+        assert found.ok, (unit, found.problems)
+    wrong = "### D7.7.3 Local conditions\n\nConditions.\n\n*Needs:* §D7.7.\n\n"
+    assert not additions.supplier_addition("Clocks", CLOSED, CLOSED.replace("### Examples", wrong + "### Examples")).ok
+    applied = additions.apply_addition(CLOSED, "Layer D7: Duality", "### D7.9 Local conditions\n\nConditions.\n\n"
+                                       "*Needs:* §D7.7.\n")
+    assert applied.unit.id == "D7.8" and additions.supplier_addition("Clocks", CLOSED, applied.readme).ok
+    # not after a group in the middle of the layer
+    middle = GROUPED.replace("### AL.0.3 Distributions", "### AL.0.2 Kernels\n\nA kernel.\n\n*Needs:* x.\n\n"
+                             "### AL.0.3 Distributions")
+    assert not additions.supplier_addition("Clocks", GROUPED, middle).ok
+
+
+# A layer of flat groups: one heading level, ids `F.g.n`, each run `F.g` a group. Its run `F.1` keeps its own
+# apparatus under its last unit (`#### F.1 Examples`).
+FLAT = """## Layer F: Foundations
+
+### F.0.1 Products
+
+Products.
+
+*Needs:* Mathlib.
+
+### F.0.2 Presentations
+
+Presentations.
+
+*Needs:* §F.0.1.
+
+### F.1.1 Lifts
+
+Lifts.
+
+*Needs:* §F.0.2.
+
+### F.1.2 Deformations
+
+Deformations.
+
+*Needs:* §F.1.1.
+
+#### F.1 Examples
+
+One.
+
+### Examples
+
+None.
+"""
+
+
+def flat_unit(uid: str) -> str:
+    return f"### {uid} Bounds\n\nBounds.\n\n*Needs:* §F.0.2.\n\n"
+
+
+def test_a_run_of_flat_groups_takes_a_unit_at_its_end():
+    o = additions.outline(FLAT)
+    assert [(g.id, [u.id for u in g.units]) for g in o.layers[0].groups] == [("F.0", ["F.0.1", "F.0.2"]),
+                                                                            ("F.1", ["F.1.1", "F.1.2"])]
+    end_of_run = FLAT.replace("### F.1.1", flat_unit("F.0.3") + "### F.1.1")
+    found = additions.supplier_addition("Clocks", FLAT, end_of_run)
+    assert found.ok and found.ids == ["F.0.3"], found.problems
+    assert "stands in the middle of `F.0`" in additions.supplier_addition(
+        "Clocks", FLAT, FLAT.replace("### F.0.2", flat_unit("F.0.3") + "### F.0.2")).problems[0]
+    assert not additions.supplier_addition("Clocks", FLAT, FLAT.replace("### F.1.1", flat_unit("F.1.3") + "### F.1.1")).ok
+    # the worker puts it there when its id or the record names the run
+    for group, uid in (("", "F.0.7"), ("F.0", "F.9.9")):
+        applied = additions.apply_addition(FLAT, "Layer F: Foundations", flat_unit(uid), group=group)
+        assert applied.unit.id == "F.0.3" and applied.readme == end_of_run, (group, uid)
+    # one run is no group
+    single = FLAT.replace("F.1.1", "F.0.3").replace("F.1.2", "F.0.4").replace("#### F.1 Examples", "#### Remarks")
+    assert additions.outline(single).layers[0].groups == ()
+
+
+# --- references: a heading per source, `cited as`, and what is no reference ------------------------------------
+
+HEADED = WIDGETS + """
+## References
+
+### Reference: abc-1990
+
+- A. Author, [*Widgets*](https://example.org/widgets), Theorem 2.1.
+"""
+
+
+def test_a_reference_list_of_headings_takes_a_heading():
+    unit = COG.replace("*Source:* Abc90 Theorem 2.7.", "([Quill](#reference-quill-2001), Theorem 4.)")
+    entry = "\n### Reference: quill-2001\n\n- B. Quill, [*Cogs*](https://example.org/cogs), Theorem 4.\n"
+    found = additions.supplier_addition("Clocks", HEADED, with_cog(HEADED, unit=unit) + entry)
+    assert found.ok and found.references == 1, found.problems
+    assert "names a source no new unit cites" in additions.supplier_addition(
+        "Clocks", HEADED, with_cog(HEADED) + entry).problems[0]
+    hidden = "\n### Reference: quill-2001\n\n- every widget carries a cog (quill-2001).\n"
+    assert "is not a reference in the form of its neighbours" in additions.supplier_addition(
+        "Clocks", HEADED, with_cog(HEADED, unit=unit) + hidden).problems[0]
+    item = "- B. Quill, [*Cogs*](https://example.org/cogs), Theorem 4.\n"
+    assert "whose sources are `### Reference: <key>` headings" in additions.supplier_addition(
+        "Clocks", HEADED, with_cog(HEADED, unit=unit) + item).problems[0]
+
+
+LISTED = WIDGETS + """
+## References
+
+- A. Author, *Widgets*, Annals 12 (1990), Theorem 2.1.
+- B. Writer, *Sprockets*, Annals 13 (1991), §4.
+"""
+
+
+def test_a_reference_entry_is_tied_to_a_unit_and_is_a_reference():
+    def entry(text, cites="TAM Lemma 4.2"):
+        return additions.supplier_addition("Clocks", LISTED, with_cog(LISTED, unit=COG.replace(
+            "Abc90 Theorem 2.7", cites)) + text + "\n")
+    # a `cited as` clause the unit uses, a surname both carry, a key the unit uses
+    assert entry("- K. Tamberly, *Density of points*, Pt. J. 21 (2014) — cited as TAM, Lemma 4.2.").ok
+    assert entry("- K. Tamberly, *Density of points*, Pt. J. 21 (2014), Lemma 4.2.", "Tamberly, Lemma 4.2").ok
+    assert entry("- **TAM** — K. Tamberly, *Density of points*, Pt. J. 21 (2014).").ok
+    # tied to nothing the unit cites
+    assert "names a source no new unit cites" in entry("- K. Tamberly, *Density of points*, Pt. J. 21 (2014).").problems[0]
+    assert "names a source no new unit cites" in entry(
+        "- K. Tamberly, *Density of points* — cited as TAQ, Lemma 4.2.").problems[0]
+    # a statement written as a list item is no reference, whatever word it shares with the unit
+    for hidden in ("- Every sprocket of a finite widget carries a cog (TAM).", "- Widgets, all of them, carry cogs (TAM)."):
+        found = entry(hidden, "TAM Lemma 4.2; every sprocket")
+        assert any("is not a reference in the form of its neighbours (an author list and a title)" in p
+                   for p in found.problems), (hidden, found.problems)
+
+
+# --- the Lean file: the further commands ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", ["notation3 \"⊙\" => True", "irreducible_def cog : Nat := 1",
+                                     "suppress_compilation", "assert_not_exists Real", "library_note \"cogs\" /-- x -/",
+                                     "erase_aux_lemmas"])
+def test_the_further_commands_after_a_declaration_are_no_addition(command):
+    for at in ("", "  ", "\t"):
+        new = WIDGETS_LEAN + COG_DECLARATION + at + command + "\n"
+        assert any("added:" in p for p in additions.lean_addition_problems(WIDGETS_LEAN, new)), (at, command)
+
+
+# --- citations with no section sign ---------------------------------------------------------------------------
+
+def test_a_citation_of_a_lettered_id_with_no_section_sign_is_read_and_rewritten():
+    text = "Gears AL.0.3.8 and AL.0.3.9; Gears (SR.0–SR.4); Gears ALS.F.1; Gears CL2, §1.3; Gears uses 4.2; Gears Layer AL.2."
+    assert [i for _s, _e, i in additions.cited_ids(text, "Gears")] == ["AL.0.3.8", "AL.0.3.9", "SR.0", "SR.4", "ALS.F.1",
+                                                                       "1.3"]
+    assert additions.cites(text, "Gears", "AL.0.3.9")
+    assert additions.rewrite_citations(text, "Gears", {"AL.0.3.8": "AL.0.3.7"}).startswith("Gears AL.0.3.7 and AL.0.3.9;")
+    readme = CLOCKS.replace("*Needs:* Widgets §1.3.", "*Needs:* Widgets AL.0.3.8.")
+    assert additions.citing_units(None, readme, "Clocks", {"Widgets", "Clocks"}) == [("1.1", ["Widgets"])]
+
+
+# --- section tags -----------------------------------------------------------------------------------------------
+
+TAG, TAG2 = '<a id="7k2qxm"></a>', '<a id="3bcd4f"></a>'
+
+
+def test_section_tags_are_no_change_of_a_supplier():
+    tagged = WIDGETS.replace("### 1.2 Sprockets", "### 1.2 Sprockets" + TAG)
+    assert additions.supplier_addition("Clocks", WIDGETS, with_cog(tagged)).ok           # a tag glued to an old heading
+    assert additions.supplier_addition("Clocks", tagged, with_cog(tagged.replace("Cogs\n", "Cogs" + TAG2 + "\n"))).ok
+    assert additions.supplier_addition("Clocks", tagged, with_cog(WIDGETS)).problems == [
+        "README.md: the section tag `7k2qxm` removed (a tag stays with its unit)"]
+
+
+@needs_git
+def test_a_folder_changed_in_its_section_tags_alone_is_no_outside_folder_hit(tmp_path):
+    tagged = WIDGETS.replace("### 1.2 Sprockets", "### 1.2 Sprockets" + TAG)
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Clocks/README.md": CLOCKS,
+                                         "TauCetiRoadmap/Widgets/README.md": tagged})
+    found = gate(root, "add")
+    assert found.details.get("outside-folder", []) == [] and found.additions == []
+
+
+# --- the red team's mode on a stamped pull request, and a settled acceptance's mode ---------------------------
+
+def test_an_unstamped_red_team_pass_on_a_stamped_pull_request_runs_under_its_stamp(tmp_path, monkeypatch):
+    lane = redteam_lane.RedTeamLane()
+    entry = {"pr": 5, "name": "Clocks", "branch": "roadmap/clocks", "head": "a" * 40}
+    monkeypatch.setattr(base_lane.Lane, "prepare", lambda self, job, ctx: workspace(tmp_path / "prepared"))
+    monkeypatch.setattr(redteam_lane, "sibling_checkouts", lambda *a, **k: [])
+    monkeypatch.setattr(redteam_lane, "rev_dir", lambda state, pr: tmp_path / "rev")
+    monkeypatch.setattr(redteam_lane.gitops, "checkout_pr", lambda *a, **k: None)
+    unstamped, stamped = new_job("RT-Clocks~1a", inputs={"pr": 5}), new_job("RT-Clocks~1a", inputs={"pr": 5, **ADD_STAMP})
+    for cfg, marker, job, want in ((add_cfg(), "add", unstamped, "add"), (add_cfg(), "contract", unstamped, "contract"),
+                                   (add_cfg(), "contract", stamped, "add"), (example_config(), "add", unstamped, "contract"),
+                                   (example_config(), "add", stamped, "contract")):
+        prs = [{**entry, "mode": "add", "stamp": marker}] if config.adds_to_suppliers(cfg) else [entry]
+        monkeypatch.setattr(redteam_lane, "open_roadmap_prs", lambda ctx, prs=prs: prs)
+        ctx = lane_ctx(cfg, tmp_path)
+        ws = lane.prepare(job, ctx)
+        assert lane.gap_mode(job, ctx, ws) == want, (cfg.roadmap.supplier_gaps, marker, job.inputs)
+        assert ("pr_stamp" in ws.extra) is config.adds_to_suppliers(cfg)
+
+
+def test_the_open_pull_requests_carry_their_markers_stamp_under_add_only(tmp_path):
+    pulls = [{**ported_pr(), "number": 5, "head": {"sha": "a" * 40, "ref": "roadmap/clocks"}, "base": {"ref": "main"}},
+             {**ported_pr(body=PORTED.replace('"roadmap": "Clocks"', '"roadmap": "Clocks", "supplier_gaps": "add"')),
+              "number": 6, "head": {"sha": "b" * 40, "ref": "x"}, "base": {}}]
+    for cfg, want in ((add_cfg(), [(5, "contract"), (6, "add")]), (example_config(), None)):
+        cfg.roadmap.pr_label = "roadmap-worker"
+        ctx = SimpleNamespace(cfg=cfg, gh=SimpleNamespace(api=lambda path, paginate=False: pulls), state=tmp_path,
+                              operator="op")
+        found = base_lane.open_roadmap_prs(ctx)
+        assert ([(p["pr"], p["stamp"]) for p in found] if want else [p.get("stamp") for p in found]) == (want or [None, None])
+
+
+def test_a_settled_acceptance_is_made_in_the_mode_of_the_configuration(monkeypatch):
+    settled = {"review": "REV-PKG-Clocks", "fix": "FIX-PKG-Clocks~2", "from": "a" * 40, "head": "c" * 40, "findings": 1,
+               "lines": 4}
+    monkeypatch.setattr(intake, "announce_package_gaps", lambda *a, **k: None)
+    monkeypatch.setattr(boardpr, "note", lambda *a, **k: None)
+    for cfg, want in ((add_cfg(), "add"), (example_config(), None)):
+        review = new_job("REV-PKG-Clocks", inputs={"board_pr": 3})
+        boardpr.accept_settled(SimpleNamespace(cfg=cfg, board=FakeBoard()), settled, 3, [review])
+        assert review.inputs["accepted_review"].get("supplier_gaps") == want
+
+
 # --- ids: source locators, apparatus labels, layers with no unit, capital letters ---------------------------
 
 LOCATED = """## Layer 2: Gears
@@ -2153,20 +2430,111 @@ A gear train ([Quill], §2.6, p. 3; Proposition 2.7(2)).
 """
 
 
-def test_an_id_a_source_locator_names_admits_the_first_later_free_id_too():
-    assert {"2.6", "2.7"} <= additions.located_ids(LOCATED) and "2.6" not in additions.located_ids(
-        LOCATED.replace("[Quill], §2.6", "Gears §2.6").replace("Proposition 2.7(2)", "x"), {"Gears", "Widgets"})
-    def added(uid):
-        return LOCATED.replace("\n## Layer 3", f"\n### {uid} Escapements\n\nAn escapement.\n\n*Needs:* §2.5.\n\n"
-                                              "## Layer 3")
-    assert additions.supplier_addition("Clocks", LOCATED, added("2.6")).ok
+def gear(uid: str, text: str = "An escapement.") -> str:
+    return f"### {uid} Escapements\n\n{text}\n\n*Needs:* §2.5.\n\n"
+
+
+def test_an_id_the_old_readme_mentions_may_be_skipped_and_the_worker_skips_it():
+    def added(uid, text="An escapement.", old=LOCATED):
+        return old.replace("## Layer 3", gear(uid, text) + "## Layer 3")
+    mentioned = additions.Mentions(LOCATED)
+    assert "2.6" in mentioned and "2.7" in mentioned and "2.8" not in mentioned
+    assert [uid for uid in ("2.6", "2.7", "2.8") if additions.supplier_addition("Clocks", LOCATED, added(uid)).ok] == \
+        ["2.6", "2.7", "2.8"]
+    assert "numbered 2.9, not 2.6 or 2.7 or 2.8" in additions.supplier_addition("Clocks", LOCATED, added("2.9")).problems[0]
+    applied = additions.apply_addition(LOCATED, "Layer 2: Gears", gear("2.9"))
+    assert applied.unit.id == "2.8" and applied.ids == {"2.9": "2.8"}
+    # an id the checker takes there is kept as the unit carries it
+    for uid in ("2.6", "2.7", "2.8"):
+        kept = additions.apply_addition(LOCATED, "Layer 2: Gears", gear(uid))
+        assert kept.unit.id == uid and kept.ids == {} and kept.readme == added(uid), uid
+    # a token of its own, anywhere outside code fences: not inside a longer id or number
+    text = ("Section 2.30 and 2.52 are not used. | §8.17, a lift | ok |\nLemma 2.32 (2.4.16) 14.16 4.17.2 4.18a `5.13`"
+            "\n```\n6.1\n```\n")
+    found = additions.Mentions(text)
+    assert [x for x in ("2.30", "2.52", "8.17", "2.32", "5.13", "4.16", "4.17", "4.18", "2.4", "6.1") if x in found] == \
+        ["2.30", "2.52", "8.17", "2.32", "5.13"]
+    # only the old README counts: what the added units say mentions nothing
     assert additions.supplier_addition("Clocks", LOCATED, added("2.8")).ok
-    assert "numbered 2.7, not 2.8 or 2.6" in additions.supplier_addition("Clocks", LOCATED, added("2.7")).problems[0]
-    applied = additions.apply_addition(LOCATED, "Layer 2: Gears", "### 2.6 Escapements\n\nAn escapement.\n\n"
-                                       "*Needs:* §2.5.\n")
-    assert applied.unit.id == "2.8" and applied.ids == {"2.6": "2.8"}
-    # a range in a locator names its interior, and a self-reference such as `AA.2.6` is no locator
-    assert additions.located_ids("[Fenn], Lemmas 4.8–4.10, and AA.2.6 here.") == {"4.8", "4.9", "4.10"}
+    assert not additions.supplier_addition("Clocks", LOCATED, added("2.9", "As 2.8 shows, an escapement.")).ok
+    assert additions.supplier_addition("Clocks", LOCATED, added("2.8", "By 2.8 and 2.9, an escapement.")).ok
+
+
+# Mentions in the old README, each case in an invented README: (old README, the unit's id, accepted).
+MENTIONED = {
+    "the old text retires an id": ("## Layer 2: a\n\n### 2.51 Last\n\nText.\n\n*Needs:* x.\n\n## Notes\n\nThe section "
+                                   "numbers 2.30 and 2.52 are not used.\n", "2.53", True),
+    "a table names the id": ("## Layer 8: a\n\n### 8.16 Last\n\nText.\n\n*Needs:* x.\n\n## Exact supplier contracts\n\n"
+                             "| needed | from |\n|---|---|\n| §8.17, a lift | Gears §4.2 |\n", "8.18", True),
+    "a longer id holds it": ("## Layer 4: a\n\n### 4.15 Last\n\nText (2.4.16).\n\n*Needs:* x.\n", "4.16", True),
+    "a longer id holds the skipped one": ("## Layer 4: a\n\n### 4.15 Last\n\nText (2.4.16).\n\n*Needs:* x.\n", "4.17",
+                                          False),
+    "a lemma names it": ("## Layer 2: a\n\n### 2.31 Last\n\nText (Lemma 2.32).\n\n*Needs:* x.\n", "2.33", True),
+    "the unit's own text names a range": ("## Layer 1: a\n\n### 1.2 Last\n\nText.\n\n*Needs:* x.\n", "1.90", False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(MENTIONED))
+def test_an_id_is_skipped_only_past_ids_the_old_readme_mentions(case):
+    old, uid, ok = MENTIONED[case]
+    text = "Lemmas 1.3–1.89 give it." if uid == "1.90" else "It holds."
+    unit = f"### {uid} Next\n\n{text}\n\n*Needs:* x.\n\n"
+    new = old.replace("\n\n## ", "\n\n" + unit + "## ", 1) if "\n\n## " in old else old + "\n" + unit
+    assert additions.supplier_addition("Clocks", old, new).ok is ok, additions.supplier_addition("Clocks", old, new).problems
+    if ok:                                       # the worker gives the same id from a wrong one
+        layer = additions.outline(old).layers[0].title
+        assert additions.apply_addition(old, layer, unit.replace(uid, "9.99", 1)).unit.id == uid
+
+
+# What the worker skips when it numbers a unit (`additions.referenced_ids`), after the unit 2.5: (the old README's
+# note, the id the worker gives).
+REFERENCED = {
+    "a section sign": ("See §2.6 of the gear table.", "2.7"),
+    "a locator noun": ("A gear train (Lemma 2.6).", "2.7"),
+    "an abbreviated noun": ("A gear train (Thm. 2.6).", "2.7"),
+    "a plural noun and its list": ("A gear train (Lemmas 2.6 and 2.7).", "2.8"),
+    "the inside of a range after a section sign": ("A gear train ([Quill], §§2.6–2.8).", "2.9"),
+    "a sentence saying numbers are not used": ("The numbers 2.6 and 2.7 are not used.", "2.8"),
+    "a bare decimal": ("A gear train turns 2.6 times, at most 2.7 per hour.", "2.6"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFERENCED))
+def test_the_worker_skips_an_id_the_old_readme_mentions_as_a_reference_only(case):
+    note, want = REFERENCED[case]
+    old = LOCATED.replace("A gear train ([Quill], §2.6, p. 3; Proposition 2.7(2)).", note).replace("Widgets §2.6", "Widgets §1.1")
+    applied = additions.apply_addition(old, "Layer 2: Gears", gear("9.9"))
+    assert applied.unit.id == want and additions.supplier_addition("Clocks", old, applied.readme).ok, applied.problems
+    assert additions.next_ids(additions.outline(old), additions.outline(old).layers[0], 1,
+                              additions.referenced_ids(old)) == [want]
+
+
+def test_an_empty_layer_whose_ids_stand_only_as_bare_decimals_takes_the_first_id():
+    old = ("## Layer 2: Gears\n\n### 2.1 Gears\n\nGears.\n\n*Needs:* Mathlib.\n\n### 2.2 Trains\n\nTrains.\n\n"
+           "*Needs:* §2.1.\n\n## Layer 3: Clocks\n\nA clock turns 3.1 times faster, at most 3.2 per hour.\n\n"
+           "## Layer 4: Dials\n\n### 4.1 Dials\n\nDials.\n\n*Needs:* §2.2.\n")
+    applied = additions.apply_addition(old, "Layer 3: Clocks", "### 3.9 Clock faces\n\nClocks.\n\n*Needs:* §2.2.\n")
+    assert applied.unit.id == "3.1" and additions.supplier_addition("Clocks", old, applied.readme).ok
+    # the checker takes the ids past those bare decimals too, and the worker keeps them as written
+    for uid in ("3.1", "3.2", "3.3"):
+        assert additions.apply_addition(old, "Layer 3: Clocks", f"### {uid} Clock faces\n\nClocks.\n\n*Needs:* §2.2.\n"
+                                        ).unit.id == uid
+
+
+@pytest.mark.parametrize("uid, ok", [("1.3", True), ("1.4", True), ("1.5", False)])
+def test_the_package_check_takes_every_id_the_checker_takes(tmp_path, uid, ok):
+    supplier = WIDGETS.replace("The trivial widget.", "The trivial widget turns 1.3 times.")
+    readme = CLOCKS.replace("Widgets §1.3", f"Widgets §{uid}")
+    pkg, active = package_tree(tmp_path, readme, [{**COG_RECORD, "id": uid}], {"cog.md": COG.replace("1.3", uid, 1)},
+                               [COG_GAP], supplier=supplier, lean=None)
+    problems = additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active)
+    assert problems == ([] if ok else [
+        f"additions.json cog: its unit carries the id {uid}, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (it takes the next id there, or one past ids the supplier mentions): number the unit 1.3, the id "
+        "the worker gives it, and cite `Widgets §1.3`"])
+    if ok:                                      # the port writes the id the package carries
+        written, _leans, ids, found = additions.write_package(pkg, "Clocks", active)
+        assert found == [] and ids == {} and f"### {uid} Cogs" in (active / "Widgets" / "README.md").read_text()
 
 
 def test_a_label_in_an_apparatus_section_takes_no_id():
@@ -2246,15 +2614,133 @@ def test_a_supplier_may_list_a_roadmap_a_new_unit_needs_and_nothing_else_there()
     assert found.ok and found.contracts == 1, found.problems
     unneeded = with_cog(SUPPLIED).replace(entry, entry + "- **Gears**: §3.1.\n")
     assert "no new unit needs Gears" in additions.supplier_addition("Clocks", SUPPLIED, unneeded).problems[0]
-    cited = with_cog(SUPPLIED, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Springs §2.2.")).replace(
-        entry, entry + "- **Springs**: §2.2.\n")
-    assert "the supplier cites or lists Springs already" in additions.supplier_addition(
-        "Clocks", SUPPLIED, cited).problems[0]
-    twice = listed.replace("(the pawl of a gear).\n", "(the pawl of a gear).\n- **Gears**: §3.2.\n")
-    assert any("a second entry for Gears" in p for p in additions.supplier_addition("Clocks", SUPPLIED, twice).problems)
+    # a new section of a roadmap the list names already is a new entry, or a sentence at the end of the old one
+    cited = with_cog(SUPPLIED, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Springs §2.2."))
+    assert additions.supplier_addition("Clocks", SUPPLIED, cited.replace(entry, entry + "- **Springs**: §2.2.\n")).ok
+    assert additions.supplier_addition("Clocks", SUPPLIED, cited.replace(entry, entry[:-1] + " Also §2.2.\n")).ok
+    # an old entry never changes in its middle
     changed = with_cog(SUPPLIED, unit=unit).replace(entry, "- **Springs**: §2.1 and §2.2.\n")
-    assert "(in the supplier's own list of suppliers an addition adds one entry" in additions.supplier_addition(
-        "Clocks", SUPPLIED, changed).problems[0]
+    assert additions.supplier_addition("Clocks", SUPPLIED, changed).problems[0].startswith(
+        "README.md line 58 changed: `- **Springs**: §2.1.` (in the supplier's own list of suppliers an old line changes "
+        "only by growing at its end, the last line of its entry or paragraph; `From other roadmaps` takes a new list "
+        "item among its own")
+
+
+# The supplier's own list of suppliers in the forms the roadmaps write it, each with the entry an addition makes there
+# for `Gears §3.1`, which its new unit needs: (old README, the text to put the entry after, the entry).
+LIST_FORMS = {
+    "From subsections": ("## Exact supplier contracts\n\n### From Mathlib\n\n- `MulAction`.\n\n### From Springs\n\n"
+                         "Springs §2.1 supplies the coils.\n", "Springs §2.1 supplies the coils.\n",
+                         "\n### From Gears\n\nGears §3.1 supplies the pawl.\n"),
+    "deeper From subsections": ("## Exact supplier contracts\n\n### Required from other theories\n\n#### From Springs, "
+                                "§2.1\n\nThe coils.\n\n#### Built here\n\nNothing.\n", "The coils.\n",
+                                "\n#### From Gears, §3.1\n\nThe pawl.\n"),
+    "a dotted name": ("## Exact supplier contracts\n\n### From TauCetiRoadmap.Springs\n\nSprings §2.1 supplies the "
+                      "coils.\n", "the coils.\n", "\n### From TauCetiRoadmap.Gears\n\nGears §3.1 supplies the pawl.\n"),
+    "the end of the roadmap's subsection": ("## Exact supplier contracts\n\n### From Gears and Springs\n\nGears §1.1 "
+                                            "supplies the teeth.\n", "the teeth.\n",
+                                            "\nSection 1.3 uses §3.1 for the pawl.\n"),
+    "a list": ("## Exact supplier contracts\n\n- Springs §2.1, the coils.\n", "the coils.\n",
+               "- Gears §3.1, the pawl.\n"),
+    "paragraphs": ("## Exact supplier contracts\n\nSprings §2.1 supplies the coils.\n", "the coils.\n",
+                   "\nGears §3.1 supplies the pawl.\n"),
+    "bold-labelled paragraphs with a sub-list": (
+        "## Exact supplier contracts\n\n**Springs.** §2.1 supplies the coils.\n\n**Levers.** Use these:\n\n"
+        "- §4.1, the arm.\n", "the coils.\n", "\n**Gears.** §3.1 supplies the pawl.\n"),
+    "a table": ("## Exact supplier contracts\n\n| roadmap | sections |\n|---|---|\n| Springs | §2.1 |\n",
+                "| Springs | §2.1 |\n", "| Gears | §3.1 |\n"),
+    "a layer's Dependencies, a sentence": (DEPENDS := "## Dependencies\n\nLayer 1 uses Mathlib and Springs §2.1.\n",
+                                           "Springs §2.1.", " Section 1.3 uses Gears §3.1."),
+    "a layer's Dependencies, a line under it": (DEPENDS, "Springs §2.1.\n", "Section 1.3 uses Gears §3.1.\n"),
+    "a layer's Dependencies, a paragraph": (DEPENDS, "Springs §2.1.\n", "\nSection 1.3 uses Gears §3.1.\n"),
+}
+
+
+def with_list(form: str) -> tuple[str, str]:
+    """(the old README, with the list of `form` as the section after the layer, the README with Cogs and the entry)."""
+    block, after, entry = LIST_FORMS[form]
+    old = WIDGETS.replace("## Downstream consumers", block.replace("## Dependencies", "### Dependencies") + "\n"
+                          "## Downstream consumers") if "Dependencies" in block else WIDGETS.replace(
+        "## Exact supplier contracts\n\n### From Mathlib\n\n- `MulAction`.\n", block)
+    if "Dependencies" in block:
+        old = old.replace("### Dependencies\n\nMathlib only.\n\n", "")
+    new = with_cog(old, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1."))
+    at = new.index(after) + len(after)
+    return old, new[:at] + entry + new[at:]
+
+
+@pytest.mark.parametrize("form", sorted(LIST_FORMS))
+def test_the_suppliers_list_takes_an_entry_in_its_own_form(form):
+    old, new = with_list(form)
+    found = additions.supplier_addition("Clocks", old, new, roadmaps={"Gears", "Springs", "Clocks", "Levers"})
+    assert found.ok and found.contracts == 1, (form, found.problems)
+    # the same entry for a roadmap no new unit needs, or naming no section, is refused
+    other = new.replace("*Needs:* §1.2; Gears §3.1.", "*Needs:* §1.2.")
+    problems = additions.supplier_addition("Clocks", old, other, roadmaps={"Gears", "Springs", "Clocks", "Levers"}).problems
+    assert len(problems) == 1 and "no new unit needs Gears" in problems[0] and " takes " in problems[0], (form, problems)
+
+
+def test_an_entry_out_of_its_lists_form_is_refused_with_the_forms_it_takes():
+    roadmaps = {"Gears", "Springs", "Clocks"}
+    old, new = with_list("a list")
+    para = new.replace("- Gears §3.1, the pawl.\n", "\nGears §3.1 supplies the pawl.\n")
+    assert additions.supplier_addition("Clocks", old, para, roadmaps=roadmaps).problems == [
+        "README.md line 62: added to `Exact supplier contracts`, and it is not an entry in its form: `Gears §3.1 supplies "
+        "the pawl.` (`Exact supplier contracts` takes a new list item among its own; a sentence appended at the end of "
+        "one of its paragraphs or entries (its last line growing, or a line added under it); nothing else there "
+        "changes)"]
+    old, new = with_list("From subsections")
+    twice = new.replace("### From Gears", "### From Springs")
+    assert "Springs has a subsection there already, and an entry for it goes after its last line" in \
+        additions.supplier_addition("Clocks", old, twice, roadmaps=roadmaps).problems[0]
+    inside = old.replace("\n### From Springs", "\n### From Gears\n\nGears §3.1 supplies the pawl.\n\n### From Springs")
+    inside = with_cog(inside, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1."))
+    assert additions.supplier_addition("Clocks", old, inside, roadmaps=roadmaps).ok
+    split = old.replace("- `MulAction`.\n", "- `MulAction`.\n\n### From Gears\n\nGears §3.1 supplies the pawl.\n\n"
+                        "- `Group`.\n")
+    assert "stands inside the subsection before it" in additions.supplier_addition(
+        "Clocks", old.replace("- `MulAction`.\n", "- `MulAction`.\n\n- `Group`.\n"),
+        with_cog(split, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1.")), roadmaps=roadmaps).problems[0]
+    # a list of another form takes no subsection
+    old, new = with_list("a list")
+    sub = new.replace("- Gears §3.1, the pawl.\n", "\n### From Gears\n\nGears §3.1 supplies the pawl.\n")
+    assert "is not an entry in its form (`Exact supplier contracts` takes a new list item among its own" in \
+        additions.supplier_addition("Clocks", old, sub, roadmaps=roadmaps).problems[0]
+    # the end of a roadmap's subsection only, not its middle
+    old, new = with_list("the end of the roadmap's subsection")
+    middle = old.replace("the teeth.\n", "the teeth.\n\nGears §1.2 supplies the rim.\n")
+    moved = with_cog(middle, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1.")).replace(
+        "the teeth.\n", "the teeth.\n\nSection 1.3 uses §3.1 for the pawl.\n")
+    assert "it is not an entry in its form" in additions.supplier_addition("Clocks", middle, moved,
+                                                                          roadmaps=roadmaps).problems[0]
+    # `TauCetiRoadmap.<Name>` names a roadmap where the README writes names so
+    old, new = with_list("a list")
+    dotted = new.replace("- Gears §3.1", "- TauCetiRoadmap.Gears §3.1")
+    assert "names no roadmap" in additions.supplier_addition("Clocks", old, dotted, roadmaps=roadmaps).problems[0]
+    old, new = with_list("a dotted name")
+    assert additions.supplier_addition("Clocks", old, new, roadmaps=roadmaps).ok
+
+
+def test_a_layers_dependencies_grow_at_the_end_of_their_paragraph_only():
+    roadmaps = {"Gears", "Springs", "Clocks"}
+    old = WIDGETS.replace("Mathlib only.\n", "Mathlib only, and Springs §2.1 for\nthe coils.\n")
+    unit = COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1.")
+    end = with_cog(old, unit=unit).replace("the coils.\n", "the coils. Section 1.3 uses Gears §3.1.\n")
+    assert additions.supplier_addition("Clocks", old, end, roadmaps=roadmaps).ok
+    middle = with_cog(old, unit=unit).replace("Springs §2.1 for\n", "Springs §2.1 for Gears §3.1 and for\n")
+    assert additions.supplier_addition("Clocks", old, middle, roadmaps=roadmaps).problems[0].startswith(
+        "README.md line 34 changed: `Mathlib only, and Springs §2.1 for` (in the supplier's own list of suppliers an old "
+        "line changes only by growing at its end, the last line of its entry or paragraph; `Dependencies` takes a new "
+        "paragraph among its own")
+    joined = with_cog(old, unit=unit).replace("Mathlib only,", "Section 1.3 uses Gears §3.1.\nMathlib only,")
+    assert not additions.supplier_addition("Clocks", old, joined, roadmaps=roadmaps).ok
+
+
+def test_a_sentence_appended_to_an_old_line_outside_the_lists_is_a_changed_line():
+    for line in ("Every widget has a unique sprocket.", "*Needs:* §1.1.", "The trivial widget."):
+        grown = with_cog().replace(line + "\n", line + " Sundials use it.\n", 1)
+        found = additions.supplier_addition("Clocks", WIDGETS, grown)
+        assert found.problems and found.problems[0].endswith(f"changed: `{line}`"), (line, found.problems)
 
 
 # --- an addition with no unit -------------------------------------------------------------------------------

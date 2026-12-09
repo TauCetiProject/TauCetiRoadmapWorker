@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from .. import additions, board, gates, gitops, prompts, prreviews, sectiontags
 from ..board import Job
+from ..config import adds_to_suppliers
 from .base import (
     Context,
     Lane,
@@ -221,6 +222,8 @@ class RedTeamLane(Lane):
         rev = rev_dir(ctx.state, pr)
         gitops.checkout_pr(ctx.cfg.repositories.content, rev, pr)
         ws.workdir, ws.extra["pr"], ws.extra["head"], ws.extra["branch"] = rev, pr, mine["head"], mine["branch"]
+        if adds_to_suppliers(ctx.cfg):
+            ws.extra["pr_stamp"] = mine.get("stamp") or "contract"
         ws.extra["readme"] = rev / ctx.cfg.roadmap.active_dir / job.name / "README.md"
         ws.extra["folder"] = rev / ctx.cfg.roadmap.active_dir / job.name
         return ws
@@ -317,8 +320,11 @@ class RedTeamLane(Lane):
         return problems
 
     def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
-        """The mode the package was accepted in (`accepted_mode`): a red team follows the acceptance."""
-        return accepted_mode(ctx.cfg, job)
+        """The mode the package was accepted in (`accepted_mode`): a red team follows the acceptance. A pass
+        with no stamp on a roadmap pull request whose port marker carries the stamp runs under it (`stamp`
+        of `open_roadmap_prs`, read in `prepare`)."""
+        held = accepted_mode(ctx.cfg, job)
+        return "add" if held == "add" or (adds_to_suppliers(ctx.cfg) and ws.extra.get("pr_stamp") == "add") else held
 
     def citation_problems(self, job: Job, ctx: Context, ws: Workspace, report: str) -> list[str]:
         """Under `[roadmap] supplier_gaps = "add"`: the pass's table of supplier citations, owed when a section

@@ -162,7 +162,9 @@ def pr_operator(cfg, owner: str) -> str:
 def open_roadmap_prs(ctx: Context) -> list[dict]:
     """Open pull requests the port lane opened (label `roadmap.pr_label`, marker in the body):
     [{pr, name, head, branch, owner, head_repo, operator, base}], `base` the branch it merges into
-    (another roadmap pull request's for a stacked one), cached in the state directory for the gate CLI."""
+    (another roadmap pull request's for a stacked one), cached in the state directory for the gate CLI.
+    Under `[roadmap] supplier_gaps = "add"` each also carries `mode` (`pr_mode`) and `stamp`, the mode its
+    marker's stamp names (`config.stamped`)."""
     repo = ctx.cfg.repositories.content
     items = ctx.gh.api(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True)
     out = []
@@ -183,6 +185,7 @@ def open_roadmap_prs(ctx: Context) -> list[dict]:
                         "base": (pr.get("base") or {}).get("ref") or ctx.cfg.project.branch})
             if adds_to_suppliers(ctx.cfg):
                 out[-1]["mode"] = pr_mode(ctx.cfg, pr, ctx.operator)
+                out[-1]["stamp"] = stamped(data)
     (ctx.state / "prs.json").parent.mkdir(parents=True, exist_ok=True)
     (ctx.state / "prs.json").write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     return out
