@@ -571,8 +571,19 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   is purely additive, checked mechanically by these rules and no others.
   - **Old lines.** The README, read without its section tags, keeps every old line, in order, and gains
     no blank line of its own between old lines. An old line changes only by growing at its end (the old
-    line an exact prefix of the new one), and only inside one of the supplier's own lists (below). A
-    section tag added is no change; a tag of the old README removed, or moved to another line, is one.
+    line an exact prefix of the new one), and only inside one of the supplier's own lists (below);
+    neighbouring old lines may each grow, with new lines between them. An old heading never grows, in a
+    list or out of one ("an old heading stays as it is"). A section tag added is no change; a tag of the
+    old README removed, or moved to another line, is one, and a tag occurs once: an old tag copied onto
+    a new unit is refused. A final newline gone, or come, is no change on its own.
+  - **Code and raw HTML.** Every old heading and bold label the outline reads outside code and raw HTML
+    is read again in the new README, as it stands, on its own line (`additions._outline_problems`): an
+    added line that opens a code fence it does not close, or a raw HTML block (`<pre>`, `<script>`,
+    `<?`, `<!X`, `<details>` and CommonMark's other kinds, `additions.HTML_BLOCKS`) that runs over old
+    text, is refused, "an added line turns old text into code" (or "into a raw HTML block"), naming the
+    old line and the line that opens the block; so is an added line that runs into an old label, which
+    then no longer opens a block of its own. A fence or an HTML block that the added text closes is
+    accepted, and the text inside it is not read.
   - **New units.** Every other added line lies inside a new unit or inside one of those lists. A new
     unit stands right after the last unit of an existing layer (after its opening text when it has
     none), or of a group of one, before what closes it (`### Examples`, `### Dependencies`, the next
@@ -616,30 +627,48 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     would read as a citation of the new unit (`additions.referenced_ids`). A sign cites another roadmap
     or a source, and is not bare, also when it stands under a heading of the list of suppliers that names
     a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`, `### GearTrains`), in the text of a link
-    out of the folder (`[§2.9](../Gears/README.md)`), or after a roadmap's name, a source's key or a link
-    out of the folder earlier in its sentence, list item or paragraph (`GearTrains Layer 2 (§2.4 a cog,
-    §2.9 a train)`, `GearTrains gives a cog, and its §2.9 a train`); a roadmap's name there is a
-    capitalised compound word (`GearTrains`, `XYZSprings`, `TauCetiRoadmap.Gears`) and a source's key
-    one in brackets (`[Quill]`, or a link to an anchor of the page, `[Quill](#quill)`) or of letters and
-    a year (`Quill94`). A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason to
-    skip, and an empty layer takes its first id unless one of those says otherwise. The checker counts
-    every id the worker skips as mentioned, so every id the worker gives is one it accepts; a unit that
-    carries an id the checker accepts there keeps it.
-  - **The supplier's own lists:** its list of suppliers (`## Exact supplier contracts` with its
-    subsections, whatever their headings; a `### From other roadmaps` subsection), a layer's
-    `### Dependencies`, its `## Downstream consumers` and its references, whatever the form of their
-    entries and headings. Inside one, any line may be added anywhere: a paragraph, a list item, a table
-    row, a line under an old one, a heading below the list's own heading and not above the list's own
-    subsections; and an old line may grow at its end. Nothing about an entry is checked: its form, the
-    roadmap it names, whether a new unit needs or cites it, where it stands. A heading at the list's own
-    level or above, a new `##` section, is no line of the list. What the lines say is the review's to
-    read (below).
+    out of the folder (`[§2.9](../Gears/README.md)`, `[§2.9](/Gears/README.md)`), or after a roadmap's
+    name, a source's key or a link out of the folder earlier in its sentence, list item or paragraph
+    (`GearTrains Layer 2 (§2.4 a cog, §2.9 a train)`, `GearTrains gives a cog, and its §2.9 a train`); a
+    roadmap's name there is a capitalised compound word (`GearTrains`, `XYZSprings`,
+    `TauCetiRoadmap.Gears`) and a source's key one in brackets (`[Quill]`, or a link to an anchor of the
+    page, `[Quill](#quill)`) or of letters and a year (`Quill94`). Nor is a sign bare after an author
+    earlier in its sentence (`additions._sourced`: a name, `Quill` or `Quill–Pen`, that does not open the
+    sentence and goes on as a citation does, with a comma, a year or "et al.": `(Quill, the cog lemma;
+    and §2.9)`, `Quill (1996) shows in §2.9`; a name followed by a word, `Riesz transforms (§2.9)` or
+    `Koszul inputs`, is none), after a key in lower case right after a bracket (`(quill, §2.9`), or
+    before a page locator (`§2.9, p. 45`, `§2.9 (pp. 4–5)`); a sentence ends there at `.`, `!`, `?` or
+    `:` before a capital. A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason
+    to skip, and an empty layer takes its first id unless one of those says otherwise. The checker
+    counts every id after any section sign (`§6.8's` too), and every id the worker skips, as mentioned,
+    so every id the worker gives is one it accepts; a unit that carries an id the checker accepts there
+    keeps it.
+  - **The supplier's own lists** (`additions._list_blocks`): its list of suppliers (`## Exact supplier
+    contracts` with its subsections, whatever their headings; a `From other roadmaps` section or
+    subsection), a layer's Dependencies (`### Dependencies`, a Dependencies heading numbered by its run,
+    `#### F.1 Dependencies`, or the paragraph a `**Dependencies:**` label opens, up to a blank line or a
+    heading, the label's own line one of its lines and a paragraph added after it one of its own), its
+    downstream consumers and its references,
+    whatever the form of their entries and headings. The headings of the three lists of the README take
+    a number before them and an "and …" after them (`## 3. Exact supplier contracts`, `## 9. Downstream
+    consumers`, `## Downstream consumers and boundaries`, `### Consumers and boundaries`, `## 10.
+    References`, `## References and source versions`, `## Sources and locators`). Inside one, any line
+    may be added anywhere: a paragraph, a list item, a table row, a line under an old one, a heading
+    below the list's own heading and not above the list's own highest subsections; and an old line other
+    than a heading may grow at its end. Nothing about an entry is checked: its form, the roadmap it names,
+    whether a new unit needs or cites it, where it stands. A heading at the list's own level or above, a
+    new `##` section, is no line of the list. What the lines say is the review's to read (below), and
+    the check hands them to it: `Addition.lines` holds each line it added to a list, each old line it
+    grew there (with what it appends) and each contents line, with its line number.
   - **A contents line:** one list item per new unit in a contents section that comes before the first
     layer.
   - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of
     a code fence is not read): a gap, `gap:<slug>` in any letter case and with or without a space after
     the colon, or the words "must provide", "to be provided" (with "by" after it or not), "is requested
-    from", "requested of", in any letter case (`additions.ADDED_GAP_WORDS`); an HTML comment (`<!--`; a
+    from", "requested of", in any letter case (`additions.ADDED_GAP_WORDS`), read with the line ends of
+    the added text as spaces (`must` ending an added line and `provide` opening the next) and with the
+    old text of a line before its growth (an old line ending `Gears must` that grows by `provide a
+    pawl`); an HTML comment (`<!--`, anywhere in a line; a
     section tag's anchor is none); text that extends an old entry that states a contract, one that holds
     "must provide" in any letter case (`additions.CONTRACT_WORDS`): its line growing, or a line going on
     directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
@@ -647,13 +676,33 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     Dependencies paragraph, a needs list) states no contract and grows at its end like any line of a
     list, its growth holding no gap. Under a heading inside the list of suppliers that states a contract
     or lists gaps, one holding "must provide", "gap", "gaps" or "to be provided" in any letter case
-    (`additions.CONTRACT_HEADING_WORDS`: `### What Gears must provide`, `### Supplier gaps`), nothing is
-    added: no line grows, and no line, paragraph, list item, table row or deeper heading goes in ("the
-    contracts of … are not extended"); a subsection after it, at its level or above, is one of its own.
+    (`additions.CONTRACT_HEADING_WORDS`, whatever stands before or after the words: `### What Gears must
+    provide`, `### 2. Supplier gaps and open questions`), nothing is added: no line grows, and no line,
+    paragraph, list item, table row or deeper heading goes in ("the contracts of … are not extended"); a
+    subsection after it, at its level or above, is one of its own. A list of suppliers whose own heading
+    holds those words (`## Exact supplier contracts and gaps`) is closed as a whole.
 
   An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
   refusal of a line names the rule: in a supplier's README a change may add units at the ends of layers
   and lines inside its own lists or its contents; the line is neither.
+
+  **What the check does not read, and who reads it.** The check reads where an added line stands and
+  that the old text stands; of what an added list line or an old line's growth says it reads only a
+  gap's wording and an HTML comment. It does not read whether a list line is true, what it names, or
+  whether it carries a statement, a proof, an instruction, or a correction or change of what an old
+  entry or an old section says; nor a gap in other words (`### What Cogs shall deliver`, `### Open
+  obligations of Gears`, `must *provide*`, `gap : x`, a zero-width character inside a wording); nor
+  text a reader of the rendered page does not see: a link's title, an image's text, a link reference
+  definition, a `[//]: #` comment, a hidden span, a details block, a processing instruction or another
+  raw HTML block that closes, a zero-width or bidirectional character, an anchor that is no section
+  tag; nor the text inside a code fence. All of that is the reviewing model's to read, under the
+  general rule on untrusted text (`prompts/sections/untrusted.md`): the review brief of a supplier's
+  folder says that the worker checked only that the old text stands and that the added sections are
+  placed and numbered by the rule, that it read none of the added list lines, and that a statement, a
+  proof, an instruction, a correction of or a change to an old entry or section in a list line is a
+  finding; and it quotes those lines with their line numbers (`lanes/prreview.ADDITION`,
+  `addition_lines`), or says in one sentence that there are none. The add-mode section on supplier
+  additions says the same to every review.
 
   Its `Suggested.lean` keeps every old line and gains whole declarations at the end of the file or of
   a namespace or section body, and imports in the header; no `variable`, `include`, `open`,
@@ -663,7 +712,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   added, at the margin or indented, whatever attributes or modifiers stand before it (`private axiom`,
   `@[simp] axiom`); `open ... in` inside a declaration is allowed. The gate's text checks of a
   `Suggested.lean` find nothing new in it (a hit is compared with the old file's by its text, the line
-  numbers it names aside). Nothing else in the folder changes. An addition is made only to a roadmap
+  numbers it names aside). No other file of the folder changes. An addition is made only to a roadmap
   on main under the active directory.
 - **The gate.** A substance count `gaps` fails for every `gap:<slug>`, every `What <Supplier> must
   provide` line and every list item of a gap subsection under `## Exact supplier contracts` that the
@@ -744,11 +793,11 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   dependency named only in prose P2. The sources of a new unit are checked by the review: a source
   cited with a locator neither README gives is a finding, and so is a unit without a source line whose
   statement does not follow from the sections in its needs line. The lines an addition adds to the
-  supplier's own lists, which the worker's check does not read, are the review's: they are true, they
-  name only what a new unit needs or cites or which roadmap uses it, and they carry no statement, proof
-  or instruction; a sentence that changes what an old entry says is a finding. A pull-request review of
-  a supplier's folder whose change is an addition reviews the added sections and those lines only, as a
-  review of the change. On a
+  supplier's own lists, which the worker's check does not read (above), are the review's: they are
+  true, they name only what a new unit needs or cites or which roadmap uses it, and they carry no
+  statement, proof or instruction; a correction of or a change to what an old entry or an old section
+  says is a finding. A pull-request review of a supplier's folder whose change is an addition reviews,
+  as a review of the change, the added sections and every added list line, which its brief quotes. On a
   pull request the worker's port opened (its marker, its label and a listed author, below), the gate of
   each folder's review, and of the review's repair, holds the pull request's other folders that are on
   main to the additive rule, read since the merge base with the pull request's base, for the roadmap
@@ -770,6 +819,18 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
 **Switching to `"add"`.** No record needs a hand migration. What was made under `"contract"` stays
 under it, by a mode stamp (`"supplier_gaps": "add"`) that everything made under `"add"` carries and
 that `"contract"` never writes; under `"contract"` every stamp is ignored.
+
+- **Every worker first runs a build that has the rules above.** A worker on an older build reads the
+  key as well, but under `"add"` it holds suppliers to older rules: it refuses list lines this build
+  accepts (under a numbered list heading, a heading with an "and …", a `**Dependencies:**` label),
+  accepts a fence or a `<pre>` that turns old text into code, and briefs its reviews that an addition
+  changes nothing but its added sections, without the list lines. So the switch is made only when every
+  worker of every operator runs a build that has this change. To check: install the tool at that
+  change or later on every host; each worker logs its build when it starts, in the line `worker <id>
+  as @<operator>, …, build <version>+<hash>` at the head of a run in `workers/<id>/rounds.log`, and a
+  worker whose installed build changed exits at its next round boundary (`installed build changed (old
+  → new); exiting for restart`) and starts on the new one. Switch when the last start line of every
+  worker names the build of that install; a worker that has not restarted since names an older one.
 
 - A review is held to the mode of the brief it was written from: a worker's comment by the stamp in
   its marker, a comment review without one by the stamp of the brief pinned on the pull request (a
