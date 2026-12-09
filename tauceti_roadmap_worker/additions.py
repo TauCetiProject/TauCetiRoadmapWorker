@@ -77,8 +77,11 @@ no unit takes a heading one level below its own.
   - A line of a contents section that comes before the first layer, one per new unit.
   - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of a
     code fence aside): a gap (`ADDED_GAP`: `gap:<slug>` in any letter case, with or without a space after
-    the colon, and the words of `ADDED_GAP_WORDS`), an HTML comment, or text that extends an old entry
-    carrying a gap (`_gap_lines`: its line growing, or a line added under it).
+    the colon, and the words of `ADDED_GAP_WORDS` in any letter case), an HTML comment, or text that
+    extends an old entry that states a contract (`_contract_lines`: an entry that holds a word of
+    `CONTRACT_WORDS`, "must provide"; its line growing, or a line going on directly under it). A list
+    item, a table row, a heading or a paragraph after a blank line is an entry of its own, and an old
+    line that names a `gap:<slug>` among other needs, stating no contract, grows like any line of a list.
   A blank line added anywhere else is a change of the old text, and so is an old line that grows
   anywhere else (a statement, a proof, a check).
 * `Suggested.lean`: the old text kept line for line; the added lines are whole declarations at the end
@@ -98,7 +101,7 @@ the group it ends), its id and title. Records are matched by slug and title, nev
 `apply_addition` puts the unit at the end of its layer, or of its group, in the supplier's text as it
 is, under the id it carries when the checker takes it there (`accepted_ids`), else under the next free id
 past those the supplier on main names in a sentence saying numbers are not used or cites after a bare
-section sign (`referenced_ids`), and `rewrite_citations`
+section sign that cites no other roadmap and no source (`referenced_ids`), and `rewrite_citations`
 makes the consumer's citations follow (with a section sign, and an id that opens with a letter cited
 with none: `Widgets AL.0.3.8`). A unit never moves to another group. The package's check and the port use
 the same function; the package's check also holds the id a unit carries to the one it takes on main,
@@ -115,6 +118,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
@@ -673,15 +677,61 @@ def _bare_sign(body: str, at: int) -> bool:
         return not (word[:1].isupper() and word.lower().rstrip(".") not in PLAIN_WORDS)
 
 
+# What shows that a section sign no name stands right before cites another roadmap or a source all the same
+# (`_cited_elsewhere`): earlier in its sentence, list item or paragraph, a roadmap's name (a capitalised compound
+# word: `GearTrains`, `XYZSprings`, `TauCetiRoadmap.Gears`), a source's key (`[Quill]`, `[Quill](#quill)`,
+# `Quill94`) or a link out of the README's folder; a link out of the folder whose text it stands in; a heading
+# above it in the list of suppliers that names a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`,
+# `### GearTrains`).
+COMPOUND = r"(?<!\w)(?=[A-Z]\w*[a-z])[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*(?!\w)"
+OUT_OF_FOLDER = re.compile(r"\.\./|/|[A-Za-z][\w+.-]*:")
+NAMED = re.compile(rf"{COMPOUND}|\[(?![ xX]\])[^\]\n]+\](?![(\[:])|\[[A-Z][\w.+-]*\]\(#"
+                   rf"|(?<!\w)[A-Z][A-Za-z]+\d{{2,4}}[a-z]?(?!\w)|\]\((?:{OUT_OF_FOLDER.pattern})")
+LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)")
+SUPPLIERS_HEADING = re.compile(r"(?:\d+\.?\s+)?(?:exact supplier contracts|from (?:other )?roadmaps)")
+ROADMAP_HEADING = re.compile(rf"From\s+(?![Oo]ther\b)\[?[A-Z].*|\[?(?:TauCetiRoadmap[.\s]+\w+|{COMPOUND})(?:\]\(.*\))?")
+
+
+def _cited_elsewhere(body: str, at: int, line: str, start: int, opens: int, named: bool) -> bool:
+    """Whether the section sign at `at`, on `line` (which opens at `start`) of a paragraph or list item that
+    opens at `opens`, cites another roadmap or a source though no name stands right before it: it stands
+    under a heading of the list of suppliers that names a roadmap (`named`), in the text of a link out of the
+    folder (`[§5.5](../Gears/README.md)`), or after a roadmap's name, a source's key or a link out of the
+    folder earlier in its paragraph or list item (`NAMED`: `GearTrains Layer 2 (§2.4 a cog, §2.6 a train)`,
+    `GearTrains gives a cog, and its §2.6 a train`)."""
+    return named or any(x.start(1) <= at - start < x.end(1) and OUT_OF_FOLDER.match(x.group(2))
+                        for x in LINK.finditer(line)) or NAMED.search(body, opens, at) is not None
+
+
 def _references(body: str) -> tuple[set[str], set[str]]:
-    """(the ids the worker skips in `body` (`referenced_ids`): those after a bare section sign (`_bare_sign`),
-    with the ids inside its ranges, and those of a sentence that says numbers are not used; the ids inside the
-    ranges after every section sign, `2.9` in `Widgets §§2.8–2.10` too)."""
+    """(the ids the worker skips in `body` (`referenced_ids`): those after a bare section sign (`_bare_sign`)
+    that cites no other roadmap and no source (`_cited_elsewhere`), with the ids inside its ranges, and those
+    of a sentence that says numbers are not used; the ids inside the ranges after every section sign, `2.9`
+    in `Widgets §§2.8–2.10` too)."""
     found, inner = set(), set()
+    lines, starts, opens, named, stack, block, at = body.split("\n"), [], [], [], [], 0, 0
+    for k, line in enumerate(lines):           # each line's paragraph or list item, and the headings above it
+        h = HEADING.match(line)
+        if h:
+            title = re.sub(r"[`*_]", "", h.group(2) or "").strip()
+            stack = [x for x in stack if x[0] < len(h.group(1))] + [
+                (len(h.group(1)), SUPPLIERS_HEADING.fullmatch(layout.title_key(title)) is not None,
+                 ROADMAP_HEADING.fullmatch(title) is not None)]
+        if h or not line.strip() or LIST_ITEM.match(line) or line.lstrip().startswith("|"):
+            block = at
+        sup = next((n for n, x in enumerate(stack) if x[1]), None)
+        starts.append(at)
+        opens.append(block)
+        named.append(sup is not None and any(x[2] for x in stack[sup + 1:]))
+        at += len(line) + 1
+        if h:
+            block = at
     for m in SECTION_SIGN.finditer(body):
         ids, more = _list_ids(body, m.end(), True)
         inner |= more
-        if _bare_sign(body, m.start()):
+        k = bisect_right(starts, m.start()) - 1
+        if _bare_sign(body, m.start()) and not _cited_elsewhere(body, m.start(), lines[k], starts[k], opens[k],
+                                                                named[k]):
             found |= ids | more
     for sentence in SENTENCE_END.split(body):
         if NOT_USED.search(sentence):
@@ -716,8 +766,10 @@ def referenced_ids(text: str) -> set[str]:
     """The ids the worker skips when it numbers a unit (`next_ids`): those a README names in a sentence that
     says numbers are not used, and those it cites after a bare section sign (`_bare_sign`: `see §2.9`,
     `§§2.8–2.10` with 2.9), which would read as citations of the new unit. A locator noun (`Lemma 2.32`), a
-    roadmap's name or a source's key before the sign (`Widgets §2.9`, `[Quill], §2.6`) and a bare decimal
-    (`1.5 times`) are no reason to skip."""
+    roadmap's name or a source's key before the sign (`Widgets §2.9`, `[Quill], §2.6`) or earlier in its
+    sentence, list item or paragraph (`GearTrains gives a cog, and its §2.6 a train`), a link out of the
+    folder (`[§2.6](../Gears/README.md)`), a heading of the list of suppliers that names a roadmap above it
+    (`_cited_elsewhere`) and a bare decimal (`1.5 times`) are no reason to skip."""
     return _references(_readable(text))[0]
 
 
@@ -921,11 +973,20 @@ def _spans(o: Outline, wanted) -> list[tuple[int, int]]:
 # roadmaps` subsection), a layer's `### Dependencies`, its downstream consumers (`depgraph.CONSUMERS_SECTION`) and
 # its references (`REFERENCES`).
 SUPPLIERS_LIST = re.compile(r"exact supplier contracts|from (?:other )?roadmaps|dependencies")
+# The words by which an old entry states a contract (in any letter case), which no supplier addition extends.
+CONTRACT_WORDS = ("must provide",)
 # What no text a supplier addition adds holds: a gap, `gap:<slug>` in any letter case and with or without a space
-# after the colon, or one of these words; and an HTML comment. A line of a code fence is not read.
-ADDED_GAP_WORDS = ("must provide", "to be provided by", "is requested from", "requested of")
-ADDED_GAP = re.compile(r"\bgap:[ \t]*[A-Za-z0-9]|\b(?:" + "|".join(r"\s+".join(map(re.escape, w.split()))
-                                                                  for w in ADDED_GAP_WORDS) + r")\b", re.IGNORECASE)
+# after the colon, or one of these words, in any letter case ("to be provided" with "by" after it too); and an
+# HTML comment. A line of a code fence is not read.
+ADDED_GAP_WORDS = CONTRACT_WORDS + ("to be provided", "is requested from", "requested of")
+
+
+def _wording(words: Iterable[str]) -> str:
+    return r"\b(?:" + "|".join(r"\s+".join(map(re.escape, w.split())) for w in words) + r")\b"
+
+
+ADDED_GAP = re.compile(r"\bgap:[ \t]*[A-Za-z0-9]|" + _wording(ADDED_GAP_WORDS), re.IGNORECASE)
+CONTRACT = re.compile(_wording(CONTRACT_WORDS), re.IGNORECASE)
 HTML_COMMENT = "<!--"
 ADDITION_RULE = ("in a supplier's README a change may add units at the ends of layers and lines inside its own lists "
                  "(its suppliers, a layer's Dependencies, its downstream consumers, its references) or its contents, "
@@ -944,15 +1005,15 @@ def _list_blocks(o: Outline) -> list[tuple[int, int, int, int]]:
             for h in outer]
 
 
-def _gap_lines(lines: list[str]) -> set[int]:
-    """The lines (0-based) of every entry of `lines` that carries a gap (`ADDED_GAP`, `GAP_TOKEN`,
-    `MUST_PROVIDE`): an entry is a list item, a table row, or a paragraph, with the lines that go on under
-    it, up to a blank line, a heading, the next list item or row; a line of a code fence is not read."""
+def _contract_lines(lines: list[str]) -> set[int]:
+    """The lines (0-based) of every entry of `lines` that states a contract (`CONTRACT`, read across the
+    entry's lines): an entry is a list item, a table row, or a paragraph, with the lines that go on under it,
+    up to a blank line, a heading, the next list item or row; a line of a code fence is not read. An entry
+    that names a `gap:<slug>` among other needs, and states no contract, is none of them."""
     code, out, entry = _code_lines(lines), set(), []
 
     def close():
-        if any(k not in code and (ADDED_GAP.search(lines[k]) or GAP_TOKEN.search(lines[k])
-                                  or MUST_PROVIDE.search(lines[k])) for k in entry):
+        if CONTRACT.search(" ".join(lines[k] for k in entry if k not in code)):
             out.update(entry)
     for k, line in enumerate(lines + [""]):
         if not line.strip() or HEADING.match(line) or LIST_ITEM.match(line) or line.lstrip().startswith("|"):
@@ -1027,7 +1088,7 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     first_layer = min((x.start for x in old.layers if x.start >= 0), default=len(a))
     contents = _spans(old, lambda h: h.line < first_layer and layout.title_key(h.text) in CONTENTS)
     lists = _list_blocks(old)
-    gaps = _gap_lines(a)
+    contracts = _contract_lines(a)
 
     def listed(i: int, level: int = 7):           # the list an insertion before old line i lands in; a heading in it
         return next((x for x in lists if x[0] < i <= x[1] and x[2] < level and (not x[3] or level >= x[3])), None)
@@ -1042,9 +1103,9 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     added: list[tuple[int, str]] = [(j, b[j][len(a[i]):]) for i, j in extended]
     for i, j in extended:
         out.listed += 1
-        if i in gaps:
-            out.problems.append(f"{where} line {j + 1}: grows an old entry that carries a gap (`{_clip(a[i], 50)}`): "
-                                "an old gap entry is not extended")
+        if i in contracts:
+            out.problems.append(f"{where} line {j + 1}: grows an old entry that states a contract "
+                                f"(`{_clip(a[i], 50)}`): an old contract entry is not extended")
     units_by_box: dict[tuple, tuple[Layer | Group, list[Unit]]] = {}
     blanks, kept = [], []
     mentioned = Mentions(old_readme)            # only the old README: no added line makes an id mentioned
@@ -1058,10 +1119,10 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         if cut > s and listed(i) is not None:
             added += [(k, b[k]) for k in range(s, cut)]
             out.listed += sum(bool(b[k].strip()) for k in range(s, cut))
-            if s == j1 and i - 1 in gaps and not (HEADING.match(b[s]) or LIST_ITEM.match(b[s])
-                                                  or b[s].lstrip().startswith("|")):
-                out.problems.append(f"{where} line {s + 1}: added under an old entry that carries a gap "
-                                    f"(`{_clip(a[i - 1], 50)}`): an old gap entry is not extended")
+            if s == j1 and i - 1 in contracts and not (HEADING.match(b[s]) or LIST_ITEM.match(b[s])
+                                                       or b[s].lstrip().startswith("|")):
+                out.problems.append(f"{where} line {s + 1}: added under an old entry that states a contract "
+                                    f"(`{_clip(a[i - 1], 50)}`): an old contract entry is not extended")
             if cut < e:
                 out.problems.append(f"{where} line {cut + 1}: `{_clip(b[cut])}` added after the lines of a list of the "
                                     f"supplier ({ADDITION_RULE}); this line is neither")

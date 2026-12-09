@@ -610,10 +610,18 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     sign, one that no roadmap's name or source's key precedes (`see §2.9`, `(§2.9)`, `§§2.8–2.10` with
     its inner ids; not `Gears §2.9`, `[Quill], §2.9` or `p. 3, §2.9`; a capitalised word other than a
     common one such as See, In, By or Cf. counts as a name, and so does a word with a digit), which
-    would read as a citation of the new unit (`additions.referenced_ids`). A locator noun (`Lemma 2.32`)
-    and a bare decimal (`1.5 times`) are no reason to skip, and an empty layer takes its first id unless
-    one of those says otherwise. The checker counts every id the worker skips as mentioned, so every id
-    the worker gives is one it accepts; a unit that carries an id the checker accepts there keeps it.
+    would read as a citation of the new unit (`additions.referenced_ids`). A sign cites another roadmap
+    or a source, and is not bare, also when it stands under a heading of the list of suppliers that names
+    a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`, `### GearTrains`), in the text of a link
+    out of the folder (`[§2.9](../Gears/README.md)`), or after a roadmap's name, a source's key or a link
+    out of the folder earlier in its sentence, list item or paragraph (`GearTrains Layer 2 (§2.4 a cog,
+    §2.9 a train)`, `GearTrains gives a cog, and its §2.9 a train`); a roadmap's name there is a
+    capitalised compound word (`GearTrains`, `XYZSprings`, `TauCetiRoadmap.Gears`) and a source's key
+    one in brackets (`[Quill]`, or a link to an anchor of the page, `[Quill](#quill)`) or of letters and
+    a year (`Quill94`). A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason to
+    skip, and an empty layer takes its first id unless one of those says otherwise. The checker counts
+    every id the worker skips as mentioned, so every id the worker gives is one it accepts; a unit that
+    carries an id the checker accepts there keeps it.
   - **The supplier's own lists:** its list of suppliers (`## Exact supplier contracts` with its
     subsections, whatever their headings; a `### From other roadmaps` subsection), a layer's
     `### Dependencies`, its `## Downstream consumers` and its references, whatever the form of their
@@ -627,10 +635,14 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     layer.
   - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of
     a code fence is not read): a gap, `gap:<slug>` in any letter case and with or without a space after
-    the colon, or the words "must provide", "to be provided by", "is requested from", "requested of"
-    (`additions.ADDED_GAP_WORDS`); an HTML comment (`<!--`; a section tag's anchor is none); text that
-    extends an old entry carrying a gap, its line growing or a line added under it (a new entry after it
-    is no extension).
+    the colon, or the words "must provide", "to be provided" (with "by" after it or not), "is requested
+    from", "requested of", in any letter case (`additions.ADDED_GAP_WORDS`); an HTML comment (`<!--`; a
+    section tag's anchor is none); text that extends an old entry that states a contract, one that holds
+    "must provide" in any letter case (`additions.CONTRACT_WORDS`): its line growing, or a line going on
+    directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
+    of its own and no extension; an old line that names a `gap:<slug>` among other needs (a layer's
+    Dependencies paragraph, a needs list) states no contract and grows at its end like any line of a
+    list, its growth holding no gap.
 
   An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
   refusal of a line names the rule: in a supplier's README a change may add units at the ends of layers

@@ -46,6 +46,12 @@ decides. The statements the design planned for suppliers: __GAPS__
    range after one, `2.7` in `§§2.6–2.8`), take the next id it does not so name (`2.7`, unless that is
    named too), so that no old citation reads as one of the new section: that is the id the worker gives.
    `Gears §2.6`, `[Quill], §2.6`, `Lemma 2.6` and a bare decimal (`2.6 times`) are no reason to skip,
+   and neither is a sign that cites another roadmap or a source in other ways: under a heading of the
+   list of suppliers that names a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`), in the
+   text of a link out of the folder (`[§2.6](../Gears/README.md)`), or after a roadmap's name (a
+   capitalised compound word, `GearTrains`), a source's key (`[Quill]`, `[Quill](#quill)`, `Quill94`)
+   or a link out of the folder earlier in its sentence, list item or paragraph
+   (`GearTrains gives a cog, and its §2.6 a train`),
    though the check accepts a skip past any id the README writes as a token of its own (not inside a
    longer id or number: `(2.4.16)` and `14.16` do not mention `4.16`). Never skip past an id that only
    your own new text mentions. Never a lettered id (`2.11a`) while the plain one is free. In a layer
@@ -71,10 +77,13 @@ decides. The statements the design planned for suppliers: __GAPS__
    The worker's check reads none of what those lines say and takes any line there; the review reads
    them: each is true, names only what the new unit needs or cites or which roadmap uses it, and
    carries no statement, proof or instruction. In no text you add (a unit, a line of a list, a sentence
-   appended to an old line): a gap (`gap:<slug>`, in any letter case, or the words "must provide", "to
-   be provided by", "is requested from", "requested of"), an HTML comment (`<!--`), or anything that
-   extends an old entry carrying a gap (its line, or a line under it). Nothing else in its folder
-   changes (`metadata.toml` and every other file stay as they are).
+   appended to an old line): a gap (`gap:<slug>`, or the words "must provide", "to be provided", "is
+   requested from", "requested of", in any letter case), an HTML comment (`<!--`), or anything that
+   extends an old entry that states a contract, one that holds "must provide" (its line, or a line going
+   on directly under it; a new list item, table row, heading, or paragraph after a blank line is an
+   entry of its own). An old line that only names a `gap:<slug>` among other needs may take a sentence
+   at its end like any line of the lists. Nothing else in its folder changes (`metadata.toml` and every
+   other file stay as they are).
 4. Write it in the supplier's own style and generality, so that it reads as part of the supplier:
    the hypotheses a text on the supplier's subject would use, not this roadmap's special case. It has
    a title, the statement, and its needs line citing what it rests on: `*Needs:*`, or the labelled

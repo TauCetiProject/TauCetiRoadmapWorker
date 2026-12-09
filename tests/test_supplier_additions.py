@@ -2493,6 +2493,22 @@ REFERENCED = {
     "a roadmap's name at the end of the line before": ("A gear train, as in Springs\n§2.6.", "2.6"),
     "a locator noun": ("A gear train (Lemma 2.6, Thm. 2.7; Theorem 2.8:).", "2.6"),
     "a bare decimal": ("A gear train turns 2.6 times, at most 2.7 per hour.", "2.6"),
+    "a link out of the folder": ("A gear train (see [§2.6](../Springs/README.md)).", "2.6"),
+    "a link inside the folder": ("A gear train (see [§2.6](#26-escapements)).", "2.7"),
+    "a roadmap's name earlier in the sentence": ("SpringsAndLevers Layer 2 (§2.4 a coil, §2.6 a train) gives it.", "2.6"),
+    "a roadmap's full name earlier in the sentence": ("TauCetiRoadmap.Springs gives a coil, and a train in §2.6.", "2.6"),
+    "its after a roadmap's name": ("SpringsAndLevers gives a coil, and its §2.6 a train.", "2.6"),
+    "a link out of the folder earlier": ("[Springs](../Springs/README.md) gives a coil, and a train in §2.6.", "2.6"),
+    "a source's key earlier in the sentence": ("[Quill] gives a coil, and a train in §2.6.", "2.6"),
+    "a source's key with a year earlier in the sentence": ("Quill94 gives a coil, and a train in §2.6.", "2.6"),
+    "a source's key linked in the page earlier": ("[Quill](#quill) gives a coil, and a train in §2.6.", "2.6"),
+    "a section of the page linked earlier": ("[a gear train](#25-gear-trains) gives a coil, and a train in §2.6.", "2.7"),
+    "a roadmap's name in an earlier sentence of the paragraph": ("SpringsAndLevers gives a coil. A train is in §2.6.",
+                                                                 "2.6"),
+    "a roadmap's name earlier in the list item": ("- SpringsAndLevers gives a coil,\n  and a train in §2.6.", "2.6"),
+    "a roadmap's name in an earlier list item": ("- SpringsAndLevers gives a coil.\n- A train is in §2.6.", "2.7"),
+    "a roadmap's name in an earlier paragraph": ("SpringsAndLevers gives a coil.\n\nA train is in §2.6.", "2.7"),
+    "a capitalised word that is no compound": ("Springs gives a coil, and a train in §2.6.", "2.7"),
 }
 
 
@@ -2506,6 +2522,30 @@ def test_the_worker_skips_only_ids_a_sentence_retires_or_a_bare_section_sign_cit
                               additions.referenced_ids(old)) == [want]
     # every id the worker can skip is one the checker counts as mentioned
     assert additions.referenced_ids(old) <= {x for x in additions.referenced_ids(old) if x in additions.Mentions(old)}
+
+
+# A section sign opening a paragraph under a heading: (the section the heading stands in, the heading, the id the
+# worker gives after the unit 2.5). Under a heading of the list of suppliers that names a roadmap, it cites that one.
+UNDER_HEADING = {
+    "From and the full name": ("Exact supplier contracts", "### From TauCetiRoadmap.Springs", "2.6"),
+    "From and a name": ("Exact supplier contracts", "### From Springs", "2.6"),
+    "a compound name": ("Exact supplier contracts", "### SpringsAndLevers", "2.6"),
+    "the full name": ("Exact supplier contracts", "### TauCetiRoadmap.Springs", "2.6"),
+    "a heading under the name": ("Exact supplier contracts", "### From Springs\n\n#### Coils", "2.6"),
+    "From other roadmaps": ("Exact supplier contracts", "### From other roadmaps", "2.7"),
+    "From other roadmaps in capitals": ("Exact supplier contracts", "### From Other Roadmaps", "2.7"),
+    "a word that is no compound": ("Exact supplier contracts", "### Springs", "2.7"),
+    "outside the list of suppliers": ("Notes", "### From Springs", "2.7"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNDER_HEADING))
+def test_a_section_sign_under_a_heading_of_the_suppliers_that_names_a_roadmap_cites_that_roadmap(case):
+    section, heading, want = UNDER_HEADING[case]
+    old = LOCATED.replace("A gear train ([Quill], §2.6, p. 3; Proposition 2.7(2)).", "A gear train.").replace(
+        "Widgets §2.6", "Widgets §1.1") + f"\n## {section}\n\n{heading}\n\n§2.6 (a spring), in 2.5.\n"
+    applied = additions.apply_addition(old, "Layer 2: Gears", gear("9.9"))
+    assert applied.unit.id == want and additions.supplier_addition("Clocks", old, applied.readme).ok, applied.problems
 
 
 def test_an_empty_layer_whose_ids_stand_only_as_bare_decimals_takes_the_first_id():
@@ -2640,7 +2680,8 @@ def test_a_heading_above_a_lists_own_subsections_is_refused_and_raises_nothing()
 
 # A gap, in each wording no added text holds, and what is no gap.
 GAP_TEXTS = ["a cog (gap:cog-exists)", "a cog (Gap: cog-exists)", "a cog (GAP:Cog)", "Gears must provide a cog",
-             "a cog is to be provided by Gears", "a cog is requested from Gears", "the cog requested of Gears"]
+             "a cog is to be provided by Gears", "a cog is to be provided", "a cog is requested from Gears",
+             "the cog requested of Gears"]
 
 
 @pytest.mark.parametrize("text", GAP_TEXTS)
@@ -2662,24 +2703,48 @@ def test_no_added_text_holds_a_gap_in_any_wording(text):
     assert additions.supplier_addition("Clocks", WIDGETS, fenced).ok
 
 
-def test_no_added_text_holds_an_html_comment_and_no_old_gap_entry_grows():
+def test_no_added_text_holds_an_html_comment():
     for new in (with_cog(unit=COG.replace("Every sprocket", "<!-- read me first --> Every sprocket")),
                 with_cog().replace("Mathlib only.", "Mathlib only. <!-- a note -->")):
         assert any("an HTML comment" in p for p in additions.supplier_addition("Clocks", WIDGETS, new).problems)
-    old = SUPPLIED.replace("- **Springs**: §2.1.\n", "- **Springs**: §2.1.\n- What Gears must provide (gap:pawl): a\n"
-                           "  pawl.\n")
-    for grown in (old.replace("  pawl.\n", "  pawl. On every gear.\n"), old.replace("  pawl.\n", "  pawl.\n  On every gear.\n"),
-                  old.replace("(gap:pawl): a\n", "(gap:pawl): a\n  sharp\n")):
-        found = additions.supplier_addition("Clocks", old, with_cog(grown))
-        assert any("an old gap entry is not extended" in p for p in found.problems), (grown, found.problems)
-    # a new entry after it is no extension of it; in a table, each row is an entry
-    assert additions.supplier_addition("Clocks", old, with_cog(old.replace("  pawl.\n", "  pawl.\n- Levers §4.1.\n"))).ok
+
+
+# Old entries that state a contract, each with its line growing, a line under it, and a line inside it.
+CONTRACTS = {"a gap's contract": "- What Gears must provide (gap:pawl): a\n  pawl.\n",
+             "in capitals": "- Gears MUST PROVIDE a\n  pawl.\n",
+             "over the line end": "- Gears must\n  provide a pawl.\n"}
+
+
+@pytest.mark.parametrize("case", sorted(CONTRACTS))
+def test_no_old_entry_that_states_a_contract_is_extended(case):
+    entry = CONTRACTS[case]
+    old = SUPPLIED.replace("- **Springs**: §2.1.\n", "- **Springs**: §2.1.\n" + entry)
+    first, rest = entry.split("\n", 1)
+    for grown in (entry.replace("pawl.\n", "pawl. On every gear.\n"), entry.replace("pawl.\n", "pawl.\n  On every gear.\n"),
+                  f"{first}\n  sharp\n{rest}"):
+        found = additions.supplier_addition("Clocks", old, with_cog(old.replace(entry, grown)))
+        assert any("an old contract entry is not extended" in p for p in found.problems), (grown, found.problems)
+    # a new entry after it is a separate entry: a list item, a paragraph after a blank line, a heading
+    for after in ("- Levers §4.1.\n", "\nLevers §4.1 gives a lever.\n", "\n#### Levers\n\nLevers §4.1.\n"):
+        assert additions.supplier_addition("Clocks", old, with_cog(old.replace(entry, entry + after))).ok, after
+
+
+def test_an_old_line_that_names_a_gap_grows_like_any_line_of_a_list():
+    deps = WIDGETS.replace("Mathlib only.", "Mathlib only; Gears §3.1 and gap:pawl.")
+    assert additions.supplier_addition("Clocks", deps, with_cog(deps).replace(
+        "gap:pawl.", "gap:pawl. Section 1.3 uses Levers §4.1.")).ok
+    found = additions.supplier_addition("Clocks", deps, with_cog(deps).replace("gap:pawl.", "gap:pawl. Section 1.3 uses gap:lever."))
+    assert any("the added text holds a gap" in p for p in found.problems), found.problems
+    needs = SUPPLIED.replace("- **Springs**: §2.1.\n", "- **Springs**: §2.1 and gap:pawl.\n")
+    assert additions.supplier_addition("Clocks", needs, with_cog(needs).replace("gap:pawl.", "gap:pawl. Also §2.2.")).ok
+    # in a table each row is an entry: a row that names a gap grows, one that states a contract does not
     table = SUPPLIED.replace("- **Springs**: §2.1.\n", "| roadmap | sections |\n|---|---|\n| Gears | gap:pawl |\n"
-                             "| Springs | §2.1 |\n")
-    row = with_cog(table).replace("| Gears | gap:pawl |\n", "| Gears | gap:pawl |\n| Levers | §4.1 |\n")
-    assert additions.supplier_addition("Clocks", table, row).ok
-    assert additions.supplier_addition("Clocks", table, with_cog(table).replace("| §2.1 |", "| §2.1 | §2.2 |")).ok
-    assert not additions.supplier_addition("Clocks", table, with_cog(table).replace("| gap:pawl |", "| gap:pawl | x |")).ok
+                             "| Levers | must provide a lever |\n| Springs | §2.1 |\n")
+    for grown in ("| gap:pawl | §3.2 |", "| must provide a lever |\n| Ratchets | §5.1 |"):
+        assert additions.supplier_addition("Clocks", table, with_cog(table).replace(grown.split(" |")[0] + " |", grown, 1)).ok
+    found = additions.supplier_addition("Clocks", table, with_cog(table).replace("| must provide a lever |",
+                                                                                "| must provide a lever | x |"))
+    assert any("an old contract entry is not extended" in p for p in found.problems), found.problems
 
 
 # --- an addition with no unit -------------------------------------------------------------------------------
