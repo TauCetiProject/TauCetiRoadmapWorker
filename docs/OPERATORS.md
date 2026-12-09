@@ -859,7 +859,37 @@ and the head): that worker does not take the job (`the worker that repaired this
 review it`). A re-review is not filed in a run that cannot read the pull request's comments. It is filed for a head no review of that folder names yet, while no review
 of that folder and no gate round of that pull request is open (a gate round is about to move the
 head). `per_run` counts jobs; a run files every folder of one pull request before the next, so a
-bundle is reviewed as a whole across runs. A review nobody has taken is closed as `superseded` (set
+bundle is reviewed as a whole across runs. The count is a run's own: the step a full run does for a
+run that asked for one pull request (`board sync --reviews-only --pr N`, below) stands for that run
+and counts up to `per_run` of its own, not against the full run's.
+
+A run takes the pull requests in this order: first those whose rounds are due, the most recently
+pushed first (the date of the head commit, which the listing reads with each pull request; of one
+date, the oldest pull request first), then the others, whose label alone is read again, oldest first.
+Due means what the filing rule may file or close, on what the board says: a round nobody took of an
+earlier head; with `carry_unchanged` or `carry_unchanged_folders`, a round nobody took of the head of a
+pull request with a finished review (the label rule closes it when the folders hold files a review
+settled); or a roadmap folder with no round under way and no round of the head yet (a new folder,
+a head that moved, the rounds of an earlier head over), or whose head a pass before the final review
+left where it was, or whose latest review of the head does not accept it (or is not read yet) while a
+dispute round or a round for a rewritten text may still follow. A run reads the listing, the board and
+the verdicts first, then finishes the pull requests in slices of `[board] graphql_batch` (15 when that
+is 0): it reads a slice's pull requests in one batch, closes their superseded rounds, sets their labels
+and files their rounds, and only then reads the next slice. So `per_run` goes to the pull requests
+whose rounds are due, the most recently pushed first, and a pull request whose head moved by the time
+a run starts gets its rounds in the first slices of that run. Every pull request of a slice is read
+again before anything is decided for it: its head, state and labels come from the slice's batch read,
+whether or not that read gave all its reviews and comments, and one the batch gave nothing for (a
+batch size of 0, a query that failed) is read by its number (one REST read). A pull request whose
+head, review label or state has changed since the listing by the time its slice is read (a push
+during the run), or that cannot be read again, is left to the next run (`#N: left to the next run
+(its head moved to <head7> since this run listed it)`); no pull request is decided on the head the
+listing gave. The rounds of
+the pull requests the listing does not show (closed ones) are closed after the last slice, then the
+aggregates are labelled and the checks of accepted texts filed. A pull request that cannot wait for
+the next run gets its rounds from `board sync --reviews-only --pr N` (below).
+
+A review nobody has taken is closed as `superseded` (set
 done, with a comment `Superseded: #N is at <head7>` or `Closed: #N is closed`) when its pull request
 moves on or closes; a claimed or submitted one finishes. The log reads `#N: PRREVIEW-<Leaf>~1
 created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-found-no-errors added (...)`, `#N: ai-found-no-errors removed
@@ -952,7 +982,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `label` | `"ai-found-no-errors"` | the label an accepted head carries on the content repository |
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
-| `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, oldest pull request first |
+| `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
 | `pre_passes` | `0` | passes before the final review of a pull request the pool repairs (below); `0`: none |
 | `pre_agent`, `pre_model` | `"claude"`, `""` | the family and the model the passes run on; `pre_model` is required with `pre_passes` |
@@ -1947,7 +1977,68 @@ only, so its pass files and closes the review rounds but cannot set the review l
 repository (its log says `ai-found-no-errors on <content repository> not added (... HTTP 403)`), and
 on a busy board hosted runs hold the reviews lock one after another; a run that can label and yields
 every time leaves accepted pull requests without their label. With the option it waits up to that
-many seconds for the lock and then does the step in full. A run that cannot
+many seconds for the lock and then does the step in full.
+
+`board sync --reviews-only --pr N --yes` is that step for pull request N of the content repository
+alone, read afresh (one query by its number) and decided by the same rules: its superseded rounds, its
+label, its new rounds (and the check of its text), and its own layout request (the others are left as
+they are). An aggregate is left to the full runs at once, with no lock taken (`#N: not handled alone (an
+aggregate: ...)`), since its label follows its members; a pull request that is not open, or touches no
+roadmap folder, has its
+untaken rounds closed (`#N: not among the open roadmap pull requests`). Run it after a push to a
+roadmap pull request, or when its last rounds end, to have the new rounds filed at once.
+
+The run takes the reviews lock under a lease that names the pull request (`intake:<host>-<pid> for
+#N`), lives two minutes and is renewed every 30 seconds, so that a run that dies holds nothing up for
+long. When a full pass holds the lock, the run does not wait for that pass to end: it asks for a turn
+(a lease of its own, `roadmap/<project>/board/reviews-turn/N/<run>`, beside the lock) and logs
+`pull-request reviews already running (...); asked for a turn for #N; waiting up to 960 s for it`. A
+full pass, hosted or local, holds the lock from its first read to its last write and renews it, and
+at its start, between two slices (at most once a minute: one listing of the lease refs) and ahead of
+its last steps looks for such requests. For each pull request asked for, it does the step itself, reading
+that pull request and the board again (`#N: done for the run that asked for it`), and only then
+deletes the requests it listed for it, each only while its ref still holds what the listing gave (a
+request written again meanwhile gets a step of its own); it leaves that pull request alone for the
+rest of the pass, its aggregates are not checked in that pass, and the rounds it filed for it count
+for the numbering of the pass's next ones. A request for an aggregate is answered with no step of its
+own (`#N: not handled alone (...); the request answered`): the pass labels the aggregate after its
+members. The run looks every five seconds: once its request is gone it ends
+(`pull-request reviews: #N done by the run that holds the lock`, exit 0); when the lock comes free
+first (another run for one pull request held it, or the pass ended), it takes the lock, deletes its
+request and does the step itself; after `--wait-lock` seconds (960 when not given: a minute longer than
+the lease of a full pass that died lasts) it deletes its request and leaves the step to the next run
+(`...; #N left to the next run`, exit 0). A request that
+could not be written is said so (`a turn for #N could not be asked for`) and the run waits for the
+lock alone; a look that fails is no answer, never a sign that the step was done. A second run for
+the same pull request asks with a request of its own, and a step done for the first, whose read of the
+pull request came ahead of the second request, does not answer it. A request a killed run left behind is
+answered once by the next full pass. A request whose step fails stays for its run and is not tried
+again in that pass (`#N: not done for the run that asked for it (...); left to that run`): GitHub did
+not answer, another error stopped the step, or a label write of the step was refused or failed (a
+hosted pass's token cannot label the content repository), so that the run does the step itself, with
+its own token, once the lock is free. A request that has expired by then (its run has stopped waiting) is
+deleted (`#N: the request of a run that has stopped waiting deleted (it expired)`).
+
+A run that takes the lock after its last try found it held (it waited for another run) lets 30
+seconds pass before it reads the board: the board's issue listing may not show the rounds the run
+that held the lock filed last yet, and a round the listing does not show would be filed again under the same
+id. A run that finds the lock free at its first try reads the board at once. A listing that lags longer
+than that, or a run that finds the lock free a moment after another run gave it up, can still have a
+round filed twice; the intake keeps one of the two issues and closes the other as a duplicate
+(`repair_duplicates`).
+
+So the run waits, in the worst case, for the full pass to read its listing, the board and the
+verdicts, or to finish the slice it is in and wait out the minute between two looks, and then for the
+step itself (and the 30 seconds above when it took the lock from another run). No two runs ever hold
+the lock at once, and a pass keeps it from its first read to its last write. A full pass that finds the
+lock held by a run for one pull request waits for it, at most five
+minutes, instead of leaving the step to it: that run does the step for its own pull request only. In
+a full `board sync` the step holds the reviews lock the same way; a loss of that lock stops the step
+alone (`sync pull-request reviews: stopped: ...; the next run carries on`), and the other steps of the
+sync go on. Whatever stops a pass, the lines of the slices it finished are printed. `board sync --pr
+N` without `--reviews-only` is a full sync, the option being the intake's.
+
+A run that cannot
 take the board lock (no push access to the board repository, no network) prints `board lock not
 taken (the lock ref could not be written); nothing done` and exits 1. A run whose lock is lost (a
 renewal finds another owner, or every renewal fails until the 15 minutes run out) stops at its next
