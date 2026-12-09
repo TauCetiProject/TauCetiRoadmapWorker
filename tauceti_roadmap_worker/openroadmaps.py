@@ -42,6 +42,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import gitops, sectiontags
+from .gh import GHError
 
 
 def git(cwd, *args: str, check: bool = True) -> str:
@@ -56,7 +57,8 @@ FILES = ("README.md", "Suggested.lean")
 # must not stop every fetch.
 MISSING_HEAD = re.compile(r"couldn't find remote ref refs/pull/(\d+)/head")
 
-NODE = """number title isDraft headRefOid reviewDecision author { login } labels(first: 50) { nodes { name } }
+NODE = """number title isDraft headRefOid reviewDecision author { login }
+              labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
               commits(last: 1) { nodes { commit { oid committedDate } } }
               files(first: 100) { totalCount nodes { path changeType } }"""
 QUERY = """query($owner: String!, $name: String!, $after: String) {
@@ -153,6 +155,23 @@ def changed_files(gh, repo: str, pr: dict) -> list[dict]:
     return out
 
 
+def label_names(gh, repo: str, pr: dict) -> list[str]:
+    """Every label of a listed pull request: the listing's first page, and, when it has more, all of them
+    from the REST listing of its labels (`issues/N/labels`, every page; rare). When that read fails the
+    first page stands: a review label among those left out is then found added by the pull request's own
+    read under the reviews lock, which gives every label, and the pull request is left to the next run
+    (`intake.sync_pr_reviews`)."""
+    labels = pr.get("labels") or {}
+    names = [x.get("name", "") for x in labels.get("nodes") or [] if isinstance(x, dict)]
+    if not (labels.get("pageInfo") or {}).get("hasNextPage"):
+        return names
+    try:
+        every = gh.api(f"repos/{repo}/issues/{pr['number']}/labels?per_page=100", paginate=True) or []
+    except GHError:
+        return names
+    return [x.get("name", "") for x in every if isinstance(x, dict)]
+
+
 def head_date(pr: dict) -> str:
     """The committer date of a listed pull request's head commit (ISO 8601 in UTC, as GitHub gives it),
     which a push of a new commit, a rebase or a merge of the base branch sets: when the head was made.
@@ -178,7 +197,7 @@ def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip
     The change of a file is a field of the file nodes the request lists anyway, so it costs nothing:
     GitHub prices a request by the nodes its connections may return, not by their fields (about one
     point of the 5,000 an hour per page). A pull request with more than 100 changed files costs one
-    REST read more.
+    REST read more, and one with more than 50 labels another (`label_names`: its labels are all read).
 
     `numbers`: those pull requests alone, read by number (`by_number`, one request per 50), the open
     ones among them as the listing would give them."""
@@ -210,8 +229,7 @@ def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip
                          "author": (pr.get("author") or {}).get("login", ""), "draft": bool(pr.get("isDraft")),
                          # a human has approved it: the board files nothing that could push to it
                          "approved": pr.get("reviewDecision") == "APPROVED",
-                         "labels": [x.get("name", "") for x in ((pr.get("labels") or {}).get("nodes") or [])
-                                    if isinstance(x, dict)],
+                         "labels": label_names(gh, repo, pr),
                          "roadmaps": list(folders), "folders": folders, "files": files}
                 if aggregate:
                     aggregates.append({**entry, "aggregate": True})

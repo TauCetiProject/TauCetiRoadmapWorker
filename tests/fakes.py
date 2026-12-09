@@ -308,7 +308,7 @@ class FakeClaims:
     def reachable(self) -> bool:
         return getattr(self, "readable", True)
 
-    def acquire(self, key: str, ttl: int = claims.JOB_TTL, extra: dict | None = None) -> int:
+    def acquire(self, key: str, ttl: int = claims.JOB_TTL, extra: dict | None = None, longest: int = 0) -> int:
         self.acquired.append(key)
         return claims.ACQUIRED
 

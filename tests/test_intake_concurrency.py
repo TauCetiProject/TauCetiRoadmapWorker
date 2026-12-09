@@ -65,8 +65,9 @@ def test_an_issue_this_run_created_counts_before_the_listing_shows_it():
 class Lock:
     def __init__(self, status, lease=None, renewal=claims.ACQUIRED):
         self.status, self.lease, self.renewal, self.acquired, self.released = status, lease, renewal, [], []
+        self.replaced = {}
 
-    def acquire(self, key, ttl=claims.JOB_TTL, extra=None):
+    def acquire(self, key, ttl=claims.JOB_TTL, extra=None, longest=0):
         self.acquired.append((key, ttl))
         return self.status
 
@@ -76,7 +77,7 @@ class Lock:
     def read(self, key):
         return self.lease
 
-    def release(self, key, force=False):
+    def release(self, key, force=False, expect=None, record=None):
         self.released.append(key)
 
 
@@ -86,7 +87,7 @@ def board_args(*extra):
 
 def step(ran: list, lines: list[str]):
     """A stand-in for `intake.sync_pr_reviews` that appends `lines` to its caller's list, as the step does."""
-    def run(ctx, only=0, lock=None, out=None, settle=0.0):
+    def run(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         ran.append("reviews")
         out = [] if out is None else out
         out.extend(lines)
@@ -150,7 +151,7 @@ class TwoLocks(Lock):
         super().__init__(claims.HELD, lease)
         self.reviews = reviews
 
-    def acquire(self, key, ttl=claims.JOB_TTL, extra=None):
+    def acquire(self, key, ttl=claims.JOB_TTL, extra=None, longest=0):
         self.acquired.append((key, ttl))
         return self.reviews if key.endswith("/reviews") else claims.HELD
 
@@ -229,7 +230,7 @@ def test_a_reviews_only_sync_can_wait_for_the_reviews_lock(monkeypatch, capsys):
             super().__init__(claims.HELD, {"owner": "intake:run-44462490654", "acquired_at": since, "expires_at": since + 900})
             self.held_for = held_for
 
-        def acquire(self, key, ttl=claims.JOB_TTL, extra=None):
+        def acquire(self, key, ttl=claims.JOB_TTL, extra=None, longest=0):
             self.acquired.append((key, ttl))
             return claims.HELD if len(self.acquired) <= self.held_for else claims.ACQUIRED
     ran, slept, clock = [], [], [0.0]
