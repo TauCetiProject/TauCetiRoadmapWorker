@@ -1,0 +1,2384 @@
+"""`[roadmap] supplier_gaps`: under "contract" (the default) a roadmap declares supplier gaps; under "add" it
+leaves none, and the pull request that needs a statement adds it to its supplier (a supplier addition),
+which the gate, the lanes that write, the reviews and the overlap report hold to. Every roadmap and login
+here is invented."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tauceti_roadmap_worker import additions, board, boardpr, config, gates, intake, overlaps, prompts, prreviews
+from tauceti_roadmap_worker.board import new_job
+from tauceti_roadmap_worker.lanes import base as base_lane
+from tauceti_roadmap_worker.lanes import fix as fix_lane
+from tauceti_roadmap_worker.lanes import package as package_lane
+from tauceti_roadmap_worker.lanes import port as port_lane
+from tauceti_roadmap_worker.lanes import prreview as prreview_lane
+from tauceti_roadmap_worker.lanes import redteam as redteam_lane
+from tauceti_roadmap_worker.lanes import review as review_lane
+from tauceti_roadmap_worker.lanes.review import ReviewLane, verdict_problems
+from tauceti_roadmap_worker.paths import HERE
+
+from .fakes import FakeBoard, example_config
+from .test_explorer import checkout as explorer_checkout  # noqa: F401 (fixture)
+
+needs_git = pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
+                               reason="needs git")
+
+# --- an invented supplier and its consumer ------------------------------------------------------------
+
+WIDGETS = """# Roadmap: widgets
+
+**Summary.** Widgets and their sprockets.
+
+## Contents
+
+- [Layer 1](#layer-1-basic-widgets)
+- [Layer 2](#layer-2-gears)
+
+## Layer 1: Basic widgets
+
+### 1.1 Widgets
+
+A widget is a set with a sprocket action.
+
+*Source:* Abc90 Theorem 2.1.
+
+*Needs:* Mathlib `MulAction`.
+
+### 1.2 Sprockets
+
+Every widget has a unique sprocket.
+
+*Source:* Abc90 Theorem 2.4.
+
+*Needs:* §1.1.
+
+### Examples
+
+The trivial widget.
+
+### Dependencies
+
+Mathlib only.
+
+## Layer 2: Gears
+
+### 2.1 Gears
+
+Two sprockets mesh in a gear.
+
+*Source:* Abc90 Theorem 3.1.
+
+*Needs:* §1.2.
+
+## Downstream consumers
+
+- Clocks uses §1.1.
+
+## Exact supplier contracts
+
+### From Mathlib
+
+- `MulAction`.
+"""
+
+WIDGETS_LEAN = """module
+
+public import Mathlib.GroupTheory.GroupAction.Basic
+
+/-- Widgets. -/
+theorem widget_sprocket : True := by
+  trivial
+"""
+
+COG = """### 1.3 Cogs
+
+Every sprocket of a finite widget carries a cog.
+
+*Source:* Abc90 Theorem 2.7.
+
+*Needs:* §1.2.
+
+"""
+
+COG_DECLARATION = "\n/-- Cogs. -/\ntheorem sprocket_cog (n : Nat) : n + 0 = n := by\n  simp\n"
+
+
+def with_cog(text: str = WIDGETS, unit: str = COG, before: str = "### Examples") -> str:
+    return text.replace(before, unit + before, 1)
+
+
+ADD_STAMP = {"supplier_gaps": "add"}      # the stamp an acceptance under "add" puts on the jobs it releases
+
+
+def add_cfg(mode: str = "add"):
+    cfg = example_config()
+    cfg.roadmap.supplier_gaps = mode
+    return cfg
+
+
+# --- the switch ---------------------------------------------------------------------------------------
+
+def test_the_switch_defaults_to_contract_and_takes_only_its_two_values():
+    text = (HERE / "tauceti-roadmap.toml.example").read_text(encoding="utf-8")
+    assert config.parse(text, "example").roadmap.supplier_gaps == "contract"
+    assert 'supplier_gaps = "contract"' in text
+    adding = config.parse(text.replace('supplier_gaps = "contract"', 'supplier_gaps = "add"'), "example")
+    assert config.adds_to_suppliers(adding) and config.gap_mode(adding) == "add"
+    with pytest.raises(config.ConfigError, match="roadmap.supplier_gaps must be contract or add"):
+        config.parse(text.replace('supplier_gaps = "contract"', 'supplier_gaps = "maybe"'), "example")
+    assert not config.adds_to_suppliers(SimpleNamespace()) and config.gap_mode(SimpleNamespace()) == "contract"
+    operators = (HERE / "docs" / "OPERATORS.md").read_text(encoding="utf-8")
+    assert "supplier_gaps" in operators and "supplier addition" in operators and "Switching to `\"add\"`" in operators
+
+
+def test_a_configuration_without_the_key_runs_in_contract_mode():
+    text = (HERE / "tauceti-roadmap.toml.example").read_text(encoding="utf-8")
+    lines = [line for line in text.split("\n") if not line.startswith("supplier_gaps")]
+    assert len(lines) == text.count("\n")                  # the key's line is gone, and only it
+    cfg = config.parse("\n".join(lines), "example")
+    assert cfg.roadmap.supplier_gaps == "contract" and config.gap_mode(cfg) == "contract"
+    assert config.Roadmap().supplier_gaps == "contract"
+
+
+# The rendered briefs (every placeholder `__X__` given the value `<X>`) and their templates in the default mode:
+# the hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte.
+RENDERED = {
+    "target": "ff2a56edf1b87a0f8bbba2a89e7e9c1aeec0da8f68e7ddc8fff32388a0214072",
+    "design": "b0be71347870e037d883885407d1857e70b5fedd51a61dd172bf0e92b4684ab2",
+    "package": "7cf9e940921c5f63ac881b288d07d2bd8031d991d8da25f451148cc6fadfa85b",
+    "review": "ebf58a49cf9e1c62b44488d47c7233175a88a843f2a352e327afdb9875a9fcc2",
+    "fix": "ac9f7972f3d306384f4f824d8836a0c5a64fe0103106534356743798f272f0d6",
+    "port": "34f32911d069e2a1d42040cb4f1e07e3d7068e0bd319f514e654fe743d7d04a0",
+    "redteam": "7855a877299e509dcea8b7a4fd8ee512a022d1947839d5eb197ca4dc0a3b915f",
+    "gate": "946046deb420c008ad6e47fd827d56ea895cc0c16c8ffe4c377a8dcc1fe72e9c",
+    "errata": "26b0282610b7b0187d8a3d836e53065eeab995af4c2c060d2ca08993b08280c4",
+    "prreview": "c9ecdb2e31bcdac296d6df3171dec2bc59ccb7d2e1eb81357122130d9cb9b5cb",
+    "report": "f69775ca8e1ab4c30a05ef1abfc9eeb5eadc8956ad48abb89115dc6188fd0bca",
+    "redteam-section": "1677d36df61bd2bf078ea3f9393110747de8366646d1313a647e4403dbfaa58e",
+    "review-web": "ea17ca2f4bdd1c70c0e7ec1ad587598c34263f37e44a605fe0f5138175d83c37",
+}
+TEMPLATES = {
+    "target": "a214a6317408c7d8dadcfb1fd6d17308e6c6efc965ec69900e31168f6f6efa27",
+    "design": "a4dfbf39a89aa737d1ad297403a05dd5a103f1b09d7862cf65862c4e8486ea57",
+    "package": "8b4ae51f2448bbaec53ece06e72ea59f2c96000429028aad3dfc684859c6d0ab",
+    "review": "2c78f7e0a6a165166fc41138e5c954bb7994e464df99a5f69c0de805830368dd",
+    "fix": "37fb54aa30972b33fde6df81fb88929761c036f2f335a2b36fa9a7b5a3af0b8b",
+    "port": "e4ae03018177715deaa25452c9fe9103f534ab0695f808242329165577878f1a",
+    "redteam": "e81dd9886e78bb2b656ea1c42dd6b75100b236429b9fd3d0bafb0ec58db2bc81",
+    "gate": "f151e0dd3bb15a052faa975e0ac94ec6acfe436e83c4aef0ad25bb2c29323dd5",
+    "errata": "f0835c1fd47bb78b488e7ef723fba627b1d9040df6ca0fb4eba384463e4de969",
+    "prreview": "010a493bea1bc97a9eabbaf375617de81fe8653a6b807453fd02a8f59e2ef770",
+    "report": "03cfb8323e650a06f70002955d2c41410bf3b971cece894d267ec19d6f3fa55b",
+    "redteam-section": "f4e02136c05c2f61184b7462fb5a0a179028990f98d91890bac87eca3986cdd7",
+    "review-web": "1b9fb068a20471cc1197828096dcc7fd9b11599c45086907731de5010d1bcd2c",
+}
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("lane", prompts.BRIEFS)
+def test_the_default_renders_every_brief_byte_identical(lane):
+    values = {k: f"<{k}>" for k in prompts.placeholders(lane)}
+    assert sha(prompts.template(lane)) == TEMPLATES[lane]
+    assert sha(prompts.render(lane, values)) == RENDERED[lane]
+    assert sha(prompts.render(lane, values, mode=config.gap_mode(example_config()))) == RENDERED[lane]
+
+
+def test_the_add_variants_of_shared_sections_differ_only_where_they_must():
+    root = HERE / "prompts" / "sections"
+    base, add = (root / "remarks.md").read_text(), (root / "remarks.add.md").read_text()
+    assert add.replace("a change outside the folder (other than a supplier addition,\n  which is part of the work and is "
+                       "reviewed like the rest of it).", "a change outside the folder.") == base
+
+
+def test_the_default_changes_no_behaviour(tmp_path):
+    cfg = example_config()
+    assert gates.GateOptions.from_config(cfg).supplier_gaps == "contract"
+    # the board: a package's deliverables are its own
+    job = new_job("PKG-Clocks")
+    allowed = board.allowed_paths(job, "packages", "", config.adds_to_suppliers(cfg))
+    assert type(allowed) is set and "packages/Clocks/additions.json" not in allowed
+    assert "packages/Clocks/additions/cog.md" not in allowed
+    # a gap is counted nowhere, and a conditional acceptance on a declared gap is taken
+    readme = "# Roadmap: clocks\n\nWhat Widgets must provide (gap:cog): a cog.\n"
+    assert "gaps" not in gates.scan_folder("Clocks", readme, "import Mathlib\n",
+                                           replace(gates.GateOptions.from_config(cfg), base_readme="")).counts
+    data = {"review": {"status": "accepted", "reviewer": "independent-review-REV-PKG-Clocks", "conditional_gaps": ["cog"]}}
+    assert verdict_problems(data, "REV-PKG-Clocks", {"cog"}, "package") == []
+    parsed = prreviews.parse("Review (claude) of abcdef1\n\nVerdict: accepted\n\nConditional on the announced gaps: `cog`\n")
+    assert parsed.conditional == ["cog"]
+    assert prreviews.contract_problems(parsed, new_job("REV-PKG-Clocks"), {"cog"}) == [prreviews.EVIDENCE]
+    # the intake asks the supplier for the contract
+    ctx = SimpleNamespace(cfg=cfg, board=FakeBoard())
+    plan = {"gaps": [{"slug": "cog", "supplier": "Widgets", "section": "§1", "needs": "a cog"}]}
+    clocks = new_job("DESIGN-Clocks", number=4)
+    intake.announce_gaps(ctx, clocks, [clocks], plan)
+    assert ctx.board.posted == [(4, "Intake: a supplier contract is missing, and `Widgets` has no open job on the "
+                                    "board to carry it. `Clocks` needs from `Widgets` §1: a cog (gap `cog` of "
+                                    "`DESIGN-Clocks`, #4).")]
+    # the package's own check adds nothing, and no marker or record carries a mode stamp
+    pkg = tmp_path / "packages" / "Clocks"
+    pkg.mkdir(parents=True)
+    ws = SimpleNamespace(content=tmp_path / "content")
+    assert package_lane.addition_problems(SimpleNamespace(cfg=cfg), ws, "Clocks", pkg) == []
+    assert config.stamp(config.gap_mode(cfg)) == {}
+    # a stamp read under "contract" holds nothing to "add", and no acceptance stamps the jobs it releases
+    assert base_lane.accepted_mode(cfg, new_job("PORT-Clocks", inputs={"supplier_gaps": "add"})) == "contract"
+    ported = {"body": '<!-- tauceti-roadmap-pr {"roadmap": "Clocks", "supplier_gaps": "add"} -->', "labels": [],
+              "user": {"login": "author-one"}}
+    assert base_lane.pr_mode(cfg, ported, "op") == "contract"
+    review = new_job("REV-PKG-Clocks~1", inputs={"board_pr": 3})
+    released = board.successors(review, board.Outcome(verdict="accepted", pr=3))
+    assert released and all("supplier_gaps" not in j.inputs for j in released)
+
+
+# --- 1. what a supplier addition is ----------------------------------------------------------------------
+
+def test_a_purely_additive_change_is_an_addition():
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), folder="Widgets")
+    assert found.ok and found.ids == ["1.3"] and found.units[0].title == "Cogs"
+    assert found.units[0].layer == "Layer 1: Basic widgets"
+    # after the layer's closing subsections is not its end: a new unit goes right after the last unit
+    assert additions.supplier_addition("Clocks", WIDGETS, with_cog(before="## Layer 2: Gears")).problems == [
+        "README.md: the added unit 1.3 stands after line 28 of `Layer 1: Basic widgets` (`### Examples`), which "
+        "follows the layer's last unit: an addition goes right after the last unit, before what closes the layer"]
+    # with its signature in the supplier's Lean file, and an import in the header
+    lean = WIDGETS_LEAN.replace("public import Mathlib.GroupTheory.GroupAction.Basic\n",
+                                "public import Mathlib.GroupTheory.GroupAction.Basic\npublic import Mathlib.Data.Fintype.Card\n")
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), WIDGETS_LEAN, lean + COG_DECLARATION,
+                                        folder="Widgets")
+    assert found.ok and found.lean
+
+
+def test_a_changed_line_is_named():
+    changed = with_cog().replace("Two sprockets mesh in a gear.", "Two sprockets mesh in one gear.")
+    found = additions.supplier_addition("Clocks", WIDGETS, changed, folder="Widgets")
+    assert not found.ok
+    assert found.problems == ["Widgets/README.md line 40 changed: `Two sprockets mesh in a gear.`"]
+    lean = WIDGETS_LEAN.replace("theorem widget_sprocket : True", "theorem widget_sprocket' : True")
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), WIDGETS_LEAN, lean, folder="Widgets")
+    assert any(p.startswith("Widgets/Suggested.lean line 6 changed:") for p in found.problems)
+
+
+def test_a_removed_line_is_named():
+    removed = with_cog().replace("The trivial widget.\n", "")
+    found = additions.supplier_addition("Clocks", WIDGETS, removed, folder="Widgets")
+    assert found.problems == ["Widgets/README.md line 30 removed: `The trivial widget.`"]
+
+
+def test_a_unit_added_in_the_middle_of_a_layer_is_refused():
+    middle = with_cog(before="### 1.2 Sprockets")
+    found = additions.supplier_addition("Clocks", WIDGETS, middle, folder="Widgets")
+    assert found.problems == ["Widgets/README.md: the added unit 1.3 stands in the middle of `Layer 1: Basic widgets` "
+                              "(before 1.2): an addition goes at the end of the layer, right after its last unit"]
+    inside = with_cog(before="The trivial widget.")           # between the layer's Examples heading and its text
+    assert additions.supplier_addition("Clocks", WIDGETS, inside).problems == [
+        "README.md: the added unit 1.3 runs into line 30 of the supplier (`The trivial widget.`): a new unit ends where "
+        "the old text resumes, at a heading, the next unit or the end of the layer"]
+
+
+def test_an_id_that_already_existed_is_refused():
+    again = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.2 Cogs"))
+    found = additions.supplier_addition("Clocks", WIDGETS, again, folder="Widgets")
+    assert ("Widgets/README.md: the units added to `Layer 1: Basic widgets` are numbered 1.2, not 1.3 (the next free "
+            "ids there in the README's numbering, past a number a source locator of the README names)") in found.problems
+    skipped = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.5 Cogs"))
+    assert additions.supplier_addition("Clocks", WIDGETS, skipped).problems == [
+        "README.md: the units added to `Layer 1: Basic widgets` are numbered 1.5, not 1.3 (the next free ids there in "
+        "the README's numbering, past a number a source locator of the README names)"]
+    # the next free id after the layer's last unit: a mention in a label's text takes none, a heading that
+    # opens with an id takes it
+    o = additions.outline("## Layer A1: x\n\n### A1.3a b\n\n**Note.** See Theorem A1.4.\n\n## Layer A2: y\n\n"
+                          "### A1.5 c\n")
+    assert additions.next_ids(o, o.layers[0], 2) == ["A1.4", "A1.6"]
+
+
+def test_an_addition_to_the_consumers_list_and_the_contents_is_allowed_and_nothing_else():
+    text = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1 and §1.3.\n- Sundials uses §1.3.\n")
+    assert not additions.supplier_addition("Sundials", WIDGETS, text).ok      # the Clocks line changed
+    text = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials uses §1.3.\n")
+    text = text.replace("- [Layer 2](#layer-2-gears)\n", "- [Layer 2](#layer-2-gears)\n- [Cogs](#13-cogs)\n")
+    found = additions.supplier_addition("Sundials", WIDGETS, text)
+    assert found.ok and found.consumers == 1 and found.contents == 1
+    assert "does not name Moondials" in additions.supplier_addition("Moondials", WIDGETS, text).problems[0]
+    stray = with_cog().replace("## Exact supplier contracts\n", "## Exact supplier contracts\n\nA new paragraph.\n")
+    assert any("added to the supplier's list of suppliers, and it is no new entry" in p
+               for p in additions.supplier_addition("Sundials", WIDGETS, stray).problems)
+    # a unit that lacks its needs line; the Source line every other unit carries is not demanded of it
+    bare = with_cog(unit="### 1.3 Cogs\n\nEvery sprocket carries a cog.\n\n")
+    assert additions.supplier_addition("Sundials", WIDGETS, bare).problems == [
+        "README.md: the added unit 1.3 has no `*Needs:*` line"]
+    # and nothing else in the folder changes
+    found = additions.supplier_addition("Sundials", WIDGETS, with_cog(), others=["metadata.toml"], folder="Widgets")
+    assert found.problems == ["Widgets/metadata.toml: changed (a supplier addition changes only README.md and "
+                              "Suggested.lean)"]
+
+
+def test_a_readme_only_supplier():
+    assert additions.supplier_addition("Clocks", WIDGETS, with_cog(), None, None).ok
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), None, WIDGETS_LEAN, folder="Widgets")
+    assert found.problems == ["Widgets/Suggested.lean: new in the supplier (an addition adds a signature only where "
+                              "the supplier's sections carry them)"]
+    assert additions.supplier_addition("Clocks", None, with_cog()).problems == [
+        "README.md: not on the base (a supplier addition adds to a roadmap that is there)"]
+
+
+# Numbering styles of real roadmaps, each in an invented README: (README, the line after which a careful author
+# inserts, the unit they insert). The unit carries the id the style asks for; each is a supplier addition.
+STYLES = {
+    "colon-qualified ids": ("## Layer E5: abstract\n\n### E5:abstract.5 Towers\n\nTowers exist.\n\n*Needs:* Mathlib.\n",
+                            "*Needs:* Mathlib.", "### E5:abstract.6 Spires\n\nSpires exist.\n\n*Needs:* §E5:abstract.5.\n"),
+    "dotted prefix and a word": ("## Layer CR5: logs\n\n### CR.5:log-algebra.6 Logs\n\nLogs exist.\n\n*Needs:* Mathlib.\n",
+                                 "*Needs:* Mathlib.",
+                                 "### CR.5:log-algebra.7 Exps\n\nExps exist.\n\n*Needs:* §CR.5:log-algebra.6.\n"),
+    "hyphenated prefix": ("## Layer B: spaces\n\n### AS-B10 Spaces\n\nSpaces exist.\n\n*Needs:* Mathlib.\n",
+                          "*Needs:* Mathlib.", "### AS-B11 Norms\n\nNorms exist.\n\n*Needs:* §AS-B10.\n"),
+    "zero padding": ("## Layer A: spaces\n\n### AS-A01 Spaces\n\nSpaces exist.\n\n*Needs:* Mathlib.\n",
+                     "*Needs:* Mathlib.", "### AS-A02 Norms\n\nNorms exist.\n\n*Needs:* §AS-A01.\n"),
+    "zero-padded layer": ("## Layer R07.3: rings\n\n### R07.3.19 Rings\n\nRings exist.\n\n*Needs:* Mathlib.\n",
+                          "*Needs:* Mathlib.", "### R07.3.20 Fields\n\nFields exist.\n\n*Needs:* §R07.3.19.\n"),
+    "letter in the middle": ("## Layer 3a: sets\n\n### 3a.7 Sets\n\nSets exist.\n\n*Needs:* Mathlib.\n",
+                             "*Needs:* Mathlib.", "### 3a.8 Maps\n\nMaps exist.\n\n*Needs:* §3a.7.\n"),
+    "letter part": ("## Layer 7: tori\n\n### 7.T.9 Tori\n\nTori exist.\n\n*Needs:* Mathlib.\n",
+                    "*Needs:* Mathlib.", "### 7.T.10 Knots\n\nKnots exist.\n\n*Needs:* §7.T.9.\n"),
+    "short-label layer": ("## B4. Approximation\n\n### 4.2 Nets\n\nNets exist.\n\n*Needs:* Mathlib.\n\n## B5. More\n",
+                          "*Needs:* Mathlib.", "### 4.3 Filters\n\nFilters exist.\n\n*Needs:* §4.2.\n"),
+    "short-label layer with a colon": ("## M0.3: prices\n\n### 3.3 Prices\n\nPrices exist.\n\n*Needs:* Mathlib.\n",
+                                       "*Needs:* Mathlib.", "### 3.4 Calls\n\nCalls exist.\n\n*Needs:* §3.3.\n"),
+    "numbered layer": ("## 1. The field\n\n### 1.6 Fields\n\nFields exist.\n\n*Needs:* Mathlib.\n\n## 2. More\n",
+                       "*Needs:* Mathlib.", "### 1.7 Rings\n\nRings exist.\n\n*Needs:* §1.6.\n"),
+    "a label with its statement": ("## Layer 3: maps\n\n**3.7 Maps.** Maps exist. *Needs:* Mathlib.\n\n### Examples\n",
+                                   "**3.7 Maps.** Maps exist. *Needs:* Mathlib.",
+                                   "**3.8 Germs.** Germs exist. *Needs:* §3.7.\n"),
+    "a section-sign label with no title": ("## Layer 7: delta\n\n**§7.26.** Deltas exist.\n\n*Needs:* Mathlib.\n",
+                                           "*Needs:* Mathlib.", "**§7.27.** Lifts exist.\n\n*Needs:* §7.26.\n"),
+    "bulleted labels": ("## Layer 0: forms\n\n- **0.4 Wedges.** Wedges exist.\n  *Needs:* Mathlib.\n\nProse.\n",
+                        "  *Needs:* Mathlib.", "- **0.5 Stars.** Stars exist.\n  *Needs:* §0.4.\n"),
+    "numbering across layers": ("## Layer 1: a\n\n### 0.1 A\n\nA.\n\n*Needs:* Mathlib.\n\n## Layer 2: b\n\n### 0.2 B\n\n"
+                                "B.\n\n*Needs:* §0.1.\n", "*Needs:* Mathlib.", "### 0.3 C\n\nC.\n\n*Needs:* §0.1.\n"),
+    "list items under a layer heading are no ids": (
+        "## Layer 1: steps\n\n" + "".join(f"{k}. Step {k}.\n" for k in range(1, 13)) + "\n### 1.1 Steps\n\nSteps.\n\n"
+        "*Needs:* Mathlib.\n", "*Needs:* Mathlib.", "### 1.2 Walks\n\nWalks.\n\n*Needs:* §1.1.\n"),
+    "a layer of titled units": ("## Layer 1: tools\n\n### Hammers\n\nHammers exist.\n\n*Needs:* Mathlib.\n\n### Examples\n",
+                                "*Needs:* Mathlib.", "### Chisels\n\nChisels exist.\n\n*Needs:* Hammers.\n"),
+    "a layer with no unit": ("## Layer 1: prose\n\nThe layer is one paragraph.\n\n### Examples\n\nNone.\n",
+                             "The layer is one paragraph.", "### Saws\n\nSaws exist.\n\n*Needs:* this layer.\n"),
+    "a README with no layer": ("# Roadmap: g\n\n## G.1 Points\n\nPoints.\n\n*Needs:* Mathlib.\n\n## References\n",
+                               "*Needs:* Mathlib.", "## G.2 Lines\n\nLines.\n\n*Needs:* §G.1.\n"),
+}
+
+
+@pytest.mark.parametrize("style", sorted(STYLES))
+def test_an_addition_in_the_suppliers_own_numbering_is_taken(style):
+    old, after, unit = STYLES[style]
+    new = old.replace(after + "\n", after + "\n\n" + unit, 1)
+    found = additions.supplier_addition("Clocks", old, new)
+    first = additions._items(unit.split("\n")[:1])[0]
+    assert found.ok and found.ids == [first.id or first.title], (style, found.problems)
+
+
+def test_an_addition_out_of_the_suppliers_style_is_refused():
+    old, after, unit = STYLES["zero-padded layer"]
+    assert "numbered R7.3.20, not R07.3.20" in additions.supplier_addition(
+        "Clocks", old, old.replace(after + "\n", after + "\n\n" + unit.replace("R07.3.20", "R7.3.20"))).problems[0]
+    old, after, unit = STYLES["numbering across layers"]
+    assert "numbered 0.2, not 0.3" in additions.supplier_addition(
+        "Clocks", old, old.replace(after + "\n", after + "\n\n" + unit.replace("0.3", "0.2"))).problems[0]
+    old, after, unit = STYLES["a layer of titled units"]
+    problems = additions.supplier_addition("Clocks", old, old.replace(after + "\n", after + "\n\n" + unit.replace(
+        "Chisels", "Hammers", 1))).problems
+    assert problems == ["README.md: the added unit `Hammers` has a title the README has already: a unit with no id is "
+                        "identified by its title"]
+    old, after, unit = STYLES["a section-sign label with no title"]
+    assert "writes its id without `§`" in additions.supplier_addition(
+        "Clocks", old, old.replace(after + "\n", after + "\n\n" + unit.replace("§7.27", "7.27"))).problems[0]
+
+
+# Changes that are not additions, though each adds a unit at the end of a layer.
+NOT_ADDITIONS = {
+    "a new section after the unit": (with_cog(unit=COG + "## Scope, revised\n\nThe scope grows.\n\n"), "added after the new unit 1.3"),
+    "an unnumbered section after the unit": (with_cog(unit=COG + "### Corrections\n\nA correction.\n\n"),
+                                             "added after the new unit 1.3"),
+    "a bold label in a layer of headings": (with_cog(unit="**1.3 Cogs.** Every sprocket carries a cog. *Needs:* §1.2.\n\n"),
+                                            "is one of bold labels, and the units"),
+    "a deeper heading": (with_cog(unit=COG.replace("### 1.3", "#### 1.3")), "is one of `####` headings, and the units"),
+    "a heading with no id": (with_cog(unit=COG.replace("### 1.3 Cogs", "### Cogs")), "a heading with no id"),
+    "a contents line after the first layer": (WIDGETS.replace("Mathlib only.\n", "Mathlib only.\n\n- [Cogs](#13-cogs)\n"),
+                                              "added to the supplier's list of suppliers"),
+    "a line inside a unit": (WIDGETS.replace("Every widget has a unique sprocket.\n",
+                                             "Every widget has a unique sprocket.\n- Clocks uses this.\n"),
+                             "added lines outside a new unit"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_ADDITIONS))
+def test_a_change_that_is_not_an_addition_is_refused(case):
+    text, why = NOT_ADDITIONS[case]
+    found = additions.supplier_addition("Clocks", WIDGETS, text)
+    assert not found.ok and any(why in p for p in found.problems), (case, found.problems)
+
+
+def test_a_label_unit_in_a_layer_of_labels_and_a_heading_there():
+    old = "## Layer 3: maps\n\n**3.7 Maps.** Maps exist. *Needs:* Mathlib.\n\n### Examples\n"
+    heading = old.replace("\n\n### Examples", "\n\n### 3.8 Germs\n\nGerms exist.\n\n*Needs:* §3.7.\n\n### Examples")
+    assert "is one of `###` headings, and the units of `Layer 3: maps` are bold labels" in \
+        additions.supplier_addition("Clocks", old, heading).problems[0]
+    consumed = ("## Layer 1: x\n\n### 1.1 Jordan's theorem, consumed\n\nUsed as given.\n\n*Needs:* Mathlib.\n\n"
+                "## Downstream consumers\n\n- Clocks.\n")
+    inside = consumed.replace("Used as given.\n", "Used as given.\n- Sundials uses this.\n")
+    assert not additions.supplier_addition("Sundials", consumed, inside).ok
+    listed = consumed.replace("- Clocks.\n", "- Clocks.\n- Sundials.\n")
+    assert additions.supplier_addition("Sundials", consumed, listed).consumers == 1
+
+
+LEAN_NOT_ADDITIONS = {
+    "a variable and an include before the theorems": (
+        WIDGETS_LEAN.replace("/-- Widgets. -/", "variable (h : False)\ninclude h\n\n/-- Widgets. -/"), "in the middle of the file"),
+    "a namespace closed and opened": (WIDGETS_LEAN + "\nend Widgets\n\nnamespace Gears\n" + COG_DECLARATION, "`end` added"),
+    "an axiom": (WIDGETS_LEAN + "\naxiom cog_axiom : False\n", "`axiom` added"),
+    "a set_option after a declaration": (WIDGETS_LEAN + COG_DECLARATION + "\nset_option maxHeartbeats 0\n", "`set_option` added"),
+    "an attribute after a declaration": (WIDGETS_LEAN + COG_DECLARATION + "\nattribute [simp] sprocket_cog\n", "`attribute` added"),
+    "a macro": (WIDGETS_LEAN + "\nmacro \"cog\" : tactic => `(tactic| trivial)\n", "`macro` added"),
+    "a notation": (WIDGETS_LEAN + "\nnotation \"⊙\" => True\n", "`notation` added"),
+    "an import below the header": (WIDGETS_LEAN + "\npublic import Mathlib.Data.Fintype.Card\n", "an import added outside"),
+    "a sorry'd definition": (WIDGETS_LEAN + "\n/-- The cog count. -/\ndef cogCount : Nat := sorry\n", "sorry-data"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LEAN_NOT_ADDITIONS))
+def test_a_lean_change_that_is_not_an_addition_is_refused(case):
+    lean, why = LEAN_NOT_ADDITIONS[case]
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), WIDGETS_LEAN, lean, folder="Widgets")
+    assert not found.ok and any(why in p for p in found.problems), (case, found.problems)
+
+
+def test_declarations_at_the_end_of_a_namespace_are_an_addition():
+    lean = WIDGETS_LEAN + "\nnamespace Widgets\n\ntheorem two (n : Nat) : n * 1 = n := by simp\n\nend Widgets\n"
+    inside = lean.replace("\nend Widgets", "\ntheorem three (n : Nat) : 1 * n = n := by simp\n\nend Widgets")
+    assert additions.lean_addition_problems(lean, inside) == []
+    before = lean.replace("theorem two", "theorem three (n : Nat) : 1 * n = n := by simp\n\ntheorem two")
+    assert "in the middle of the file" in additions.lean_addition_problems(lean, before)[0]
+
+
+# What an author writes after the layer's last unit is read in the supplier's own terms.
+TREES = """# Roadmap: trees
+
+**Summary.** Trees and their rings.
+
+## Layer 3: Rings
+
+### 3.1 Rings
+
+A ring is a circle of a trunk.
+
+*Needs:* Mathlib.
+
+### 3.2 Bark
+
+Every ring has bark. See Theorem 3.3 of Abc90.
+
+*Needs:* §3.1.
+
+### 3.5–3.6 Knots
+
+Knots and burls.
+
+*Needs:* §3.2.
+
+### Examples
+
+An oak.
+
+## References
+
+- **Abc90**: A. Author, *Trees*, Theorem 3.4.
+"""
+
+
+def test_an_id_is_taken_only_when_a_heading_or_a_label_opens_with_it():
+    o = additions.outline(TREES)
+    assert additions.next_ids(o, o.layers[0], 3) == ["3.3", "3.4", "3.7"]   # 3.5 and 3.6 open a range
+    assert "3.3" not in o.taken() and {"3.5", "3.6"} <= o.taken()
+    # a label that holds an id of another shape is no range of this numbering
+    o = additions.outline("## Layer 2: x\n\n### 2.10 a\n\n- **`2.10-2.0.2-5-10`** a group label\n")
+    assert additions.next_ids(o, o.layers[0]) == ["2.11"]
+
+
+def test_a_lettered_id_is_refused_while_the_plain_one_is_free_and_named():
+    old = "## Layer 2: x\n\n### 2.11 Last\n\nText.\n\n*Needs:* Mathlib.\n\n## Layer 3: y\n\n### 3.1 First\n\nText.\n"
+    lettered = old.replace("\n\n## Layer 3", "\n\n### 2.11a Next\n\nMore.\n\n*Needs:* §2.11.\n\n## Layer 3")
+    assert additions.supplier_addition("Clocks", old, lettered).problems == [
+        "README.md: the added unit 2.11a of `Layer 2: x` carries a lettered id, and 2.12, the next plain id there, is "
+        "free: number it 2.12"]
+    assert additions.supplier_addition("Clocks", old, lettered.replace("2.11a Next", "2.12 Next")).ok
+    # when the plain id after the last unit is taken (the numbering goes on in a later layer), either is taken
+    runs_on = old.replace("### 3.1 First", "### 2.12 First")
+    for uid in ("2.11a", "2.13"):
+        new = runs_on.replace("\n\n## Layer 3", f"\n\n### {uid} Next\n\nMore.\n\n*Needs:* §2.11.\n\n## Layer 3")
+        assert additions.supplier_addition("Clocks", runs_on, new).ok, uid
+
+
+MIXED = """## Layer 5: series
+
+### 5.5 Level series
+
+Level series exist.
+
+**5.5.1 A remark on levels.** Part of 5.5.
+
+**5.6 Integration.** Integrals exist. *Needs:* §5.5.
+
+**5.7 The scheme.** Schemes exist. *Needs:* §5.6.
+
+**Checks.**
+
+- A check of 5.7.
+
+### Examples
+
+None.
+"""
+UNIT_58 = "**5.8 Exponentials.** Exponentials exist. *Needs:* §5.7.\n"
+
+
+def test_a_mixed_layer_takes_the_form_of_its_last_unit_by_position():
+    o = additions.outline(MIXED)
+    assert [(u.id, u.kind) for u in o.layers[0].units] == [("5.5", "h3"), ("5.6", "label"), ("5.7", "label")]
+    assert o.layers[0].form == ("label", "", "")
+    new = MIXED.replace("### Examples", UNIT_58 + "\n### Examples")
+    found = additions.supplier_addition("Clocks", MIXED, new)
+    assert found.ok and found.ids == ["5.8"]
+    heading = MIXED.replace("### Examples", "### 5.8 Exponentials\n\nExponentials exist.\n\n*Needs:* §5.7.\n\n### Examples")
+    assert "is one of `###` headings, and the units of `Layer 5: series` are bold labels" in \
+        additions.supplier_addition("Clocks", MIXED, heading).problems[0]
+
+
+def test_parts_of_a_unit_and_lines_of_a_paragraph_are_no_units_and_a_rule_closes_the_layer():
+    lettered = "## Layer 0: x\n\n### 0.34 Zeros\n\nText.\n\n**§0.34a Characters.** Part.\n\n**§0.34b Mass.** Part.\n"
+    assert [u.id for u in additions.outline(lettered).layers[0].units] == ["0.34"]
+    wrapped = "## Layer 6: x\n\n### 6.3 Pairs\n\nText citing Widgets\n**§6.4**, and Gears §1.1.\n"
+    assert [u.id for u in additions.outline(wrapped).layers[0].units] == ["6.3"]
+    ruled = "## Layer 9: x\n\n### 9.3 A\n\nText.\n\n*Needs:* Mathlib.\n\n---\n\n## Layer 10: y\n"
+    unit = "### 9.4 B\n\nMore.\n\n*Needs:* §9.3.\n\n"
+    assert additions.supplier_addition("Clocks", ruled, ruled.replace("---", unit + "---")).ok
+    assert "stands after line 9 of `Layer 9: x` (`---`)" in additions.supplier_addition(
+        "Clocks", ruled, ruled.replace("---\n", "---\n\n" + unit)).problems[0]
+
+
+def test_a_label_that_carries_its_id_alone_is_recorded_by_the_phrase_after_it(tmp_path):
+    hairy = "## Layer 11: spheres\n\n- **11.2** Combing. A sphere has no combing.\n  *Needs:* Mathlib.\n"
+    unit = "- **11.3** Sundial comparison. Sundials compare.\n  *Needs:* 11.2.\n"
+    record = {"slug": "dial", "supplier": "Widgets", "layer": "Layer 11: spheres", "id": "11.3",
+              "title": "Sundial comparison"}
+    readme = CLOCKS.replace("Widgets §1.3", "Widgets §11.3")
+    pkg, active = package_tree(tmp_path, readme, [record], {"dial.md": unit}, [], supplier=hairy, lean=None)
+    assert additions.package_problems(pkg, "Clocks", None, active) == []
+    assert additions.write_package(pkg, "Clocks", active)[0] == ["Widgets/README.md"]
+    assert additions.worktree_record_problems([record], "Clocks", readme, active) == []
+
+
+def test_the_ports_record_check_finds_the_unit_by_its_own_title(tmp_path):
+    active = tmp_path / "TauCetiRoadmap"
+    (active / "Widgets").mkdir(parents=True)
+    supplier = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.3 Comparison"))
+    (active / "Widgets" / "README.md").write_text(supplier.replace("### Examples", COG.replace(
+        "### 1.3 Cogs", "### 1.4 Sundial comparison") + "### Examples"))
+    record = {**COG_RECORD, "id": "1.4", "title": "Sundial comparison"}
+    assert additions.worktree_record_problems([record], "Clocks", CLOCKS.replace("§1.3", "§1.4"), active) == []
+
+
+LABELLED = """### Layer 2: torsion
+
+- **The structure of torsion.** Over a closed field the torsion is a product.
+
+  **Checks.**
+
+  - Two points.
+
+- **The pairing.** A pairing on torsion.
+
+#### Examples
+
+- **Torsion is finite.** A count.
+
+### Layer 3: fields
+"""
+
+
+def test_a_layer_of_titled_labels_takes_a_label_with_a_fresh_title():
+    o = additions.outline(LABELLED)
+    assert [(u.title, u.kind) for u in o.layers[0].units] == [("The structure of torsion", "bullet"),
+                                                              ("The pairing", "bullet")]
+    new = LABELLED.replace("#### Examples", "- **The dual pairing.** A dual pairing on torsion.\n  *Needs:* the "
+                           "pairing.\n\n#### Examples")
+    found = additions.supplier_addition("Clocks", LABELLED, new)
+    assert found.ok and found.ids == ["The dual pairing"]
+    again = new.replace("The dual pairing.", "The pairing.")
+    assert "has a title the README has already" in additions.supplier_addition("Clocks", LABELLED, again).problems[0]
+    heading = LABELLED.replace("#### Examples", "#### The dual pairing\n\nA dual pairing.\n\n*Needs:* x.\n\n#### Examples")
+    assert not additions.supplier_addition("Clocks", LABELLED, heading).ok
+
+
+def test_a_blank_line_or_a_deeper_heading_is_no_part_of_an_addition():
+    blank = WIDGETS.replace("The trivial widget.\n", "The trivial widget.\n\n")
+    assert additions.supplier_addition("Clocks", WIDGETS, with_cog(blank)).problems == [
+        "README.md line 39: a blank line added between lines 30 and 32 of the supplier (an addition adds whole new "
+        "units; a blank line elsewhere changes the old text)"]
+    # a deeper heading inside a new unit, in a supplier whose units hold none
+    deeper = with_cog(unit=COG + "#### Corrections\n\nA correction.\n\n")
+    assert "holds a `####` heading (`Corrections`), and no unit of the supplier holds one" in \
+        additions.supplier_addition("Clocks", WIDGETS, deeper).problems[0]
+    checks = WIDGETS.replace("*Needs:* §1.1.\n", "*Needs:* §1.1.\n\n#### Checks\n\nOne sprocket.\n")
+    with_checks = with_cog(checks, unit=COG + "#### Checks\n\nOne cog.\n\n")
+    assert additions.supplier_addition("Clocks", checks, with_checks).ok
+
+
+def test_the_references_and_the_consumers_take_one_entry_each():
+    refs = WIDGETS + "\n## References\n\n- **Abc90**: A. Author, *Widgets*.\n"
+    cited = with_cog(refs, unit=COG.replace("Abc90 Theorem 2.7", "Xyz12 Theorem 1"))
+    entry = cited + "- **Xyz12**: B. Author, *Cogs*,\n  a long title.\n"
+    found = additions.supplier_addition("Clocks", refs, entry)
+    assert found.ok and found.references == 1
+    assert "names a source no new unit cites" in additions.supplier_addition(
+        "Clocks", refs, with_cog(refs) + "- **Xyz12**: B. Author, *Cogs*.\n").problems[0]
+    assert "is in the list already" in additions.supplier_addition(
+        "Clocks", refs, with_cog(refs) + "- **Abc90**: A. Author, again.\n").problems[0]
+    assert "it is no new entry" in additions.supplier_addition(
+        "Clocks", refs, cited.replace("*Widgets*.\n", "*Widgets*.\n  and a second line.\n")).problems[0]
+    # one sentence or entry per consumer roadmap in the consumers, which may wrap over lines
+    wrapped = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials uses §1.3 for its\n"
+                                                           "  cogs.\n")
+    assert additions.supplier_addition("Sundials", WIDGETS, wrapped).consumers == 1
+    assert additions.supplier_addition("Sundials", WIDGETS, wrapped).ok
+    two = wrapped.replace("  cogs.\n", "  cogs.\n- Moondials uses §1.3.\n")
+    found = additions.supplier_addition("", WIDGETS, two)       # a change for two consumers, by hand
+    assert found.ok and found.consumers == 2
+    assert additions.supplier_addition("Sundials", WIDGETS, two).problems == [
+        "README.md line 59: added to the downstream consumers, and it does not name Sundials: `- Moondials uses §1.3.`"]
+    twice = wrapped.replace("  cogs.\n", "  cogs.\n- Sundials also uses §1.2.\n")
+    assert additions.supplier_addition("", WIDGETS, twice).problems == [
+        "README.md: 2 entries or sentences added to the downstream consumers for Sundials (lines 57, 59): one for "
+        "each consumer roadmap"]
+
+
+def test_a_new_unit_owes_the_needs_line_of_its_layer_and_no_other_labelled_line():
+    old = ("## Layer 1: a\n\n### 1.1 A\n\nA.\n\n*Prerequisites:* Mathlib.\n\n*Source:* Abc90.\n\n"
+           "*In Tau Ceti:* `TauCeti.A`.\n\n### 1.2 B\n\nB.\n\n*Prerequisites:* §1.1.\n\n*Source:* Abc91.\n\n"
+           "*In Tau Ceti:* `TauCeti.B`.\n\n## Layer 2: b\n\n### 2.1 C\n\nC.\n\n*Needs:* §1.1.\n\n*Lean:* one.\n\n"
+           "### 2.2 E\n\nE.\n\n*Needs:* §2.1.\n\n*Lean:* two.\n")
+    # a unit with its needs line only: no Source line, no record line (`*In Tau Ceti:*`, `*Lean:*`) is demanded
+    new = old.replace("*In Tau Ceti:* `TauCeti.B`.\n", "*In Tau Ceti:* `TauCeti.B`.\n\n### 1.3 D\n\nD.\n\n"
+                      "*Prerequisites:* §1.2.\n")
+    assert additions.supplier_addition("Clocks", old, new).ok
+    second = old + "\n### 2.3 F\n\nF.\n\n*Needs:* §2.2.\n"
+    assert additions.supplier_addition("Clocks", old, second).ok
+    # the needs line takes the label its layer writes
+    assert additions.supplier_addition("Clocks", old, new.replace("*Prerequisites:* §1.2.", "*Needs:* §1.2.")).problems \
+        == ["README.md: the added unit 1.3 writes its needs line with another label than `*Prerequisites:*`, which the "
+            "units around it write"]
+    assert additions.supplier_addition("Clocks", old, new.replace("\n\n*Prerequisites:* §1.2.", "")).problems == [
+        "README.md: the added unit 1.3 has no `*Prerequisites:*` line"]
+
+
+def test_repeated_and_reworded_layer_headings_are_found():
+    worked = ("## Layer A: a\n\n### PA-A01 One\n\nOne.\n\n*Needs:* Mathlib.\n\n## Worked examples\n\n"
+              "### Layer A: a\n\nAcceptance.\n")
+    assert [x.start for x in additions.outline(worked).layers] == [0]
+    unit = "### PA-A02 Two\n\nTwo.\n\n*Needs:* §PA-A01.\n"
+    applied = additions.apply_addition(worked, "Layer A: a", unit)
+    assert applied.unit.id == "PA-A02" and not applied.problems
+    # main reworded the layer's heading since the package was written: the same identifier finds it
+    reworded = WIDGETS.replace("## Layer 1: Basic widgets", "## Layer 1: Basic widgets and their sprockets")
+    applied = additions.apply_addition(reworded, "Layer 1: Basic widgets", COG)
+    assert applied.unit.id == "1.3" and applied.inserted
+    assert additions.find_layer(additions.outline(reworded), "Layer 4: Escapements")[0] is None
+    # a heading of the layer's apparatus, whatever follows its name, is no unit
+    assert all(additions.is_house(t) for t in ("Examples (C5.1–C5.2)", "Examples and quotient-choice Checks",
+                                                "Ownership boundaries", "Scope and ownership"))
+    assert not any(additions.is_house(t) for t in ("Exampled widgets", "Checksum maps", "Sourced cogs"))
+
+
+def test_apply_refuses_a_text_that_is_no_unit_of_its_layer():
+    for text, why in (("#### Pawls\n\nPawls.\n\n*Needs:* §1.2.\n", "is one of `####` headings"),
+                      ("### Pawls\n\nPawls.\n\n*Needs:* §1.2.\n", "carries no id"),
+                      ("**1.3 Pawls.** Pawls. *Needs:* §1.2.\n", "is one of bold labels")):
+        applied = additions.apply_addition(WIDGETS, "Layer 1: Basic widgets", text, where="unit")
+        assert applied.unit is None and applied.readme == WIDGETS and why in applied.problems[0], (text, applied)
+    # of the layer's form, and yet no unit once inserted: a label that heads a part of a statement
+    applied = additions.apply_addition(LABELLED, "Layer 2: torsion", "- **Checks.** Two points.\n", where="unit")
+    assert applied.unit is None and applied.readme == LABELLED and applied.problems == [
+        "unit: inserted at the end of `Layer 2: torsion`, the text is not read as a unit of that layer (a unit there is "
+        "one of bold labels in `-` list items with a title and no id)"]
+
+
+def test_a_cited_id_of_another_style_names_the_free_one():
+    pawl = COG.replace("### 1.3 Cogs", "### 1.2 Pawls")
+    applied = additions.apply_addition(WIDGETS, "Layer 1: Basic widgets", pawl)
+    assert applied.ids == {"1.2": "1.3"}
+
+
+def test_a_citation_is_read_in_every_form_the_roadmaps_write_it():
+    text = ("Widgets\n§1.1; Widgets Layer 1 §1.2; Widgets (§1.3, and Widgets — §1.4; Widgets: §1.5; "
+            "Widgets Layer 2, §2.1; Widgets’s §2.2. Widgets\n\n§9.9 is another paragraph.")
+    assert [i for _s, _e, i in additions.cited_ids(text, "Widgets")] == ["1.1", "1.2", "1.3", "1.4", "1.5", "2.1", "2.2"]
+    assert additions.rewrite_citations(text, "Widgets", {"1.1": "1.6", "1.4": "1.7"}).startswith(
+        "Widgets\n§1.6; Widgets Layer 1 §1.2; Widgets (§1.3, and Widgets — §1.7;")
+    # the table of supplier citations reads the whole Needs clause, and only the roadmaps there are
+    readme = CLOCKS.replace("*Needs:* Widgets §1.3.", "*Needs:* Mathlib `Nat`; Stacks §01AB;\nWidgets (§1.3).")
+    assert additions.citing_units(None, readme, "Clocks") == [("1.1", ["Stacks", "Widgets"])]
+    assert additions.citing_units(None, readme, "Clocks", {"Widgets", "Clocks"}) == [("1.1", ["Widgets"])]
+
+
+INDENTED = {
+    "an axiom": "  axiom cog_axiom : False\n",
+    "a variable and an include": "  variable (h : False)\n  include h\n",
+    "an attribute": "   attribute [simp] sprocket_cog\n",
+    "an open, a notation and a macro": "  open Nat\n  notation \"⊙\" => True\n",
+    "an end and a namespace": "  end Widgets\n  namespace Gears\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(INDENTED))
+def test_an_indented_command_after_a_declaration_is_no_addition(case):
+    lean = WIDGETS_LEAN + COG_DECLARATION + INDENTED[case]
+    found = additions.supplier_addition("Clocks", WIDGETS, with_cog(), WIDGETS_LEAN, lean, folder="Widgets")
+    assert any("added: an addition to Suggested.lean" in p for p in found.problems), (case, found.problems)
+
+
+def test_an_open_in_inside_a_proof_is_part_of_the_declaration():
+    proof = "\n/-- Cogs. -/\ntheorem sprocket_cog (n : Nat) : n + 0 = n := by\n  open Nat in\n  simp\n"
+    assert additions.lean_addition_problems(WIDGETS_LEAN, WIDGETS_LEAN + proof) == []
+
+
+def test_a_gap_entry_swapped_for_another_counts_and_a_fenced_one_does_not():
+    old = CLOCKS + "\nWhat Widgets must provide (the gear contract): gears for every clock.\n"
+    swapped = CLOCKS + "\nWhat Widgets must provide (the gear contract): a cog on every sprocket of a widget.\n"
+    assert [g.key for g in additions.new_gaps(old, swapped)[0]] == ["What Widgets must provide #1"]
+    reworded = CLOCKS + "\nWhat Widgets must provide (the gear contract): gears, meshing,\nfor every clock face.\n"
+    assert additions.new_gaps(old, reworded)[0] == []
+    fenced = CLOCKS + "\n```text\n*Needs:* Widgets §1 (gap:example)\n```\n"
+    assert additions.readme_gaps(fenced) == []
+
+
+def test_a_scope_finding_that_says_must_provide_may_be_left_not_actionable():
+    scope = ("## R01 (P2) — the scope is too wide\n\nThe README must provide its scope in one sentence; Widgets "
+             "states the rest.\n")
+    placement = "## R01 (P2) — not actionable in this package: a scope change\n\nx\n"
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", scope)], placement, {"Widgets", "Clocks"}, "Clocks") == []
+    named = scope.replace("The README must provide", "Widgets must provide")
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", named)], placement, {"Widgets", "Clocks"}, "Clocks")
+
+
+# --- 2. the gate ------------------------------------------------------------------------------------------
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout
+
+
+def commit(root: Path, files: dict, message: str) -> None:
+    for rel, text in files.items():
+        if text is None:
+            (root / rel).unlink()
+            continue
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", message)
+
+
+CLOCKS = """# Roadmap: clocks
+
+## Layer 1: Clocks
+
+### 1.1 Clock faces
+
+A clock face is a widget with twelve cogs.
+
+*Needs:* Widgets §1.3.
+"""
+
+
+def content_tree(tmp_path, main_clocks: str | None, branch: dict, folder: str = "TauCetiRoadmap/Clocks") -> Path:
+    """A content repository whose main has the roadmap Widgets (and Clocks, when given), and a branch
+    checked out on top of it with `branch` written."""
+    root = tmp_path / "content"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    files = {"TauCetiRoadmap/Widgets/README.md": WIDGETS, "TauCetiRoadmap/Widgets/Suggested.lean": WIDGETS_LEAN,
+             "TauCetiRoadmap/Widgets/metadata.toml": 'topic = "math.GR"\n'}
+    if main_clocks is not None:
+        files |= {f"{folder}/README.md": main_clocks, f"{folder}/Suggested.lean": "import Mathlib\n",
+                  f"{folder}/metadata.toml": 'topic = "math.GR"\n'}
+    commit(root, files, "main")
+    git(root, "checkout", "-q", "-b", "roadmap/clocks")
+    commit(root, {"TauCetiRoadmap/Clocks/Suggested.lean": "import Mathlib\n",
+                  "TauCetiRoadmap/Clocks/metadata.toml": 'topic = "math.GR"\n', **branch}, "clocks")
+    return root
+
+
+def gate(root: Path, mode: str, build: str = "") -> gates.GateResult:
+    return gates.run_gate(root, "Clocks", replace(gates.GateOptions(), supplier_gaps=mode), base="main", build_cmd=build)
+
+
+@needs_git
+def test_the_gate_takes_a_supplier_addition_as_no_outside_folder_hit_and_lists_it(tmp_path, monkeypatch):
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Clocks/README.md": CLOCKS,
+                                         "TauCetiRoadmap/Widgets/README.md": with_cog()})
+    result = gate(root, "add")
+    assert result.counts["outside-folder"] == 0 and result.additions == ["Widgets"] and result.counts["gaps"] == 0
+    assert result.to_dict()["additions"] == ["Widgets"]
+    contract = gate(root, "contract")
+    assert contract.details["outside-folder"] == ["TauCetiRoadmap/Widgets/README.md"] and not contract.additions
+    assert "gaps" not in contract.counts and "additions" not in contract.to_dict()
+    # an addition that touches the supplier's Lean file builds that file and its importers with the roadmap's
+    commit(root, {"TauCetiRoadmap/Widgets/Suggested.lean": WIDGETS_LEAN + COG_DECLARATION,
+                  "TauCetiRoadmap/Sundials/Suggested.lean": "import TauCetiRoadmap.Widgets.Suggested\n"}, "lean")
+    built = []
+    monkeypatch.setattr(gates, "build_problems", lambda wt, command, timeout=0, folder="": built.append(command) or [])
+    result = gate(root, "add", build="lake build {module}")
+    assert result.additions == ["Widgets"] and built == [
+        "lake build TauCetiRoadmap.Clocks.Suggested TauCetiRoadmap.Widgets.Suggested TauCetiRoadmap.Sundials.Suggested"]
+
+
+@needs_git
+def test_a_change_to_another_folder_that_is_not_additive_stays_a_hit_with_its_reason(tmp_path):
+    changed = with_cog().replace("Two sprockets mesh in a gear.", "Two sprockets mesh.")
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Clocks/README.md": CLOCKS,
+                                         "TauCetiRoadmap/Widgets/README.md": changed,
+                                         "TauCetiRoadmap/Widgets/metadata.toml": 'topic = "math.RT"\n'})
+    result = gate(root, "add")
+    assert result.counts["outside-folder"] == 2 and not result.additions
+    assert result.details["outside-folder"][0] == ("TauCetiRoadmap/Widgets/README.md: not a supplier addition "
+                                                   "(TauCetiRoadmap/Widgets/metadata.toml: changed (a supplier "
+                                                   "addition changes only README.md and Suggested.lean))")
+    # the allowance for the other folders a pull request carries is unchanged
+    opts = replace(gates.GateOptions(), supplier_gaps="add", outside_folder_allow=[r"^TauCetiRoadmap/Widgets/"])
+    assert gates.run_gate(root, "Clocks", opts, base="main").counts["outside-folder"] == 0
+
+
+@needs_git
+def test_the_gate_counts_the_gaps_a_change_introduces_and_notes_the_inherited_ones(tmp_path):
+    old = CLOCKS + "\n*Needs:* Widgets §1 (gap:old-cog).\n"
+    new = old + "\nWhat Widgets must provide (gap:new-cog): a cog on every sprocket.\n\n" \
+                "## Exact supplier contracts\n\n### Supplier gaps\n\nThe gaps below are open.\n\n- A gear train for every clock.\n"
+    root = content_tree(tmp_path, old, {"TauCetiRoadmap/Clocks/README.md": new})
+    result = gate(root, "add")
+    assert result.counts["gaps"] == 2 and gates.rule_kind("gaps") == gates.SUBSTANCE
+    assert [h.text for h in result.details["gaps"]] == [
+        "a supplier gap this change introduces: What Widgets must provide (gap:new-cog): a cog on every sprocket.",
+        "a supplier gap this change introduces: - A gear train for every clock."]
+    assert "1 supplier gap inherited from main: gap:old-cog" in result.notes
+    assert "gaps" not in gate(root, "contract").counts
+    # a new roadmap (no README on the base) fails for every gap it names
+    (tmp_path / "new").mkdir()
+    fresh = content_tree(tmp_path / "new", None, {"TauCetiRoadmap/Clocks/README.md": new})
+    assert gate(fresh, "add").counts["gaps"] == 3
+
+
+@needs_git
+def test_a_moved_folder_and_a_reworded_contract_inherit_their_gaps(tmp_path):
+    old = CLOCKS + "\nWhat Widgets must provide (the gear contract): gears for every clock.\n"
+    reworded = CLOCKS + "\nWhat Widgets must provide (the gear contract): gears, meshing,\nfor every clock face.\n"
+    root = content_tree(tmp_path, old, {"TauCetiRoadmap/Clocks/README.md": reworded})
+    result = gate(root, "add")
+    assert result.counts["gaps"] == 0 and "1 supplier gap inherited from main: line 11" in result.notes
+    # the folder moves into a family, its README byte for byte
+    (tmp_path / "moved").mkdir()
+    root = content_tree(tmp_path / "moved", old, {}, folder="TauCetiRoadmap/Clocks")
+    commit(root, {"TauCetiRoadmap/Timepieces/Clocks/README.md": old, "TauCetiRoadmap/Clocks/README.md": None,
+                  "TauCetiRoadmap/Timepieces/Clocks/Suggested.lean": "import Mathlib\n",
+                  "TauCetiRoadmap/Clocks/Suggested.lean": None}, "move")
+    opts = replace(gates.GateOptions(), supplier_gaps="add", folder="Timepieces/Clocks")
+    moved = gates.run_gate(root, "Clocks", opts, base="main")
+    assert moved.counts["gaps"] == 0 and "1 supplier gap inherited from main: line 11" in moved.notes
+
+
+# --- 3. the lanes that write ------------------------------------------------------------------------------
+
+def test_a_package_may_write_its_supplier_additions_under_add_only():
+    paths = ["packages/Clocks/additions.json", "packages/Clocks/additions/cog.md", "packages/Clocks/additions/cog.lean"]
+    for job in (new_job("PKG-Clocks"), new_job("FIX-PKG-Clocks~2"), new_job("FIX-RT-Clocks~1", inputs={"board_pr": 3})):
+        allowed = board.allowed_paths(job, "packages", "", True)
+        assert all(p in allowed for p in paths)
+        assert "packages/Clocks/additions/Widgets/README.md" not in allowed
+        assert "packages/Clocks/additions/cog.toml" not in allowed
+        assert "packages/Clocks/additions.json" in board.union_paths([allowed, {"x"}])
+    for job in (new_job("REV-PKG-Clocks"), new_job("DESIGN-Clocks"), new_job("FIX-RT-Clocks~1", inputs={"pr": 9})):
+        assert "packages/Clocks/additions/cog.md" not in board.allowed_paths(job, "packages", "", True)
+
+
+COG_GAP = {"slug": "cog", "supplier": "Widgets", "section": "Layer 1", "needs": "a cog on every sprocket"}
+COG_RECORD = {"slug": "cog", "supplier": "Widgets", "layer": "Layer 1: Basic widgets", "id": "1.3", "title": "Cogs"}
+
+
+def package_tree(root: Path, readme: str, records: list | None, units: dict, plan_gaps: list,
+                 supplier: str = WIDGETS, lean: str | None = WIDGETS_LEAN) -> tuple[Path, Path]:
+    """A content checkout's active directory with Widgets on main, and a board package of Clocks with its
+    README, plan, records (none: no additions.json) and unit files (slug -> text, `<slug>.lean` included)."""
+    content = root / "content" / "TauCetiRoadmap"
+    (content / "Widgets").mkdir(parents=True)
+    (content / "Widgets" / "README.md").write_text(supplier, encoding="utf-8")
+    if lean is not None:
+        (content / "Widgets" / "Suggested.lean").write_text(lean, encoding="utf-8")
+    pkg = root / "board" / "packages" / "Clocks"
+    (pkg / "design").mkdir(parents=True)
+    (pkg / "README.md").write_text(readme, encoding="utf-8")
+    (pkg / "Suggested.lean").write_text("import Mathlib\n", encoding="utf-8")
+    (pkg / "design" / "plan.json").write_text(json.dumps({"roadmap": "Clocks", "gaps": plan_gaps}), encoding="utf-8")
+    if records is not None:
+        (pkg / "additions.json").write_text(json.dumps({"additions": records}), encoding="utf-8")
+    for name, text in units.items():
+        (pkg / "additions").mkdir(exist_ok=True)
+        (pkg / "additions" / name).write_text(text, encoding="utf-8")
+    return pkg, content
+
+
+def test_a_package_realises_every_planned_gap_as_an_addition_and_cites_it(tmp_path):
+    pkg, active = package_tree(tmp_path, CLOCKS, [COG_RECORD], {"cog.md": COG}, [COG_GAP])
+    assert additions.package_problems(pkg, "Clocks", json.loads((pkg / "design/plan.json").read_text()), active) == []
+    ctx, ws = SimpleNamespace(cfg=add_cfg()), SimpleNamespace(content=tmp_path / "content")
+    assert package_lane.addition_problems(ctx, ws, "Clocks", pkg) == []
+    carried, problems = additions.apply_package(pkg, "Clocks", active)
+    assert problems == [] and carried["Widgets"].readme == with_cog(before="### Examples").replace(
+        "*Needs:* §1.2.\n\n### 1.3", "*Needs:* §1.2.\n\n### 1.3")
+
+
+def test_a_package_that_leaves_a_gap_or_misses_an_addition_is_refused(tmp_path):
+    readme = CLOCKS.replace("Widgets §1.3", "Widgets §1 (gap:cog)") + "\nWhat Widgets must provide (gap:gear): a gear.\n"
+    pkg, active = package_tree(tmp_path, readme, None, {}, [COG_GAP, {**COG_GAP, "slug": "gear"}])
+    plan = json.loads((pkg / "design/plan.json").read_text())
+    problems = additions.package_problems(pkg, "Clocks", plan, active)
+    assert problems[0].startswith("README.md line 9: a supplier gap (`gap:cog`)")
+    assert any(p.startswith("README.md line 11: a supplier gap (`gap:gear`)") for p in problems)
+    assert any(p.startswith("additions.json: missing: a package records its supplier additions there") for p in problems)
+    assert "design/plan.json gap cog: no supplier addition and no section of its own: write it as a new section of " \
+           "its supplier (or here) and record it in additions.json" in problems
+
+
+def test_a_package_record_must_match_its_unit_and_the_citation(tmp_path):
+    pkg, active = package_tree(tmp_path, CLOCKS.replace("Widgets §1.3", "Widgets §1.2"),
+                               [COG_RECORD | {"title": "Gear trains"}], {"cog.md": COG, "gear.md": COG}, [COG_GAP])
+    problems = additions.package_problems(pkg, "Clocks", None, active)
+    assert problems == ["additions.json cog: its unit is titled `Cogs`, not `Gear trains`",
+                        "additions.json cog: README.md does not cite `Widgets §1.3`",
+                        "additions/gear.md: no entry of additions.json names it"]
+    # a unit file that holds two units, one of them unrecorded
+    two = COG + "### 1.4 Gear trains\n\nGears form trains.\n\n*Source:* Abc90 Theorem 2.8.\n\n*Needs:* §1.3.\n"
+    pkg, active = package_tree(tmp_path / "two", CLOCKS, [COG_RECORD], {"cog.md": two}, [COG_GAP])
+    assert additions.package_problems(pkg, "Clocks", None, active) == [
+        "additions for Widgets: 2 units added for 1 records (one record, and one file, for each unit)"]
+    # a planned statement stated in the roadmap itself is recorded with the roadmap as its supplier
+    own = CLOCKS + "\n### 1.2 Cogs of a clock\n\nA clock face carries cogs.\n\n*Needs:* §1.1.\n"
+    pkg, active = package_tree(tmp_path / "own", own, [{**COG_RECORD, "supplier": "Clocks", "id": "1.2",
+                                                         "title": "Cogs of a clock"}], {}, [COG_GAP])
+    assert additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active) == []
+    # a supplier that is not a roadmap on main under the active directory gets no addition
+    pkg, active = package_tree(tmp_path / "far", CLOCKS, [{**COG_RECORD, "supplier": "Sundials"}], {"cog.md": COG}, [])
+    assert additions.package_problems(pkg, "Clocks", None, active) == [
+        "additions.json cog: Sundials is not a roadmap on main under the active directory (a completed roadmap, or one "
+        "still in a pull request, takes no addition): state the statement in this roadmap, in a section of its own "
+        "that says where it belongs"]
+    # a layer main does not have
+    pkg, active = package_tree(tmp_path / "gone", CLOCKS, [{**COG_RECORD, "layer": "Layer 9: Escapements"}],
+                               {"cog.md": COG}, [])
+    assert additions.package_problems(pkg, "Clocks", None, active) == [
+        "additions.json cog: the supplier has no layer `Layer 9: Escapements` (an addition joins a layer of the supplier "
+        "as it is on main)"]
+
+
+MOVED_WIDGETS = with_cog(unit=COG.replace("### 1.3 Cogs", "### 1.3 Ratchets").replace("a cog", "a ratchet"))
+
+
+def test_an_addition_follows_the_supplier_when_main_moves(tmp_path):
+    """Main has taken §1.3 since the package was written: the package's check asks for §1.4, and the port, which
+    applies the unit as it is, gives it §1.4 and makes the roadmap's citations follow."""
+    readme = CLOCKS + "\n### 1.2 Hands\n\nHands turn.\n\n*Needs:* Widgets §1.2, §1.3; `Widgets` §1.1.\n"
+    pkg, active = package_tree(tmp_path, readme, [COG_RECORD], {"cog.md": COG, "cog.lean": COG_DECLARATION}, [COG_GAP],
+                               supplier=MOVED_WIDGETS)
+    assert additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active) == [
+        "additions.json cog: its unit carries the id 1.3, and the next free id of `Layer 1: Basic widgets` in Widgets "
+        "on main is 1.4 (1.3 is a section Widgets has already): number the unit 1.4 and cite `Widgets §1.4`"]
+    applied = additions.apply_addition(MOVED_WIDGETS, "Layer 1: Basic widgets", COG, WIDGETS_LEAN, COG_DECLARATION)
+    assert applied.ids == {"1.3": "1.4"} and applied.unit.id == "1.4" and applied.inserted
+    assert additions.supplier_addition("Clocks", MOVED_WIDGETS, applied.readme, WIDGETS_LEAN, applied.lean).ok
+    again = additions.apply_addition(applied.readme, "Layer 1: Basic widgets", COG)
+    assert not again.inserted and again.readme == applied.readme
+    # the port's worktree: the supplier gets the unit, the roadmap's citations follow
+    (active / "Clocks").mkdir()
+    (active / "Clocks" / "README.md").write_text(readme, encoding="utf-8")
+    written, leans, ids, problems = additions.write_package(pkg, "Clocks", active)
+    assert problems == [] and leans == ["Widgets"] and ids == {"Widgets": {"1.3": "1.4"}}
+    assert written == ["Widgets/README.md", "Widgets/Suggested.lean"]
+    assert additions.rewrite_roadmap(active, "Clocks", ids) == ["Clocks/README.md"]
+    cited = (active / "Clocks" / "README.md").read_text()
+    assert "*Needs:* Widgets §1.4." in cited and "Widgets §1.2, §1.4; `Widgets` §1.1." in cited
+    records = additions.read_records(pkg)[0]
+    assert additions.worktree_record_problems(records, "Clocks", cited, active) == []
+    # a unit added under 1.4 while the roadmap still cites §1.3 (on main another statement) is refused
+    assert additions.worktree_record_problems(records, "Clocks", readme, active) == [
+        "additions.json cog: the README does not cite `Widgets §1.4`, the id the unit has there"]
+    # a second application changes nothing
+    assert additions.write_package(pkg, "Clocks", active)[:3] == ([], [], {})
+
+
+def test_the_port_finds_a_record_by_its_title(tmp_path):
+    active = tmp_path / "TauCetiRoadmap"
+    (active / "Widgets").mkdir(parents=True)
+    (active / "Widgets" / "README.md").write_text(WIDGETS, encoding="utf-8")
+    assert additions.worktree_record_problems([COG_RECORD], "Clocks", CLOCKS, active) == [
+        "additions.json cog: Widgets's README in the worktree has no unit titled `Cogs` in `Layer 1: Basic widgets` (the "
+        "package's addition is not applied)"]
+    (active / "Widgets" / "README.md").write_text(with_cog(), encoding="utf-8")
+    assert additions.worktree_record_problems([COG_RECORD], "Clocks", CLOCKS, active) == []
+
+
+def test_citations_are_read_in_lists_and_with_backticked_names():
+    text = "*Needs:* Widgets §1.2, §1.3 and 1.4; `Widgets` §2.1; Widgets §§3.1–3.2. Sundials §1.3."
+    assert [i for _s, _e, i in additions.cited_ids(text, "Widgets")] == ["1.2", "1.3", "1.4", "2.1", "3.1", "3.2"]
+    assert additions.cites(text, "Timepieces/Widgets", "1.4") and not additions.cites(text, "Widgets", "1.5")
+    assert additions.rewrite_citations(text, "Widgets", {"1.3": "1.4", "1.4": "1.5"}) == (
+        "*Needs:* Widgets §1.2, §1.4 and 1.5; `Widgets` §2.1; Widgets §§3.1–3.2. Sundials §1.3.")
+
+
+def test_the_port_description_names_its_supplier_additions_and_carries_the_mode():
+    plain = gates.GateResult("Clocks")
+    added = replace(plain, additions=["Widgets"])
+    before = port_lane.compose_body("Clocks", "s" * 90, "TauCetiRoadmap", "deps", plain, "claude", "m", "PORT-Clocks")
+    after = port_lane.compose_body("Clocks", "s" * 90, "TauCetiRoadmap", "deps", added, "claude", "m", "PORT-Clocks",
+                                   mode="add")
+    assert "Supplier additions" not in before and '"supplier_gaps"' not in before
+    assert "Supplier additions: `TauCetiRoadmap/Widgets` (new sections at the end of a layer" in after
+    assert '{"roadmap": "Clocks", "job": "PORT-Clocks", "supplier_gaps": "add"}' in after
+
+
+def lane_ctx(cfg, tmp_path, **more):
+    return SimpleNamespace(cfg=cfg, agent="claude", model="m", worker_id="w", operator="op", state=tmp_path / "state",
+                           wdir=tmp_path / "wdir", dry_run=False, gh=None, board=FakeBoard(), **more)
+
+
+def workspace(tmp_path, **extra) -> base_lane.Workspace:
+    ws = base_lane.Workspace(job_dir=tmp_path / "job", scratch=tmp_path / "scratch", board=tmp_path / "board",
+                             content=tmp_path / "content", workdir=tmp_path / "work", report=tmp_path / "report.md",
+                             branch="b", extra=dict(extra))
+    for d in (ws.job_dir, ws.scratch, ws.workdir):
+        d.mkdir(parents=True, exist_ok=True)
+    return ws
+
+
+def test_a_package_review_reads_the_supplier_additions_the_package_carries(tmp_path):
+    job = new_job("REV-PKG-Clocks")
+    for mode, carried in (("contract", False), ("add", True)):
+        cfg = add_cfg(mode)
+        ws = workspace(tmp_path / mode)
+        pkg, _active = package_tree(tmp_path / mode, CLOCKS, [COG_RECORD], {"cog.md": COG}, [COG_GAP])
+        files = ReviewLane().files(job, SimpleNamespace(cfg=cfg), ws)
+        assert (str(pkg / "additions" / "cog.md") in files) is carried
+        assert (str(pkg / "additions.json") in files) is carried
+
+
+GAP_REVIEW = ("## R01 (P2) — Clocks §1.1 rests on a cog Widgets does not state\n\nThe `*Needs:*` line names "
+              "`gap:cog`: Widgets must provide a cog on every sprocket.\n")
+
+
+def test_a_fix_may_not_leave_a_gap_not_actionable():
+    report = ("## R01 (P2) — not actionable in this package: it asks Widgets for something\n\nWidgets must state "
+              "it.\n")
+    problems = additions.gap_left_unanswered([("REV-PKG-Clocks", GAP_REVIEW)], report, {"Widgets", "Clocks"}, "Clocks")
+    assert len(problems) == 1 and problems[0].startswith("report: R01 is about a supplier gap and is left to another")
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", GAP_REVIEW)], report, {"Sundials"}, "Clocks") == []
+    applied = "## R01 (P2) — applied\n\nAdded Widgets §1.3 and cited it.\n"
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", GAP_REVIEW)], applied) == []
+    # the gap words are read in the finding itself, not in the answer, and the roadmap's own name is no supplier
+    order = ("## R01 (P2) — Clocks sits above Widgets in the merge order\n\nQuoting `## Exact supplier contracts`: "
+             "Clocks lists Widgets there.\n")
+    placement = "## R01 (P2) — not actionable in this package: a merge-order placement; no supplier gap here\n\nx\n"
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", order)], placement, {"Widgets", "Clocks"}, "Clocks") == []
+    own = "## R01 (P2) — Clocks §1.1 is a gap\n\nThe `gap:cog` of Clocks is to be provided.\n"
+    assert additions.gap_left_unanswered([("REV-PKG-Clocks", own)], report, {"Clocks"}, "Clocks") == []
+    assert fix_lane.problem_rule("additions.json cog: README.md does not cite `Widgets §1.3`", "fetch") == \
+        gates.GATE_RULES["gaps"]
+
+
+def test_the_writing_briefs_explain_the_addition_under_add():
+    def render(lane):
+        return prompts.render(lane, {k: f"<{k}>" for k in prompts.placeholders(lane, mode="add")}, mode="add")
+    for lane in ("package", "fix", "port", "gate", "review", "prreview", "redteam", "redteam-section", "review-web"):
+        text = " ".join(render(lane).split())
+        assert "## Supplier additions, the merge order, and settled findings" in text, lane
+        assert "the next free one in the supplier's own numbering" in text and "never touch an existing line" in text, lane
+        assert "## Declared supplier gaps" not in text, lane
+        assert "A supplier addition is part of the work under review" in text, lane
+    assert "`<PACKAGE>/additions/<slug>.md`" in render("package") and "declare it as a" not in render("package")
+    assert "never marked not actionable" in render("fix") and "completed roadmap" in render("fix")
+    assert "other than a supplier addition" in render("review") and "a change outside the folder." not in render("review")
+    assert "the supplier additions it makes, which are part of it" in render("redteam")
+    design = render("design")
+    assert "its `section` names the layer of the supplier where it goes" in design and "must provide." not in design
+    assert '"conditional_gaps"' not in render("review") and "is not counted" in render("review-web")
+    assert "    Conditional on the announced gaps: `<slug>`" not in render("review-web")
+    assert "The port itself edits no other roadmap's folder" in " ".join(render("port").split())
+    # no add-mode brief calls a declared gap a contract
+    for lane, said in (("review", "Declared supplier gaps are contracts"), ("review-web", "Declared supplier gaps are"),
+                       ("redteam", "a declared supplier gap (below)")):
+        assert said in prompts.render(lane, {k: f"<{k}>" for k in prompts.placeholders(lane)}) and said not in render(lane)
+
+
+# --- 4. reviews ---------------------------------------------------------------------------------------------
+
+def test_no_acceptance_is_conditional_on_gaps_under_add():
+    data = {"review": {"status": "accepted", "reviewer": "independent-review-REV-PKG-Clocks", "conditional_gaps": ["cog"]}}
+    assert verdict_problems(data, "REV-PKG-Clocks", {"cog"}, "package", adding=True) == [
+        "verdict file: no acceptance is conditional on gaps (a roadmap leaves none): drop `conditional_gaps`; a "
+        "statement a supplier lacks is a supplier addition or a finding"]
+    job = new_job("PRREVIEW-Clocks~1", inputs={"pr": 5, "head": "a" * 40})
+    data = {"review": {**data["review"], "reviewer": f"independent-review-{job.id}", "head": "a" * 40, "pr": 5}}
+    assert prreview_lane.prreview_verdict_problems(data, job, True)
+    assert not prreview_lane.prreview_verdict_problems(data, job)
+    parsed = prreviews.parse("Review (claude) of abcdef1\n\nVerdict: accepted\n\nConditional on the announced gaps: `cog`\n")
+    assert any("conditional on gaps, and no acceptance is" in p
+               for p in prreviews.contract_problems(parsed, new_job("REV-PKG-Clocks"), {"cog"}, adding=True))
+
+
+def test_the_intake_judges_a_verdict_by_its_mode_stamp():
+    job = new_job("REV-PKG-Clocks")
+    review = {"status": "accepted", "reviewer": "independent-review-REV-PKG-Clocks", "conditional_gaps": ["cog"],
+              "findings": 0}
+    texts = {"packages/Clocks/reports/REV-PKG-Clocks.md": "# Review of Clocks\n",
+             "packages/Clocks/review.json": json.dumps({"review": review})}
+    ctx = SimpleNamespace(cfg=add_cfg(), gh=None)
+    assert not any("conditional" in p for p in intake.deliverable_problems(ctx, job, {}, texts, [job]))
+    texts["packages/Clocks/review.json"] = json.dumps({"review": {**review, "supplier_gaps": "add"}})
+    assert any("no acceptance is conditional on gaps" in p for p in intake.deliverable_problems(ctx, job, {}, texts, [job]))
+    assert not intake.verdict_adds(example_config(), {"review": {"supplier_gaps": "add"}})
+
+
+def test_the_review_comment_writes_no_conditional_line_under_add(tmp_path):
+    job = new_job("REV-PKG-Clocks", inputs={"board_pr": 3})
+    for mode, line in (("contract", True), ("add", False)):
+        cfg = add_cfg(mode)
+        ws = workspace(tmp_path / mode, head="b" * 40)
+        pkg = ws.package(cfg, job.name)
+        pkg.mkdir(parents=True)
+        (pkg / "review.json").write_text(json.dumps({"review": {"status": "accepted", "conditional_gaps": ["cog"]}}))
+        ws.report.write_text("# Review of Clocks (package, round 1)\n\nAll sound.\n", encoding="utf-8")
+        body = ReviewLane().comment_body(job, lane_ctx(cfg, tmp_path), ws)
+        assert ("Conditional on the announced gaps: `cog`" in body) is line
+        assert ('"supplier_gaps": "add"' in body) is not line
+
+
+TABLE = ("| section | cites | found | states what is used? | note |\n| --- | --- | --- | --- | --- |\n"
+         "| 1.1 | Widgets §1.3 | yes | yes | the cog of every sprocket |\n")
+
+
+def test_a_review_owes_a_row_for_each_supplier_citation_of_a_changed_section():
+    assert additions.citing_units(None, CLOCKS, "Clocks") == [("1.1", ["Widgets"])]
+    assert additions.citing_units(CLOCKS, CLOCKS, "Clocks") == []                  # nothing changed
+    assert additions.citing_units(None, CLOCKS.replace("Widgets §1.3", "§1.0"), "Clocks") == []
+    assert additions.citing_units("no unit at all", "no unit at all", "Clocks") == []
+    report = "# Review of Clocks\n\nSound.\n"
+    problems = additions.citation_table_problems(report, None, CLOCKS, "Clocks")
+    assert len(problems) == 1 and "(1.1 cites Widgets)" in problems[0]
+    assert "`| section | cites | found | states what is used? | note |`" in problems[0]
+    assert additions.citation_rows(report + "\n" + TABLE) == [["1.1", "Widgets §1.3", "yes", "yes",
+                                                               "the cog of every sprocket"]]
+    assert additions.citation_table_problems(report + "\n" + TABLE, None, CLOCKS, "Clocks") == []
+    # a table without outer pipes, and a one-dash rule
+    bare = "section | cites | found | states what is used? | note\n- | - | - | - | -\n1.1 | Widgets §1.3 | yes | yes | x\n"
+    assert additions.citation_table_problems(report + "\n" + bare, None, CLOCKS, "Clocks") == []
+    # a row for another section does not cover this one
+    other = TABLE.replace("| 1.1 |", "| 1.2 |")
+    assert additions.citation_table_problems(report + "\n" + other, None, CLOCKS, "Clocks") == [
+        "report: the table of supplier citations has no row for 1.1 → Widgets (one row per citation: the section in the "
+        "first column, the roadmap and section it cites in the second)"]
+    parsed = prreviews.parse("Review (chatgpt) of abcdef1\n\nVerdict: needs_changes\n\n1. **F01** (P2) x\n")
+    job = new_job("REV-PKG-Clocks")
+    cites = additions.citing_units(None, CLOCKS, "Clocks")
+    assert any("no table of supplier citations" in p
+               for p in prreviews.contract_problems(parsed, job, set(), adding=True, cites=cites, body="x"))
+    assert prreviews.contract_problems(parsed, job, set(), adding=True, cites=cites, body=TABLE) == []
+
+
+def test_a_supplier_addition_is_reviewed_as_a_change_of_its_added_sections(tmp_path):
+    cfg = add_cfg()
+    job = new_job("PRREVIEW-Widgets~1", inputs={"pr": 5, "head": "a" * 40})
+    extra = {"addition": ["1.3"], "base_lines": 9, "merge_base": "c" * 40, "changes": "changes.md", "base_ref": "main"}
+    assert prreview_lane.review_mode(job, cfg, extra) == "change"
+    assert prreview_lane.review_mode(job, cfg, {**extra, "addition": None}) == "full"
+    text = prreview_lane.mode_text("change", job, cfg, extra)
+    assert "**This change is a supplier addition.** The pull request adds §1.3" in text
+    result = gates.GateResult("Clocks", counts={"gaps": 0}, notes=["2 supplier gaps inherited from main: gap:a, gap:b"],
+                              additions=["Widgets"])
+    document = prreview_lane.gate_document(result, "a" * 40)
+    assert "## Supplier gaps inherited from main (one remark of the review, not blocking" in document
+    assert "- 2 supplier gaps inherited from main: gap:a, gap:b" in document and "- `Widgets/`" in document
+    saved = tmp_path / "gate.json"
+    prreview_lane.save_gate(saved, "a" * 40, result, "add")
+    assert prreview_lane.load_gate(saved, "a" * 40, "add").additions == ["Widgets"]
+    # a gate record made in the other mode is set aside, and one with no stamp is "contract"'s
+    assert prreview_lane.load_gate(saved, "a" * 40) is None
+    prreview_lane.save_gate(saved, "a" * 40, result)
+    assert "supplier_gaps" not in saved.read_text() and prreview_lane.load_gate(saved, "a" * 40) is not None
+
+
+def test_the_intake_announces_a_planned_addition_on_the_suppliers_job():
+    ctx = SimpleNamespace(cfg=add_cfg(), board=FakeBoard())
+    widgets = new_job("PKG-Widgets", number=2)
+    clocks = new_job("DESIGN-Clocks", number=4)
+    plan = {"gaps": [COG_GAP, {**COG_GAP, "slug": "hand", "supplier": "Clocks"}]}
+    assert intake.announce_gaps(ctx, clocks, [widgets, clocks], plan) == "2 supplier addition(s) announced"
+    assert ctx.board.posted == [(2, "Intake: `Clocks` will add to this roadmap: Layer 1: a cog on every sprocket "
+                                    "(supplier addition `cog` of `DESIGN-Clocks`, #4).")]
+
+
+# --- 5. two adders of one id --------------------------------------------------------------------------------
+
+@needs_git
+def test_an_id_two_open_pull_requests_add_to_one_supplier_is_a_reported_collision(tmp_path, monkeypatch):
+    from .test_overlaps import build
+    trellises = "TauCetiRoadmap/Trellises/README.md"
+    main = {trellises: "# Roadmap: trellises\n\n## Layer 1: basics\n\n### 1.2 Lath spacing\n\n### 1.3 Diagonals\n\n"
+                       "## References\n\n**Abc90.** A book.\n"}
+    ours = {trellises: main[trellises].replace("\n## References", "\n### 1.4 Dual trellises\n\nText.\n\n*Needs:* §1.2.\n\n"
+                                                                  "## References") + "\n**Xyz12.** A paper.\n"}
+    theirs = {trellises: main[trellises].replace("\n## References", "\n### 1.4 Crossings\n\nText.\n\n*Needs:* §1.3.\n\n"
+                                                                    "## References") + "\n**Xyz12.** Another paper.\n"}
+    stacked = {trellises: ours[trellises]}
+    _cfg, index = build(tmp_path, monkeypatch, [main], [(7, "author-one", 0, ours), (9, "author-two", 0, theirs),
+                                                        (11, "author-one", 0, stacked)])
+    state = tmp_path / "state"
+    # the same unit in a stacked pull request is no collision with its base; a reference label is no unit
+    assert overlaps.collisions(state, index) == [overlaps.Collision("Trellises", "1.4", ("#7", "#9", "#11"))]
+    text, facts = overlaps.report(state, index, "Trellises", ours[trellises], pr=7, adding=True)
+    assert ("- Trellises §1.4: #7, #9, #11 (the second to merge renumbers its addition and its citations)" in text
+            and facts >= 1)
+    assert "renumbers its addition" not in overlaps.report(state, index, "Trellises", ours[trellises], pr=7)[0]
+    assert "- Trellises §1.4: #7, #9, #11" in overlaps.report_all(state, index, merge=False, adding=True)
+    assert "renumbers its addition" not in overlaps.report_all(state, index, merge=False)
+    # a board package that adds §1.4 to the same roadmap collides with them; one that adds the same unit does not
+    packages = {"package Clocks": {"Trellises": [("1.4", "### 1.4 Escapements\n\nText.")]},
+                "package Sundials": {"Trellises": [("1.5", "### 1.5 Gnomons\n\nText.")]}}
+    found = overlaps.collisions(state, index, packages=packages, own="package Clocks")
+    assert found == [overlaps.Collision("Trellises", "1.4", ("#7", "#9", "#11", "package Clocks"))]
+    assert overlaps.collisions(state, index, packages=packages, own="package Sundials") == []
+    text, _facts = overlaps.report(state, index, "Clocks", CLOCKS, adding=True, packages=packages)
+    assert "## Ids this package adds to a roadmap that another open pull request or board package adds too" in text
+    assert "- Trellises §1.4: #7, #9, #11, package Clocks (the second to merge" in text
+
+
+# --- the lanes' calls (each test fails when its call is removed) --------------------------------------------
+
+def package_ws(tmp_path, readme=CLOCKS, records=(COG_RECORD,), units=None, plan_gaps=(COG_GAP,)):
+    ws = workspace(tmp_path)
+    package_tree(tmp_path, readme, None if records is None else list(records),
+                 {"cog.md": COG} if units is None else units, list(plan_gaps))
+    return ws
+
+
+def test_the_package_lane_checks_its_additions(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, readme=CLOCKS + "\nWhat Widgets must provide (gap:gear): a gear.\n")
+    ws.report.write_text("# Report\n")
+    monkeypatch.setattr(package_lane, "package_scan", lambda *a: [])
+    problems = package_lane.PackageLane().check(new_job("PKG-Clocks"), lane_ctx(add_cfg(), tmp_path), ws)
+    assert any(p.startswith("README.md line 11: a supplier gap (`gap:gear`)") for p in problems)
+
+
+def test_the_package_lane_elaborates_the_suppliers_file(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, units={"cog.md": COG, "cog.lean": COG_DECLARATION})
+    ws.report.write_text("# Report\n")
+    calls = []
+    monkeypatch.setattr(package_lane, "package_scan", lambda *a: [])
+    monkeypatch.setattr(package_lane, "padding_problems", lambda *a: [])
+    monkeypatch.setattr(package_lane, "elaboration_problems",
+                        lambda ctx, ws, lean, where=None, name="": calls.append((Path(lean).read_text(), name)) or [])
+    assert package_lane.PackageLane().check(new_job("PKG-Clocks"), lane_ctx(add_cfg(), tmp_path), ws) == []
+    assert calls[-1] == (WIDGETS_LEAN + "\n" + COG_DECLARATION.strip("\n") + "\n", "Widgets")
+
+
+def fix_report(how: str) -> str:
+    return f"## R01 (P2) — {how}\n\nWidgets must state it.\n"
+
+
+def test_the_package_fix_checks_its_additions_and_refuses_a_gap_left_not_actionable(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, readme=CLOCKS + "\nWhat Widgets must provide (gap:gear): a gear.\n")
+    ws.report.write_text(fix_report("not actionable in this package: it asks Widgets for something"))
+    lane = fix_lane.ArtefactFixLane()
+    monkeypatch.setattr(fix_lane, "package_scan", lambda *a: [])
+    monkeypatch.setattr(lane, "review_texts", lambda job, ctx, ws: [("REV-PKG-Clocks", GAP_REVIEW)])
+    monkeypatch.setattr(fix_lane, "merged_for", lambda ctx, ws: {"Widgets", "Clocks"})
+    problems = lane.check(new_job("FIX-PKG-Clocks~2"), lane_ctx(add_cfg(), tmp_path), ws)
+    assert any(p.startswith("report: R01 is about a supplier gap") for p in problems)
+    assert any(p.startswith("README.md line 11: a supplier gap") for p in problems)
+
+
+def test_the_red_team_fix_on_the_board_builds_its_supplier_additions(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, units={"cog.md": COG, "cog.lean": COG_DECLARATION})
+    ws.report.write_text(fix_report("not actionable in this package: it asks Widgets for something"))
+    ws.extra["lake"] = SimpleNamespace(ready=True)
+    cfg = add_cfg()
+    cfg.gates.build = "lake build {module}"
+    lane = fix_lane.RedTeamFixLane()
+    worktree = tmp_path / "buildcheck"
+    built = []
+    monkeypatch.setattr(fix_lane, "package_scan", lambda *a: [])
+    monkeypatch.setattr(fix_lane, "elaboration_problems", lambda *a, **k: [])
+    monkeypatch.setattr(fix_lane, "addition_elaboration_problems", lambda *a, **k: [])
+    monkeypatch.setattr(lane, "review_texts", lambda job, ctx, ws: [("RT-Clocks~1a", GAP_REVIEW)])
+    monkeypatch.setattr(fix_lane, "merged_for", lambda ctx, ws: {"Widgets", "Clocks"})
+
+    def fresh(ctx, content, name, purpose, *rest):
+        (worktree / "TauCetiRoadmap" / "Widgets").mkdir(parents=True, exist_ok=True)
+        for f in ("README.md", "Suggested.lean"):
+            (worktree / "TauCetiRoadmap" / "Widgets" / f).write_text((content / "TauCetiRoadmap" / "Widgets" / f).read_text())
+        return worktree
+    monkeypatch.setattr(fix_lane, "fresh_worktree", fresh)
+    monkeypatch.setattr(fix_lane, "remove_worktree", lambda *a: None)
+    monkeypatch.setattr(gates, "build_problems", lambda wt, command, **k: built.append(command) or [])
+    job = new_job("FIX-RT-Clocks~1", inputs={"board_pr": 3, "reviews": ["RT-Clocks~1a"], **ADD_STAMP})
+    problems = lane.board_check(job, lane_ctx(cfg, tmp_path), ws)
+    assert any(p.startswith("report: R01 is about a supplier gap") for p in problems)
+    ws.report.write_text(fix_report("applied: added Widgets §1.3"))
+    assert lane.board_check(job, lane_ctx(cfg, tmp_path), ws) == []
+    assert built == ["lake build TauCetiRoadmap.Clocks.Suggested TauCetiRoadmap.Widgets.Suggested"]
+    assert "### 1.3 Cogs" in (worktree / "TauCetiRoadmap" / "Widgets" / "README.md").read_text()
+
+
+@needs_git
+def test_the_port_applies_the_additions_before_its_agent_and_makes_the_citations_follow(tmp_path, monkeypatch):
+    root = tmp_path / "wt"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit(root, {"TauCetiRoadmap/Widgets/README.md": MOVED_WIDGETS, "TauCetiRoadmap/Widgets/Suggested.lean": WIDGETS_LEAN},
+           "main")
+    ws = package_ws(tmp_path, units={"cog.md": COG, "cog.lean": COG_DECLARATION})
+    ws.workdir = root
+    ctx = lane_ctx(add_cfg(), tmp_path)
+    lane = port_lane.PortLane()
+    monkeypatch.setattr(base_lane.Lane, "prepare", lambda self, job, ctx: ws)
+    for name in ("open_roadmap_prs", "sibling_checkouts"):
+        monkeypatch.setattr(port_lane, name, lambda *a, **k: [])
+    monkeypatch.setattr(port_lane, "ensure_in_order_logged", lambda *a, **k: [])
+    monkeypatch.setattr(port_lane, "fresh_worktree", lambda *a, **k: root)
+    monkeypatch.setattr(port_lane, "release_branch", lambda *a, **k: None)
+    monkeypatch.setattr(port_lane.gitops, "set_identity", lambda *a: None, raising=False)
+    job = new_job("PORT-Clocks", inputs=dict(ADD_STAMP))
+    prepared = lane.prepare(job, ctx)
+    assert prepared.extra["addition_ids"] == {"Widgets": {"1.3": "1.4"}}
+    assert "### 1.4 Cogs" in (root / "TauCetiRoadmap" / "Widgets" / "README.md").read_text()
+    assert git(root, "status", "--short") == "" and prepared.extra["base"] == git(root, "rev-parse", "HEAD").strip()
+    # the agent ports the package, citing the id the package gave the unit, and commits
+    commit(root, {"TauCetiRoadmap/Clocks/README.md": CLOCKS}, "port")
+    ws.report.write_text("# Report\n")
+    monkeypatch.setattr(lane, "gate", lambda job, ctx, ws: gates.GateResult("Clocks"))
+    monkeypatch.setattr(port_lane, "extract_synopsis", lambda text: "s" * 90)
+    assert lane.check(job, ctx, ws) == []
+    assert "*Needs:* Widgets §1.4." in (root / "TauCetiRoadmap" / "Clocks" / "README.md").read_text()
+    assert git(root, "status", "--short") == ""
+    # a record the worktree does not carry is named
+    (root / "TauCetiRoadmap" / "Widgets" / "README.md").write_text(MOVED_WIDGETS)
+    commit(root, {}, "drop")
+    assert any("has no unit titled `Cogs`" in p for p in lane.check(job, ctx, ws))
+
+
+def test_the_pull_request_repair_refuses_a_gap_left_to_another_roadmap(tmp_path, monkeypatch):
+    ws = workspace(tmp_path, pr_body="")
+    report = tmp_path / "repair.md"
+    report.write_text("## H01 (reviewer-one) — outside this folder: Widgets\n\nThe cog is what Widgets must provide.\n")
+    monkeypatch.setattr(prreview_lane, "answer_problems", lambda ws, report: [])
+    monkeypatch.setattr(prreview_lane, "merged_for", lambda ctx, ws: {"Widgets", "Clocks"})
+    job = new_job("PRREVIEW-Clocks~1", inputs={"pr": 5, "head": "a" * 40})
+    body = "## H01 (P2) — a gap\n\nThe `gap:cog` is what Widgets must provide.\n"
+    lane = prreview_lane.PRReviewLane()
+    problems = lane.repair_answer_problems(job, lane_ctx(add_cfg(), tmp_path), ws, body, report)
+    assert len(problems) == 1 and problems[0].startswith("report: H01 is about a supplier gap")
+    assert lane.repair_answer_problems(job, lane_ctx(add_cfg("contract"), tmp_path), ws, body, report) == []
+
+
+def test_the_package_review_owes_the_citation_table(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path)
+    cfg = add_cfg()
+    pkg = ws.package(cfg, "Clocks")
+    (pkg / "review.json").write_text(json.dumps({"review": {"status": "needs_changes", "findings": 1}}))
+    ws.report.write_text("# Review of Clocks (package, round 1)\n\n## R01 (P2) — x\n\ny\n")
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(review_lane.gitops, "changed_files", lambda path: [])
+    problems = ReviewLane().check(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
+    assert any(p.startswith("report: no table of supplier citations") and "1.1 cites Widgets" in p for p in problems)
+    assert ReviewLane().scrub_outputs(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
+    assert json.loads((pkg / "review.json").read_text())["review"]["supplier_gaps"] == "add"
+
+
+def prreview_ws(tmp_path, report: str, verdict: dict, **extra):
+    readme = tmp_path / "work" / "TauCetiRoadmap" / "Clocks" / "README.md"
+    readme.parent.mkdir(parents=True)
+    readme.write_text(CLOCKS)
+    ws = workspace(tmp_path, pr=5, head="a" * 40, readme=readme, **extra)
+    job = new_job("PRREVIEW-Clocks~1", inputs={"pr": 5, "head": "a" * 40})
+    path = ws.board / board.prreview_verdict_path("packages", job)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"review": {"reviewer": f"independent-review-{job.id}", "head": "a" * 40, "pr": 5,
+                                           **verdict}}))
+    ws.report.write_text(prreview_lane.report_head("Clocks", 5, "a" * 40) + "\n\n" + report)
+    return job, ws
+
+
+def test_the_pull_request_review_owes_the_table_and_reports_a_new_gap(tmp_path, monkeypatch):
+    for name in ("provenance_problems", "checkout_problems", "board_edit_problems"):
+        monkeypatch.setattr(prreview_lane.PRReviewLane, name, lambda self, *a, **k: [])
+    monkeypatch.setattr(prreview_lane, "pr_base", lambda ctx, ws: "main")
+    job, ws = prreview_ws(tmp_path, "## R01 (P2) — x\n\ny\n", {"status": "needs_changes", "findings": 1, "blocking": 1})
+    ctx = lane_ctx(add_cfg(), tmp_path)
+    problems = prreview_lane.PRReviewLane().check(job, ctx, ws)
+    assert any(p.startswith("report: no table of supplier citations") for p in problems)
+    # a round on the pull request's text alone owes no table
+    job.inputs["text_rereview"] = True
+    assert not any("table of supplier citations" in p for p in prreview_lane.PRReviewLane().check(job, ctx, ws))
+    # an acceptance at a head whose gate counts a new gap reports it or sets it aside
+    job, ws = prreview_ws(tmp_path / "acc", "Sound.\n\n" + TABLE, {"status": "accepted", "findings": 0},
+                          gate=gates.GateResult("Clocks", counts={"gaps": 1}))
+    problems = prreview_lane.PRReviewLane().check(job, ctx, ws)
+    assert any("the change introduces a supplier gap (a P2 finding)" in p for p in problems)
+
+
+def test_a_red_team_pass_owes_the_citation_table(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, records=[])
+    ws.extra.update(pr=3, head="a" * 40)
+    job = new_job("RT-Clocks~1a", inputs={"board_pr": 3, **ADD_STAMP})
+    monkeypatch.setattr(redteam_lane, "report_problems", lambda *a: [])
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(redteam_lane.gitops, "changed_files", lambda path: [])
+    ws.report.write_text("# Red team\n\n## R01 (P2) — x\n\ny\n")
+    problems = redteam_lane.RedTeamLane().check(job, lane_ctx(add_cfg(), tmp_path), ws)
+    assert any(p.startswith("report: no table of supplier citations") for p in problems)
+
+
+class CommentGH:
+    """The board pull request's files at its head, and the roadmap repository's main (its tree lists Widgets)."""
+
+    def __init__(self, files):
+        self.files = files
+
+    def api(self, path, **kwargs):
+        return {"tree": [{"path": "TauCetiRoadmap/Widgets/README.md", "type": "blob"}]}
+
+    def raw_file(self, repo, path, ref=""):
+        from tauceti_roadmap_worker.gh import GHError
+        if path not in self.files:
+            raise GHError(f"{path}: 404")
+        return self.files[path]
+
+
+def test_a_comment_review_is_held_to_the_mode_of_its_brief(monkeypatch):
+    cfg = add_cfg()
+    cfg.board.bot_logins = ["board-bot"]
+    job = new_job("REV-PKG-Clocks", inputs={"board_pr": 3})
+    job.state = "claimed"
+    gh = CommentGH({"packages/Clocks/README.md": CLOCKS})
+    ctx = SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(), operator="board-bot")
+    monkeypatch.setattr(boardpr, "trusted", lambda *a, **k: True)
+    monkeypatch.setattr(boardpr, "independent", lambda *a, **k: True)
+    monkeypatch.setattr(boardpr, "note", lambda ctx, number, text: notes.append(text))
+    review = ("Review (chatgpt) of " + "a" * 7 + "\n\nVerdict: needs_changes\n\n**Summary.** x\n\n1. **F01** (P2) — a "
+              "finding.\n")
+    for stamped, counted in (("", True), (', "supplier_gaps": "add"', False)):
+        notes = []
+        brief = {"id": 1, "user": {"login": "board-bot"}, "updated_at": "T1",
+                 "body": f"brief\n<!-- {boardpr.BRIEF_MARK} {{\"job\": \"REV-PKG-Clocks\"{stamped}}} -->\n"}
+        comment = {"id": 2, "user": {"login": "reviewer-one"}, "body": review, "created_at": "T2"}
+        found = boardpr.reviews_for(ctx, job, [brief, comment], "a" * 40, [job], None, 3, [])
+        assert bool(found) is counted, notes
+        assert counted or "no table of supplier citations" in notes[0]
+    # a brief rewritten after the review was posted: the review read the earlier text
+    brief["updated_at"] = "T3"
+    assert boardpr.brief_mode(ctx, [brief, comment], comment) == "contract"
+
+
+@needs_git
+def test_a_pull_request_review_of_a_supplier_reads_an_addition_as_a_change(tmp_path, monkeypatch):
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Widgets/README.md": with_cog()})
+    head = git(root, "rev-parse", "HEAD").strip()
+    ws = workspace(tmp_path, head=head, pr_body="")
+    ws.workdir = root
+    cfg = add_cfg()
+    cfg.prreview.review_changes_of_merged = False
+    monkeypatch.setattr(prreview_lane, "base_branch", lambda ctx, ws: "main")
+    job = new_job("PRREVIEW-Widgets~1", inputs={"pr": 5, "head": head})
+    lane = prreview_lane.PRReviewLane()
+    text, _why = lane.review_against_base(job, lane_ctx(cfg, tmp_path), ws, "main")
+    assert ws.extra["addition"] == ["1.3"] and ws.extra["on_base"] and text
+    assert prreview_lane.review_mode(job, cfg, ws.extra) == "change"
+    ws.extra.clear()
+    ws.extra.update(head=head, pr_body="")
+    lane.review_against_base(job, lane_ctx(add_cfg("contract"), tmp_path), ws, "main")
+    assert "addition" not in ws.extra
+
+
+def test_the_pull_request_comment_has_no_conditional_line_and_carries_the_mode(tmp_path):
+    job, ws = prreview_ws(tmp_path, "Sound.\n", {"status": "accepted", "conditional_gaps": ["cog"]})
+    ws.extra.update(pr_body="", mode="full")
+    for mode, line in (("contract", True), ("add", False)):
+        body = prreview_lane.PRReviewLane().comment_body(job, lane_ctx(add_cfg(mode), tmp_path), ws)
+        assert ("Conditional on the announced gaps" in body) is line
+        assert ('"supplier_gaps": "add"' in body) is not line
+
+
+PORTED = '<!-- tauceti-roadmap-pr {"roadmap": "Clocks", "job": "PORT-Clocks"} -->'
+
+
+def ported_pr(body: str = PORTED, author: str = "op", labels=("roadmap-worker",)) -> dict:
+    """A roadmap pull request as GitHub serves it: its description, author and labels."""
+    return {"body": body, "user": {"login": author}, "labels": [{"name": x} for x in labels]}
+
+
+def test_a_ported_contract_package_is_reviewed_in_its_mode(tmp_path):
+    """An unstamped port marker holds a pull request to "contract" only when the worker's port opened it (its
+    label, and an operator's or a pool member's login); a stamped one holds it to "add" whoever wrote it."""
+    cfg = add_cfg()
+    cfg.roadmap.pr_label, cfg.roadmap.pool = "roadmap-worker", ["pool-member"]
+    assert base_lane.pr_mode(cfg, ported_pr(), "op") == "contract"
+    assert base_lane.pr_mode(cfg, ported_pr(author="pool-member"), "op") == "contract"
+    assert base_lane.pr_mode(cfg, ported_pr(author="outsider-one"), "op") == "add"        # a copied marker
+    assert base_lane.pr_mode(cfg, ported_pr(labels=()), "op") == "add"
+    assert base_lane.pr_mode(cfg, ported_pr(body=""), "op") == "add"                       # a person's pull request
+    stamped = PORTED.replace('"PORT-Clocks"}', '"PORT-Clocks", "supplier_gaps": "add"}')
+    assert base_lane.pr_mode(cfg, ported_pr(body=stamped, author="outsider-one"), "op") == "add"
+    cfg.board.operators = ["operator-two"]
+    assert base_lane.pr_mode(cfg, ported_pr(), "op") == "add"                              # op is not listed
+    assert base_lane.pr_mode(cfg, ported_pr(author="operator-two"), "op") == "contract"
+    # the pull-request review follows the mode read at its prepare, its gate too
+    lane, job, ctx = prreview_lane.PRReviewLane(), new_job("PRREVIEW-Clocks~1"), lane_ctx(cfg, tmp_path)
+    assert lane.gap_mode(job, ctx, workspace(tmp_path)) == "add"
+    ws = workspace(tmp_path, pr_mode="contract", prs=[])
+    assert lane.gap_mode(job, ctx, ws) == "contract" and lane.gate_options(job, ctx, ws).supplier_gaps == "contract"
+
+
+def test_a_package_accepted_under_contract_keeps_its_mode(tmp_path):
+    """The lanes after an acceptance read the mode from the stamp the acceptance put on the jobs it released, so a
+    fix that deletes `additions.json` and writes a gap back into the README changes nothing."""
+    cfg = add_cfg()
+    pkg, _active = package_tree(tmp_path, CLOCKS, [], {}, [])
+    ws = workspace(tmp_path)
+    lanes = (redteam_lane.RedTeamLane(), fix_lane.RedTeamFixLane(), port_lane.PortLane())
+    contract = (new_job("RT-Clocks~1a", inputs={"board_pr": 3}), new_job("FIX-RT-Clocks~1", inputs={"board_pr": 3}),
+                new_job("PORT-Clocks"))
+    added = tuple(new_job(j.id, inputs={**j.inputs, **ADD_STAMP}) for j in contract)
+    for files in ("as written", "rewritten by a fix"):
+        if files == "rewritten by a fix":
+            (pkg / "additions.json").unlink()
+            (pkg / "README.md").write_text(CLOCKS + "\nWhat Widgets must provide (gap:gear): a gear.\n")
+        assert [lane.gap_mode(job, lane_ctx(cfg, tmp_path), ws) for lane, job in zip(lanes, contract)] == ["contract"] * 3
+        assert [lane.gap_mode(job, lane_ctx(cfg, tmp_path), ws) for lane, job in zip(lanes, added)] == ["add"] * 3
+    marker = redteam_lane.RedTeamLane().marker(added[0], lane_ctx(cfg, tmp_path), ws)
+    assert marker["supplier_gaps"] == "add"
+    assert "supplier_gaps" not in base_lane.Lane().marker(added[0], lane_ctx(example_config(), tmp_path), ws)
+
+
+def test_the_overlaps_of_a_lane_are_reported_under_add(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path)
+    readme = ws.package(add_cfg(), "Clocks") / "README.md"
+    seen = []
+    monkeypatch.setattr(base_lane.overlaps, "report", lambda *a, **k: seen.append(k) or ("text", 0))
+    for mode in ("contract", "add"):
+        base_lane.Lane().prepare_overlaps(new_job("PKG-Clocks"), lane_ctx(add_cfg(mode), tmp_path), ws, {"prs": []},
+                                          readme)
+    assert [k["adding"] for k in seen] == [False, True]
+    assert seen[1]["packages"] == {"package Clocks": {"Widgets": [("1.3", COG.strip())]}}
+
+
+def test_the_intake_takes_the_supplier_additions_of_a_package_under_add(monkeypatch):
+    from .fakes import bot_context
+    from .test_boardpr import Board
+    from .test_intake_admission import SubmissionGH
+    seen = []
+    real = board.allowed_paths
+    monkeypatch.setattr(intake.board, "allowed_paths", lambda *a: seen.append(a[3:]) or real(*a))
+    for mode in ("contract", "add"):
+        cfg = add_cfg(mode)
+        cfg.board.bot_logins = ["board-bot"]
+        cfg.board.operators = ["bob"]
+        job = new_job("PKG-Foo")
+        job.number, job.state = 7, "claimed"
+        gh = SubmissionGH("PKG-Foo", {"packages/Foo/additions.json": '{"additions": []}'})
+        intake.intake(bot_context(cfg=cfg, gh=gh, board=Board([job]), operator="board-bot"), 12, yes=True)
+    assert seen == [(False,), (True,)]
+
+
+def test_a_nested_supplier_is_built_by_its_module_name(tmp_path, monkeypatch):
+    cfg = add_cfg()
+    cfg.gates.build = "lake build {module}"
+    commands = []
+    monkeypatch.setattr(package_lane, "free_gb", lambda state: 500.0)
+    monkeypatch.setattr(package_lane, "pin_lock", lambda packages: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(package_lane, "place_module", lambda lean, target: (lambda: None))
+    monkeypatch.setattr(package_lane.gates, "build_output", lambda where, command, timeout=0: commands.append(command)
+                        or ("", 0, ""))
+    ws = workspace(tmp_path, lake=SimpleNamespace(packages=tmp_path))
+    package_lane.targeted_build(lane_ctx(cfg, tmp_path), ws, tmp_path / "Suggested.lean", tmp_path, "Timepieces/Widgets")
+    assert commands == ["lake build TauCetiRoadmap.Timepieces.Widgets.Suggested"]
+
+
+def test_the_web_brief_lists_the_units_a_package_adds(monkeypatch):
+    cfg = add_cfg()
+    records = {"additions": [COG_RECORD, {**COG_RECORD, "slug": "hand", "supplier": "Clocks"}]}
+    gh = CommentGH({"packages/Clocks/additions.json": json.dumps(records)})
+    ctx = SimpleNamespace(cfg=cfg, gh=gh)
+    assert boardpr.web_addition_files(ctx, "packages/Clocks", "a" * 40) == ("additions.json", "additions/cog.md")
+    # a red-team pass of a package accepted under "contract" is briefed in that mode
+    gh.files["packages/Clocks/README.md"] = CLOCKS + "\nWhat Widgets must provide (gap:gear): a gear.\n"
+    del gh.files["packages/Clocks/additions.json"]
+    assert boardpr.web_mode(ctx, new_job("RT-Clocks~1a"), "packages/Clocks", "a" * 40) == "contract"
+    assert boardpr.web_mode(ctx, new_job("REV-PKG-Clocks"), "packages/Clocks", "a" * 40) == "add"
+
+
+# --- the package check, the port, and the modes after an acceptance -------------------------------------------
+
+PAWLS = "#### Pawls\n\nEvery cog carries a pawl.\n\n*Source:* Abc90 Theorem 2.9.\n\n*Needs:* §1.2.\n"
+
+
+def test_the_package_check_refuses_a_unit_the_port_could_not_apply(tmp_path):
+    for k, unit in enumerate((PAWLS, PAWLS.replace("#### Pawls", "### Pawls"),
+                              "**1.3 Pawls.** Every cog carries a pawl. *Needs:* §1.2.\n")):
+        pkg, active = package_tree(tmp_path / str(k), CLOCKS, [{**COG_RECORD, "title": "Pawls"}], {"cog.md": unit}, [])
+        problems = additions.package_problems(pkg, "Clocks", None, active)
+        assert problems and problems[0].startswith("additions.json cog: "), (unit, problems)
+        assert additions.write_package(pkg, "Clocks", active)[0] == []          # the port writes nothing either
+
+
+def test_a_unit_after_a_mixed_layers_last_label_passes_the_package_check_and_the_port(tmp_path):
+    record = {"slug": "exp", "supplier": "Widgets", "layer": "Layer 5: series", "id": "5.8", "title": "Exponentials"}
+    readme = CLOCKS.replace("Widgets §1.3", "Widgets §5.8")
+    pkg, active = package_tree(tmp_path, readme, [record], {"exp.md": UNIT_58}, [], supplier=MIXED, lean=None)
+    assert additions.package_problems(pkg, "Clocks", None, active) == []
+    (active / "Clocks").mkdir()
+    (active / "Clocks" / "README.md").write_text(readme)
+    written, _leans, ids, problems = additions.write_package(pkg, "Clocks", active)
+    assert written == ["Widgets/README.md"] and ids == {} and problems == []
+    assert additions.worktree_record_problems([record], "Clocks", readme, active) == []
+
+
+def test_a_unit_that_carries_an_id_the_supplier_has_is_refused_at_the_package_check(tmp_path):
+    readme = CLOCKS.replace("*Needs:* Widgets §1.3.", "*Needs:* Widgets §1.2 (its own sprockets) and Widgets §1.2.")
+    pawl = COG.replace("### 1.3 Cogs", "### 1.2 Cogs")
+    pkg, active = package_tree(tmp_path, readme, [{**COG_RECORD, "id": "1.2"}], {"cog.md": pawl}, [COG_GAP])
+    assert additions.package_problems(pkg, "Clocks", None, active) == [
+        "additions.json cog: its unit carries the id 1.2, and the next free id of `Layer 1: Basic widgets` in Widgets "
+        "on main is 1.3 (1.2 is a section Widgets has already): number the unit 1.3 and cite `Widgets §1.3`"]
+
+
+def port_setup(tmp_path, monkeypatch, main: str, units: dict, records: list, readme: str = CLOCKS):
+    """A port's worktree on a content repository whose main has `main` as Widgets' README, and its lane with the
+    package (`units`, `records`) on the board; returns (lane, job, ctx, ws, worktree)."""
+    root = tmp_path / "wt"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit(root, {"TauCetiRoadmap/Widgets/README.md": main, "TauCetiRoadmap/Widgets/Suggested.lean": WIDGETS_LEAN},
+           "main")
+    ws = package_ws(tmp_path, readme=readme, records=records, units=units)
+    ws.workdir = root
+    lane = port_lane.PortLane()
+    monkeypatch.setattr(base_lane.Lane, "prepare", lambda self, job, ctx: ws)
+    for name in ("open_roadmap_prs", "sibling_checkouts", "ensure_in_order_logged"):
+        monkeypatch.setattr(port_lane, name, lambda *a, **k: [])
+    monkeypatch.setattr(port_lane, "fresh_worktree", lambda *a, **k: root)
+    monkeypatch.setattr(port_lane, "release_branch", lambda *a, **k: None)
+    monkeypatch.setattr(lane, "gate", lambda job, ctx, ws: gates.GateResult("Clocks"))
+    monkeypatch.setattr(port_lane, "extract_synopsis", lambda text: "s" * 90)
+    return lane, new_job("PORT-Clocks", inputs=dict(ADD_STAMP)), lane_ctx(add_cfg(), tmp_path), ws, root
+
+
+@needs_git
+def test_the_port_makes_the_citations_follow_once_whatever_the_passes(tmp_path, monkeypatch):
+    gear = "### 1.4 Gear trains\n\nGears form trains.\n\n*Source:* Abc90 Theorem 2.8.\n\n*Needs:* §1.3.\n"
+    records = [COG_RECORD, {**COG_RECORD, "slug": "gear", "id": "1.4", "title": "Gear trains"}]
+    readme = CLOCKS.replace("*Needs:* Widgets §1.3.", "*Needs:* Widgets §1.3 and Widgets §1.4.")
+    lane, job, ctx, ws, root = port_setup(tmp_path, monkeypatch, MOVED_WIDGETS, {"cog.md": COG, "gear.md": gear},
+                                          records, readme)
+    assert lane.prepare(job, ctx).extra["addition_ids"] == {"Widgets": {"1.3": "1.4", "1.4": "1.5"}}
+    commit(root, {"TauCetiRoadmap/Clocks/README.md": readme}, "port")
+    ws.report.write_text("# Report\n")
+    for _pass in range(3):                         # the repair loop checks again after each repair
+        assert lane.check(job, ctx, ws) == []
+        assert "*Needs:* Widgets §1.4 and Widgets §1.5." in (root / "TauCetiRoadmap/Clocks/README.md").read_text()
+
+
+@needs_git
+def test_the_port_stops_for_a_human_when_the_additions_do_not_apply(tmp_path, monkeypatch):
+    lane, job, ctx, _ws, _root = port_setup(tmp_path, monkeypatch, WIDGETS, {"cog.md": COG},
+                                            [{**COG_RECORD, "layer": "Layer 9: Escapements"}])
+    with pytest.raises(base_lane.LaneBlocked, match="correct the package on the board"):
+        lane.prepare(job, ctx)
+
+
+def test_an_acceptance_under_add_stamps_every_job_it_releases_up_to_the_port():
+    review = new_job("REV-PKG-Clocks", inputs={"board_pr": 3, "operator": "op"})
+    for stamp, wanted in (("add", "add"), ("", None)):
+        passes = board.successors(review, board.Outcome(verdict="accepted", pr=3, operator="op", supplier_gaps=stamp))
+        fix = board.successors(passes[0], board.Outcome(round_complete=True))
+        second = board.successors(fix[0], board.Outcome())
+        last = board.successors(board.successors(second[0], board.Outcome(round_complete=True))[0], board.Outcome())
+        assert [j.kind for j in (passes[0], fix[0], second[0], last[0])] == ["redteam", "fix", "redteam", "port"]
+        assert {j.inputs.get("supplier_gaps") for j in [*passes, *fix, *second, *last]} == {wanted}
+    # a package with no board pull request: its port, then the red team on the roadmap pull request
+    [port] = board.successors(new_job("REV-PKG-Clocks"), board.Outcome(verdict="accepted", supplier_gaps="add"))
+    after = board.successors(port, board.Outcome(pr=7, operator="op"))
+    fix = board.successors(after[0], board.Outcome(round_complete=True))
+    assert all(j.inputs.get("supplier_gaps") == "add" for j in [port, *after, *fix])
+
+
+def test_a_comment_acceptance_is_made_in_the_mode_its_reviews_were_written_in():
+    ctx = SimpleNamespace(cfg=add_cfg())
+
+    def reviewed(*modes):
+        return [({}, replace(prreviews.Parsed(kind="review"), mode=m)) for m in modes]
+    assert boardpr.acceptance_mode(ctx, reviewed("add", "add")) == "add"
+    assert boardpr.acceptance_mode(ctx, reviewed("add", "contract")) == "contract"
+    assert boardpr.acceptance_mode(SimpleNamespace(cfg=example_config()), reviewed("add")) == "contract"
+    job = new_job("REV-PKG-Clocks")
+    assert boardpr.verdict_record(job, reviewed("add"), "accepted", "add")["supplier_gaps"] == "add"
+    assert "supplier_gaps" not in boardpr.verdict_record(job, reviewed("add"), "accepted")
+    # a worker's review submitted through a pull request: its verdict file's stamp
+    gh = CommentGH({"packages/Clocks/review.json": json.dumps({"review": {"status": "accepted", **ADD_STAMP}})})
+    outcome = intake.outcome_for(SimpleNamespace(cfg=add_cfg(), gh=gh), job, {}, [job])
+    assert outcome.verdict == "accepted" and outcome.supplier_gaps == "add"
+    assert intake.outcome_for(SimpleNamespace(cfg=example_config(), gh=gh), job, {}, [job]).supplier_gaps == ""
+
+
+def gate_lane_check(tmp_path, monkeypatch, mode: str) -> list[str]:
+    from tauceti_roadmap_worker.lanes import gate as gate_lane
+    seen = []
+    monkeypatch.setattr(base_lane.Lane, "check", lambda self, job, ctx, ws: [])
+    monkeypatch.setattr(gate_lane, "answer_problems", lambda ws, report: [])
+    monkeypatch.setattr(gate_lane, "load_order", lambda path: ["Clocks"])
+    monkeypatch.setattr(gate_lane, "order_path", lambda *a: tmp_path / "ORDER.txt")
+    for name, value in (("sibling_readmes", []), ("merged_for", set()), ("open_cycle_inputs", {})):
+        monkeypatch.setattr(gate_lane, name, lambda *a, value=value: value)
+    monkeypatch.setattr(gate_lane, "gate_problems",
+                        lambda ctx, ws, name, folder, opts, base="": seen.append(opts.supplier_gaps) or ([], None))
+    ws = workspace(tmp_path / mode, prs=[], pr_mode=mode)
+    gate_lane.GateLane().check(new_job("GATE-Clocks~1", inputs={"pr": 5}), lane_ctx(add_cfg(), tmp_path), ws)
+    return seen
+
+
+def test_a_gate_round_runs_the_gate_in_the_mode_of_its_pull_request(tmp_path, monkeypatch):
+    assert gate_lane_check(tmp_path, monkeypatch, "contract") == ["contract"]
+    assert gate_lane_check(tmp_path, monkeypatch, "add") == ["add"]
+
+
+def test_the_open_pull_requests_carry_the_mode_their_port_fixed(tmp_path):
+    cfg = add_cfg()
+    cfg.roadmap.pr_label = "roadmap-worker"
+    pulls = [{**ported_pr(), "number": 5, "head": {"sha": "a" * 40, "ref": "roadmap/clocks"}, "base": {"ref": "main"}},
+             {**ported_pr(author="outsider-one"), "number": 6, "head": {"sha": "b" * 40, "ref": "x"}, "base": {}}]
+    ctx = SimpleNamespace(cfg=cfg, gh=SimpleNamespace(api=lambda path, paginate=False: pulls), state=tmp_path, operator="op")
+    assert [(p["pr"], p["mode"]) for p in base_lane.open_roadmap_prs(ctx)] == [(5, "contract"), (6, "add")]
+    ctx.cfg = example_config()
+    ctx.cfg.roadmap.pr_label = "roadmap-worker"
+    assert all("mode" not in p for p in base_lane.open_roadmap_prs(ctx))
+
+
+@needs_git
+def test_a_gate_rounds_prepare_reads_the_mode_of_its_pull_request(tmp_path, monkeypatch):
+    from tauceti_roadmap_worker.lanes import Context, lane_for
+    from tauceti_roadmap_worker.lanes import gate as gate_lane
+
+    from .test_answered_reviews import PR, REVIEW_A, PullGH, fake_git, gate_job
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(base_lane.gitops, "git", fake_git)
+    monkeypatch.setattr(base_lane.gitops, "sync_checkout", lambda repo, dest, *a, **k: dest.mkdir(parents=True,
+                                                                                                    exist_ok=True))
+    monkeypatch.setattr(base_lane.gitops, "checkout_pr", lambda repo, dest, *a, **k: dest.mkdir(parents=True,
+                                                                                                  exist_ok=True))
+    for mode in ("contract", "add"):
+        monkeypatch.setattr(gate_lane, "open_roadmap_prs", lambda ctx, mode=mode: [{**PR, "mode": mode}])
+        ctx = Context(cfg=add_cfg(), gh=PullGH(reviews=[REVIEW_A]), board=FakeBoard(), claims=None, worker_id="w1",
+                      operator=PR["owner"], agent="codex", model="m", conf="/conf.toml", dry_run=True)
+        job = gate_job()
+        ws = lane_for(job).prepare(job, ctx)
+        assert lane_for(job).gap_mode(job, ctx, ws) == mode
+        assert ("--supplier-gaps", mode) == tuple(lane_for(job).values(job, ctx, ws)["GATE"].split()[-2:])
+
+
+def test_a_red_team_fix_of_a_pull_request_runs_the_gate_in_its_mode(tmp_path, monkeypatch):
+    lane, seen = fix_lane.RedTeamFixLane(), []
+    entry = {"pr": 5, "name": "Clocks", "branch": "roadmap/clocks", "head": "a" * 40}
+    monkeypatch.setattr(base_lane.Lane, "prepare", lambda self, job, ctx: workspace(tmp_path / "prepared"))
+    monkeypatch.setattr(fix_lane, "sibling_checkouts", lambda *a, **k: [])
+    monkeypatch.setattr(fix_lane, "pr_branch_worktree", lambda *a, **k: (tmp_path / "wt", "a" * 40))
+    job = new_job("FIX-RT-Clocks~1", inputs={"pr": 5, "reviews": ["RT-Clocks~1a"], **ADD_STAMP})
+    for mode in ("contract", "add"):
+        monkeypatch.setattr(fix_lane, "open_roadmap_prs", lambda ctx, mode=mode: [{**entry, "mode": mode}])
+        ws = lane.prepare(job, lane_ctx(add_cfg(), tmp_path))
+        assert ws.extra["pr_mode"] == mode and lane.gap_mode(job, lane_ctx(add_cfg(), tmp_path), ws) == mode
+    # and its check runs the gate in that mode
+    monkeypatch.setattr(base_lane.Lane, "check", lambda self, job, ctx, ws: [])
+    monkeypatch.setattr(fix_lane, "unanswered_gaps", lambda *a: [])
+    monkeypatch.setattr(fix_lane.replies, "coverage_problems", lambda *a: [])
+    monkeypatch.setattr(lane, "review_texts", lambda job, ctx, ws: [])
+    monkeypatch.setattr(fix_lane.gitops, "git", lambda cwd, *a, **k: "b" * 40 if a[:1] == ("rev-parse",) else "")
+    monkeypatch.setattr(fix_lane, "repair_order_file", lambda *a, **k: tmp_path / "ORDER.txt")
+    for name, value in (("load_order", []), ("sibling_readmes", []), ("merged_for", set()), ("open_cycle_inputs", {}),
+                        ("worktree_elaboration_problems", [])):
+        monkeypatch.setattr(fix_lane, name, lambda *a, value=value, **k: value)
+    monkeypatch.setattr(fix_lane.gates, "run_gate", lambda wt, name, opts, **k: seen.append(opts.supplier_gaps)
+                        or gates.GateResult("Clocks"))
+    for mode in ("contract", "add"):
+        ws = workspace(tmp_path / mode, pr=5, head="a" * 40, prs=[], pr_mode=mode)
+        ws.report.write_text("## R01 (P2) — applied\n\nDone.\n")
+        assert lane.check(job, lane_ctx(add_cfg(), tmp_path), ws) == []
+    assert seen == ["contract", "add"]
+
+
+def test_the_red_team_fix_on_the_board_checks_the_packages_additions(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, readme=CLOCKS + "\nWhat Widgets must provide (gap:gear): a gear.\n")
+    ws.report.write_text(fix_report("applied: added Widgets §1.3"))
+    lane = fix_lane.RedTeamFixLane()
+    monkeypatch.setattr(fix_lane, "package_scan", lambda *a: [])
+    monkeypatch.setattr(lane, "review_texts", lambda job, ctx, ws: [("RT-Clocks~1a", GAP_REVIEW)])
+    job = new_job("FIX-RT-Clocks~1", inputs={"board_pr": 3, "reviews": ["RT-Clocks~1a"], **ADD_STAMP})
+    problems = lane.board_check(job, lane_ctx(add_cfg(), tmp_path), ws)
+    assert any(p.startswith("README.md line 11: a supplier gap (`gap:gear`)") for p in problems)
+    contract = new_job("FIX-RT-Clocks~1", inputs={"board_pr": 3, "reviews": ["RT-Clocks~1a"]})
+    assert not any("supplier gap" in p for p in lane.board_check(contract, lane_ctx(add_cfg(), tmp_path), ws))
+
+
+@needs_git
+def test_an_incremental_re_review_owes_rows_for_what_changed_since_the_previous_head(tmp_path, monkeypatch):
+    root = tmp_path / "content"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    plain = CLOCKS.replace("*Needs:* Widgets §1.3.", "*Needs:* Mathlib.")
+    commit(root, {"TauCetiRoadmap/Clocks/README.md": plain}, "main")
+    git(root, "checkout", "-q", "-b", "roadmap/clocks")
+    commit(root, {"TauCetiRoadmap/Clocks/README.md": CLOCKS}, "first round")
+    previous = git(root, "rev-parse", "HEAD").strip()
+    second = CLOCKS + "\n### 1.2 Hands\n\nHands turn.\n\n*Needs:* Gears §2.1.\n"
+    commit(root, {"TauCetiRoadmap/Clocks/README.md": second}, "second round")
+    head = git(root, "rev-parse", "HEAD").strip()
+    monkeypatch.setattr(prreview_lane, "pr_base", lambda ctx, ws: "main")
+    ws = workspace(tmp_path, head=head, readme=root / "TauCetiRoadmap/Clocks/README.md")
+    ws.workdir = root
+    report = "| section | cites | found | states what is used? | note |\n| - | - | - | - | - |\n| 1.2 | Gears §2.1 | yes | yes | x |\n"
+    lane, ctx = prreview_lane.PRReviewLane(), lane_ctx(add_cfg(), tmp_path)
+    job = new_job("PRREVIEW-Clocks~2", inputs={"pr": 5, "head": head, "previous_head": previous})
+    ws.extra["mode"] = "incremental"
+    assert lane.citation_problems(job, ctx, ws, report) == []
+    ws.extra["mode"] = "full"
+    assert lane.citation_problems(job, ctx, ws, report) == [
+        "report: the table of supplier citations has no row for 1.1 → Widgets (one row per citation: the section in the "
+        "first column, the roadmap and section it cites in the second)"]
+
+
+@needs_git
+def test_the_same_unit_in_two_pull_requests_is_no_collision(tmp_path, monkeypatch):
+    from .test_overlaps import build
+    trellises = "TauCetiRoadmap/Trellises/README.md"
+    main = {trellises: "# Roadmap: trellises\n\n## Layer 1: basics\n\n### 1.2 Lath spacing\n\n## References\n"}
+    ours = {trellises: main[trellises].replace("\n## References", "\n### 1.3 Dual trellises\n\nText.\n\n## References")}
+    _cfg, index = build(tmp_path, monkeypatch, [main], [(7, "author-one", 0, ours), (9, "author-two", 0, dict(ours))])
+    assert overlaps.collisions(tmp_path / "state", index) == []
+
+
+# --- the label `gaps` in a posted review (it is a check's label under "add" only) -------------------------
+
+def test_a_posted_review_may_write_gaps_under_contract_and_not_under_add(tmp_path, monkeypatch):
+    from .test_review_remarks import REPORT
+    report = REPORT.replace("Relabel it.", "Relabel it. The plan's `gaps` list names the cog.")
+    assert prreviews.plain_language_problems(report) == []
+    assert any("('`gaps`')" in p for p in prreviews.plain_language_problems(report, adding=True))
+    # the pull-request review holds its report to the label in its own mode
+    for name in ("provenance_problems", "checkout_problems", "board_edit_problems", "citation_problems"):
+        monkeypatch.setattr(prreview_lane.PRReviewLane, name, lambda self, *a, **k: [])
+    monkeypatch.setattr(prreview_lane, "pr_base", lambda ctx, ws: "main")
+    for mode, refused in (("contract", False), ("add", True)):
+        job, ws = prreview_ws(tmp_path / mode, report.split("\n", 1)[1], {"status": "accepted", "findings": 0})
+        problems = prreview_lane.PRReviewLane().check(job, lane_ctx(add_cfg(mode), tmp_path / mode), ws)
+        assert any("('`gaps`')" in p for p in problems) is refused, (mode, problems)
+
+
+# --- a pull request the worker ported: its other folders are additions or hits ----------------------------
+
+@needs_git
+def test_the_review_of_a_ported_pull_request_holds_its_other_folders_on_main_to_the_additive_rule(tmp_path):
+    def review_gate(root, base="main"):
+        opts = replace(gates.GateOptions(), supplier_gaps="add", carried_folders=["Widgets", "Sundials"],
+                       addition_base="main", addition_consumer="Clocks")
+        return gates.run_gate(root, "Clocks", opts, base=base)
+    reworded = with_cog().replace("Two sprockets mesh in a gear.", "Two sprockets mesh.")
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Clocks/README.md": CLOCKS,
+                                         "TauCetiRoadmap/Widgets/README.md": reworded,
+                                         "TauCetiRoadmap/Sundials/README.md": "# Roadmap: sundials\n"})
+    found = review_gate(root)
+    assert found.details["outside-folder"] == [
+        "TauCetiRoadmap/Widgets/README.md: not a supplier addition (TauCetiRoadmap/Widgets/README.md line 40 "
+        "changed: `Two sprockets mesh in a gear.`)"]           # Sundials, not on main, is the pull request's own
+    commit(root, {"TauCetiRoadmap/Widgets/README.md": with_cog()}, "the addition alone")
+    found = review_gate(root)
+    assert found.counts["outside-folder"] == 0 and found.additions == ["Widgets"]
+    # a repair, gated against the head reviewed, may edit the unit the pull request adds, read since main
+    reviewed = git(root, "rev-parse", "HEAD").strip()
+    commit(root, {"TauCetiRoadmap/Widgets/README.md": with_cog().replace("carries a cog", "carries one cog")}, "fix")
+    assert review_gate(root, base=reviewed).counts["outside-folder"] == 0
+    # and is refused when it changes an old line of the supplier
+    commit(root, {"TauCetiRoadmap/Widgets/README.md": reworded}, "reword")
+    assert "line 40 changed" in review_gate(root, base=reviewed).details["outside-folder"][0]
+    # a folder of the pull request stays its own in the review of a pull request made by hand
+    allowed = replace(gates.GateOptions(), supplier_gaps="add", outside_folder_allow=[r"^TauCetiRoadmap/Widgets/",
+                                                                                      r"^TauCetiRoadmap/Sundials/"])
+    assert gates.run_gate(root, "Clocks", allowed, base="main").counts["outside-folder"] == 0
+
+
+def test_the_review_gate_of_a_ported_pull_request_carries_its_folders_instead_of_allowing_them(tmp_path):
+    lane, job = prreview_lane.PRReviewLane(), new_job("PRREVIEW-Clocks~1", inputs={"roadmaps": ["Clocks", "Widgets"]})
+    allowance = r"^TauCetiRoadmap/Widgets/"
+    for mode, extra, carried in (("add", {"ported": "Clocks"}, True), ("add", {}, False),
+                                 ("contract", {"ported": "Clocks"}, False)):
+        ws = workspace(tmp_path / f"{mode}{len(extra)}", prs=[], **({"pr_mode": mode} | extra))
+        opts = lane.gate_options(job, lane_ctx(add_cfg(mode), tmp_path), ws)
+        assert (opts.carried_folders == ["Widgets"]) is carried and (allowance in opts.outside_folder_allow) is not carried
+        assert (opts.addition_consumer, opts.addition_base) == (("Clocks", "origin/main") if carried else ("", ""))
+
+
+def test_the_pull_request_review_reads_the_mode_and_the_port_from_the_pull_request(tmp_path, monkeypatch):
+    from tauceti_roadmap_worker.gh import GHError
+    from tauceti_roadmap_worker.lanes import Context
+
+    from . import test_lane_dry_run as dry_run
+    from .test_lane_dry_run import SHA
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    for target, fake in (("git", dry_run.fake_git), ("sync_checkout", dry_run.fake_checkout),
+                         ("checkout_pr", dry_run.fake_checkout)):
+        monkeypatch.setattr(prreview_lane.gitops, target, fake)
+    monkeypatch.setattr(prreview_lane, "open_roadmap_prs", lambda ctx: dry_run.PRS)
+    pull = {"state": "open", "head": {"sha": SHA, "ref": "roadmap/foo"}, "base": {"ref": "main"},
+            "user": {"login": "alice"}, "labels": [{"name": "roadmap-worker"}],
+            "body": '<!-- tauceti-roadmap-pr {"roadmap": "Foo", "job": "PORT-Foo"} -->'}
+
+    class PullGH:
+        def api(self, path, **kwargs):
+            if path.endswith("/pulls/905"):
+                return pull
+            raise GHError(f"{path}: 404")
+
+        def raw_file(self, *a, **k):
+            raise GHError("404")
+    cfg = add_cfg()
+    cfg.roadmap.pr_label = "roadmap-worker"
+    ctx = Context(cfg=cfg, gh=PullGH(), board=FakeBoard(), claims=None, worker_id="w1", operator="alice",
+                  agent="codex", model="m", conf="/conf.toml", dry_run=True)
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": SHA, "owner": "alice", "name": "Foo"})
+    ws = prreview_lane.PRReviewLane().prepare(job, ctx)
+    assert ws.extra["pr_mode"] == "contract" and ws.extra["ported"] == "Foo"
+    pull["user"] = {"login": "outsider-one"}                     # a person's pull request with a copied marker
+    ws = prreview_lane.PRReviewLane().prepare(job, ctx)
+    assert ws.extra["pr_mode"] == "add" and "ported" not in ws.extra
+
+
+# --- what a new unit owes, and what it may not bring -------------------------------------------------------
+
+def test_an_addition_that_introduces_a_gap_in_the_supplier_is_refused(tmp_path):
+    pawl = COG.replace("*Needs:* §1.2.", "*Needs:* §1.2 and `gap:pawl-exists`.\n\nWhat Gears must provide: a pawl.")
+    problems = additions.supplier_addition("Clocks", WIDGETS, with_cog(unit=pawl)).problems
+    assert [p.split(":")[0] for p in problems] == ["README.md line 34", "README.md line 36"]
+    assert all("the addition introduces a supplier gap in the supplier" in p for p in problems)
+    pkg, active = package_tree(tmp_path, CLOCKS, [COG_RECORD], {"cog.md": pawl}, [COG_GAP])
+    assert any("introduces a supplier gap" in p for p in additions.package_problems(pkg, "Clocks", None, active))
+
+
+def add_brief(lane: str) -> str:
+    return prompts.render(lane, {k: f"<{k}>" for k in prompts.placeholders(lane, mode="add")}, mode="add")
+
+
+def test_the_add_brief_leaves_a_new_units_sources_to_the_review():
+    review = add_brief("review")
+    for said in ("the worker demands no source line of a new section",
+                 "A new section cites a source only with a locator that the consumer's README or the supplier's README "
+                 "already gives",
+                 "a section without a source line derives its statement from the sections its needs line cites"):
+        assert said in " ".join(review.split()), said
+    package = " ".join(add_brief("package").split())
+    assert "It carries no record line (`*In Tau Ceti:*`" in package and "No other labelled line is required" in package
+    # what the brief says of a label inside a heading is what the reader does with it
+    assert ("a label of another numbering inside a heading, `**5.5.1**` or `**A.2**` inside `### 5.5`, is part of that "
+            "heading's unit, and the new unit is then a heading") in package
+    o = additions.outline("## Layer 5: x\n\n### 5.5 Series\n\nText.\n\n**A.2 Part.** Of 5.5.\n")
+    assert [(u.id, u.kind) for u in o.layers[0].units] == [("5.5", "h3")]
+
+
+# --- the Lean file: a command after an attribute or a modifier, at the margin or indented --------------------
+
+@pytest.mark.parametrize("command", ["private axiom bad : False", "protected axiom bad : False",
+                                     "unsafe axiom bad : False", "@[simp] axiom bad : False",
+                                     "run_cmd pure ()", "elab_rules : term | _ => pure default",
+                                     "declare_syntax_cat widget", "deriving instance Repr for Nat", "unseal widget",
+                                     "alias sprocket := widget_sprocket", "noncomputable section"])
+def test_a_command_after_a_declaration_is_no_addition_whatever_stands_before_it(command):
+    old = WIDGETS_LEAN
+    for at in ("", "  "):
+        new = old + COG_DECLARATION + at + command + "\n"
+        assert any("added:" in p for p in additions.lean_addition_problems(old, new)), (at, command)
+
+
+def test_declarations_with_attributes_and_modifiers_are_an_addition():
+    for head in ("@[simp] theorem", "private theorem", "protected theorem", "@[simp] private theorem"):
+        new = WIDGETS_LEAN + COG_DECLARATION.replace("theorem", head) + "  open Nat in\n  example : True := trivial\n"
+        assert additions.lean_addition_problems(WIDGETS_LEAN, new) == [], head
+
+
+def test_a_hit_the_old_file_had_stays_old_when_an_import_moves_its_line():
+    old = ("module\n\npublic import Mathlib.Data.Nat.Basic\n\ntheorem two_eq (n : Nat) : n + 0 = n := by\n  simp\n\n"
+           "theorem two_eq' (n : Nat) : n + 0 = n := by\n  simp\n")
+    assert "(line 5)" in gates.lean_text_hits(old)["statement-hygiene"][0].text
+    new = old.replace("Basic\n", "Basic\npublic import Mathlib.Logic.Basic\n", 1)
+    assert additions.lean_gate_problems(old, new) == []
+    assert additions.lean_gate_problems(old, new + "\ntheorem two_eq'' (n : Nat) : n + 0 = n := by\n  simp\n")
+
+
+# --- layers of numbered groups -------------------------------------------------------------------------------
+
+GROUPED = """## Layer AL.0: Fourier analysis
+
+### AL.0.1 Annihilators
+
+#### AL.0.1.1 The annihilator
+
+An annihilator.
+
+*Needs:* Mathlib.
+
+#### AL.0.1.2 Its closedness
+
+It is closed.
+
+*Needs:* §AL.0.1.1.
+
+### AL.0.3 Distributions
+
+#### AL.0.3.1 Schwartz space
+
+A space.
+
+*Needs:* Mathlib.
+
+#### AL.0.3.6 Point supports
+
+Supported at a point.
+
+*Needs:* §AL.0.3.1.
+
+### Examples
+
+None.
+
+## Layer AL.1: Zeta integrals
+
+### AL.1.1 Characters
+
+#### AL.1.1.1 Quasi-characters
+
+A character.
+
+*Needs:* §AL.0.3.1.
+"""
+
+
+def grouped_unit(uid: str, title: str = "Partial transforms") -> str:
+    return f"#### {uid} {title}\n\nA transform.\n\n*Needs:* §AL.0.3.1.\n"
+
+
+def test_a_unit_ends_a_group_of_its_layer_with_the_next_id_of_that_group():
+    o = additions.outline(GROUPED)
+    assert [(g.id, [u.id for u in g.units]) for g in o.layers[0].groups] == [
+        ("AL.0.1", ["AL.0.1.1", "AL.0.1.2"]), ("AL.0.3", ["AL.0.3.1", "AL.0.3.6"])]
+    end_of_first = GROUPED.replace("### AL.0.3 Distributions", grouped_unit("AL.0.1.3") + "\n### AL.0.3 Distributions")
+    found = additions.supplier_addition("Clocks", GROUPED, end_of_first)
+    assert found.ok and found.ids == ["AL.0.1.3"], found.problems
+    end_of_second = GROUPED.replace("### Examples", grouped_unit("AL.0.3.7") + "\n### Examples")
+    assert additions.supplier_addition("Clocks", GROUPED, end_of_second).ok
+    # the next id of the group it ends, not of another group
+    wrong = GROUPED.replace("### AL.0.3 Distributions", grouped_unit("AL.0.3.7") + "\n### AL.0.3 Distributions")
+    assert "are numbered AL.0.3.7, not AL.0.1.3" in additions.supplier_addition("Clocks", GROUPED, wrong).problems[0]
+    middle = GROUPED.replace("#### AL.0.3.6", grouped_unit("AL.0.3.7") + "\n#### AL.0.3.6")
+    assert "stands in the middle of `AL.0.3 Distributions`" in additions.supplier_addition(
+        "Clocks", GROUPED, middle).problems[0]
+
+
+def test_apply_puts_a_unit_at_the_end_of_its_group_and_never_in_another(tmp_path):
+    layer = "Layer AL.0: Fourier analysis"
+    named = additions.apply_addition(GROUPED, layer, grouped_unit("AL.0.1.9"), group="AL.0.1 Annihilators")
+    assert named.unit.id == "AL.0.1.3" and named.ids == {"AL.0.1.9": "AL.0.1.3"}
+    assert named.readme == GROUPED.replace("### AL.0.3 Distributions",
+                                           grouped_unit("AL.0.1.3") + "\n### AL.0.3 Distributions")
+    by_id = additions.apply_addition(GROUPED, layer, grouped_unit("AL.0.3.8"))     # no group named: its id tells it
+    assert by_id.unit.id == "AL.0.3.7" and additions.supplier_addition("Clocks", GROUPED, by_id.readme).ok
+    assert additions.apply_addition(GROUPED, layer, grouped_unit("AL.0.3.8"), group="AL.0.3").unit.id == "AL.0.3.7"
+    assert additions.apply_addition(GROUPED, layer, grouped_unit("AL.0.3.8"), group="AL.0.2").problems == [
+        "the unit: `Layer AL.0: Fourier analysis` has no group `AL.0.2` (an addition ends a group of the supplier as it "
+        "is on main)"]
+    # an id that only shares the numbering of a group's lettered units (`3.5`, `3.3a`) ends the layer
+    lettered = ("## Layer 3: Paths\n\n### 3.3 Spheres\n\n#### 3.3a Round\n\nRound.\n\n*Needs:* Mathlib.\n\n"
+                "#### 3.3b Square\n\nSquare.\n\n*Needs:* §3.3a.\n\n### 3.4 Tori\n\nTori.\n\n*Needs:* §3.3a.\n")
+    end = additions.apply_addition(lettered, "Layer 3: Paths", "### 3.9 Knots\n\nKnots.\n\n*Needs:* §3.4.\n")
+    assert end.unit.id == "3.5" and end.readme.endswith("### 3.5 Knots\n\nKnots.\n\n*Needs:* §3.4.\n")
+    # a package record names the group; the port's application takes it there
+    record = {"slug": "pt", "supplier": "Widgets", "layer": layer, "group": "AL.0.1 Annihilators", "id": "AL.0.1.3",
+              "title": "Partial transforms"}
+    readme = CLOCKS.replace("Widgets §1.3", "Widgets §AL.0.1.3")
+    pkg, active = package_tree(tmp_path, readme, [record], {"pt.md": grouped_unit("AL.0.1.3")}, [], supplier=GROUPED,
+                               lean=None)
+    assert additions.package_problems(pkg, "Clocks", None, active) == []
+    assert additions.read_records(pkg)[0][0]["group"] == "AL.0.1 Annihilators"
+
+
+# --- ids: source locators, apparatus labels, layers with no unit, capital letters ---------------------------
+
+LOCATED = """## Layer 2: Gears
+
+### 2.5 Gear trains
+
+A gear train ([Quill], §2.6, p. 3; Proposition 2.7(2)).
+
+*Needs:* Widgets §2.6.
+
+## Layer 3: Clocks
+"""
+
+
+def test_an_id_a_source_locator_names_admits_the_first_later_free_id_too():
+    assert {"2.6", "2.7"} <= additions.located_ids(LOCATED) and "2.6" not in additions.located_ids(
+        LOCATED.replace("[Quill], §2.6", "Gears §2.6").replace("Proposition 2.7(2)", "x"), {"Gears", "Widgets"})
+    def added(uid):
+        return LOCATED.replace("\n## Layer 3", f"\n### {uid} Escapements\n\nAn escapement.\n\n*Needs:* §2.5.\n\n"
+                                              "## Layer 3")
+    assert additions.supplier_addition("Clocks", LOCATED, added("2.6")).ok
+    assert additions.supplier_addition("Clocks", LOCATED, added("2.8")).ok
+    assert "numbered 2.7, not 2.8 or 2.6" in additions.supplier_addition("Clocks", LOCATED, added("2.7")).problems[0]
+    applied = additions.apply_addition(LOCATED, "Layer 2: Gears", "### 2.6 Escapements\n\nAn escapement.\n\n"
+                                       "*Needs:* §2.5.\n")
+    assert applied.unit.id == "2.8" and applied.ids == {"2.6": "2.8"}
+    # a range in a locator names its interior, and a self-reference such as `AA.2.6` is no locator
+    assert additions.located_ids("[Fenn], Lemmas 4.8–4.10, and AA.2.6 here.") == {"4.8", "4.9", "4.10"}
+
+
+def test_a_label_in_an_apparatus_section_takes_no_id():
+    worked = ("## Layer 1: Forms\n\n### 1.1 Forms\n\nForms.\n\n*Needs:* Mathlib.\n\n### 1.2 Levels\n\nLevels.\n\n"
+              "*Needs:* §1.1.\n\n## Worked examples\n\n- **`1.3` = `1.0.1.3.1`, the first even form.** Data.\n")
+    o = additions.outline(worked)
+    assert "1.3" not in o.taken() and additions.next_ids(o, o.layers[0]) == ["1.3"]
+
+
+def test_a_layer_with_no_unit_takes_the_first_id_of_the_readmes_numbering():
+    old = ("## Layer 2: Gears\n\n### 2.1 Gears\n\nGears.\n\n*Needs:* Mathlib.\n\n### 2.2 Trains\n\nTrains.\n\n"
+           "*Needs:* §2.1.\n\n## Layer 3: Clocks\n\nThe clocks layer.\n\n## Layer 4: Dials\n\n### 4.1 Dials\n\nDials.\n\n"
+           "*Needs:* §2.2.\n")
+    def added(head):
+        return old.replace("The clocks layer.\n", f"The clocks layer.\n\n{head}\n\nClocks.\n\n*Needs:* §2.2.\n")
+    o = additions.outline(old)
+    assert additions.first_id(o, o.layers[1]) == "3.1" and additions.next_ids(o, o.layers[1], 2) == ["3.1", "3.2"]
+    assert additions.supplier_addition("Clocks", old, added("### 3.1 Clock faces")).ok
+    assert additions.supplier_addition("Clocks", old, added("### Clock faces")).ok
+    assert "numbered 3.4, not 3.1" in additions.supplier_addition("Clocks", old, added("### 3.4 Clock faces")).problems[0]
+    assert additions.apply_addition(old, "Layer 3: Clocks", "### 3.9 Clock faces\n\nClocks.\n\n*Needs:* §2.2.\n"
+                                    ).unit.id == "3.1"
+
+
+def test_an_id_that_counts_in_capital_letters_takes_the_next_letter():
+    old = ("## Layer 10: Curves\n\n### 10A Specialization\n\nA.\n\n*Needs:* Mathlib.\n\n### 10B Cohomology\n\nB.\n\n"
+           "*Needs:* §10A.\n")
+    o = additions.outline(old)
+    assert [u.id for u in o.layers[0].units] == ["10A", "10B"] and additions.next_ids(o, o.layers[0]) == ["10C"]
+    unit = "\n### 10C Sheaves\n\nC.\n\n*Needs:* §10B.\n"
+    assert additions.supplier_addition("Clocks", old, old + unit).ok
+    assert "numbered 10B, not 10C" in additions.supplier_addition(
+        "Clocks", old, old + unit.replace("10C", "10B")).problems[0]
+
+
+# --- citations in every form the roadmaps write them ---------------------------------------------------------
+
+@pytest.mark.parametrize("text", ["Family/Widgets §1.3", "Widgets CL2, §1.3", "[Widgets] §1.3", "| Widgets | §1.3 |",
+                                  "Widgets **§1.3**"])
+def test_a_citation_in_a_family_path_a_layer_code_brackets_a_table_or_bold_is_read(text):
+    assert additions.cites(text, "Widgets", "1.3")
+    assert "1.4" in additions.rewrite_citations(text, "Widgets", {"1.3": "1.4"})
+
+
+# --- the consumers, the references and the supplier's own suppliers -------------------------------------------
+
+def test_a_sentence_appended_to_a_consumers_line_is_an_entry_and_any_other_change_is_explained():
+    para = WIDGETS.replace("- Clocks uses §1.1.\n", "Clocks uses §1.1.\n")
+    appended = with_cog(para).replace("Clocks uses §1.1.\n", "Clocks uses §1.1. Sundials uses §1.3.\n")
+    found = additions.supplier_addition("Sundials", para, appended)
+    assert found.ok and found.consumers == 1
+    reworded = with_cog(para).replace("Clocks uses §1.1.\n", "Clocks uses §1.1 and §1.2. Sundials uses §1.3.\n")
+    problem = additions.supplier_addition("Sundials", para, reworded).problems[0]
+    assert problem.startswith("README.md line 48 changed: `Clocks uses §1.1.` (in the downstream consumers an addition "
+                              "adds one entry or sentence for each consumer roadmap it names")
+    assert "does not name Sundials" in additions.supplier_addition(
+        "Sundials", para, appended.replace("Sundials uses", "Moondials uses")).problems[0]
+
+
+def test_a_reference_entry_of_a_refused_unit_is_not_said_to_have_no_unit():
+    refs = WIDGETS + "\n## References\n\n- **Abc90**: A. Author, *Widgets*.\n"
+    misplaced = refs.replace("Two sprockets mesh in a gear.\n", "Two sprockets mesh in a gear.\n\n"
+                             + COG.replace("Abc90 Theorem 2.7", "Xyz12 Theorem 1").replace("1.3", "2.2"))
+    problems = additions.supplier_addition("Clocks", refs, misplaced + "- **Xyz12**: B. Author, *Cogs*.\n").problems
+    assert problems and not any("added with no new unit" in p for p in problems), problems
+
+
+SUPPLIED = WIDGETS.replace("### From Mathlib\n\n- `MulAction`.\n",
+                           "### From Mathlib\n\n- `MulAction`.\n\n### From other roadmaps\n\n- **Springs**: §2.1.\n")
+
+
+def test_a_supplier_may_list_a_roadmap_a_new_unit_needs_and_nothing_else_there():
+    unit = COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §3.1.")
+    entry = "- **Springs**: §2.1.\n"
+    listed = with_cog(SUPPLIED, unit=unit).replace(entry, entry + "- **Gears**: §3.1 (the pawl of a gear).\n")
+    found = additions.supplier_addition("Clocks", SUPPLIED, listed)
+    assert found.ok and found.contracts == 1, found.problems
+    unneeded = with_cog(SUPPLIED).replace(entry, entry + "- **Gears**: §3.1.\n")
+    assert "no new unit needs Gears" in additions.supplier_addition("Clocks", SUPPLIED, unneeded).problems[0]
+    cited = with_cog(SUPPLIED, unit=COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Springs §2.2.")).replace(
+        entry, entry + "- **Springs**: §2.2.\n")
+    assert "the supplier cites or lists Springs already" in additions.supplier_addition(
+        "Clocks", SUPPLIED, cited).problems[0]
+    twice = listed.replace("(the pawl of a gear).\n", "(the pawl of a gear).\n- **Gears**: §3.2.\n")
+    assert any("a second entry for Gears" in p for p in additions.supplier_addition("Clocks", SUPPLIED, twice).problems)
+    changed = with_cog(SUPPLIED, unit=unit).replace(entry, "- **Springs**: §2.1 and §2.2.\n")
+    assert "(in the supplier's own list of suppliers an addition adds one entry" in additions.supplier_addition(
+        "Clocks", SUPPLIED, changed).problems[0]
+
+
+# --- an addition with no unit -------------------------------------------------------------------------------
+
+@needs_git
+def test_a_supplier_change_with_no_new_unit_stays_an_outside_folder_hit(tmp_path):
+    entry_only = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Clocks uses §1.2 too.\n")
+    assert additions.supplier_addition("Clocks", WIDGETS, entry_only).ok          # an addition of no unit
+    root = content_tree(tmp_path, None, {"TauCetiRoadmap/Clocks/README.md": CLOCKS,
+                                         "TauCetiRoadmap/Widgets/README.md": entry_only})
+    found = gate(root, "add")
+    assert found.details["outside-folder"] == ["TauCetiRoadmap/Widgets/README.md: not a supplier addition (no new unit)"]
+
+
+# --- the mode at rest, at the explorer's import, on the command line, in the package's text gates ----------
+
+class RestGH:
+    def __init__(self, files):
+        self.files = files
+
+    def raw_file(self, repo, path, ref=""):
+        from tauceti_roadmap_worker.gh import GHError
+        if path not in self.files:
+            raise GHError(f"{path}: 404")
+        return self.files[path]
+
+
+def test_board_resume_reads_the_mode_of_an_acceptance_from_the_verdict_file():
+    job = new_job("REV-PKG-Clocks")
+    report = "# Review of Clocks\n\n**Verdict:** accepted\n"
+    verdict = {"review": {"status": "accepted", "reviewer": "independent-review-REV-PKG-Clocks", "findings": 0}}
+    files = {"packages/Clocks/reports/REV-PKG-Clocks.md": report,
+             "packages/Clocks/review.json": json.dumps({"review": {**verdict["review"], "supplier_gaps": "add"}})}
+    rest = intake.outcome_at_rest(SimpleNamespace(cfg=add_cfg(), gh=RestGH(files)), job, [job])
+    assert rest.verdict == "accepted" and rest.supplier_gaps == "add"
+    files["packages/Clocks/review.json"] = json.dumps(verdict)
+    assert intake.outcome_at_rest(SimpleNamespace(cfg=add_cfg(), gh=RestGH(files)), job, [job]).supplier_gaps == ""
+    # under "contract" the verdict file is not read for it
+    files.pop("packages/Clocks/review.json")
+    assert intake.outcome_at_rest(SimpleNamespace(cfg=example_config(), gh=RestGH(files)), job, [job]).supplier_gaps == ""
+
+
+def test_the_explorer_import_stamps_its_red_team_passes_with_the_configurations_mode(explorer_checkout,  # noqa: F811
+                                                                                     monkeypatch):
+    from tauceti_roadmap_worker import explorer
+
+    from .test_explorer import plan
+    root = explorer_checkout
+    steps = plan(root, mode="add")
+    assert [j.inputs.get("supplier_gaps") for j in [steps["Alpha"].job, *steps["Alpha"].extra]] == ["add", "add"]
+    steps = plan(root)
+    assert all("supplier_gaps" not in j.inputs for j in [steps["Alpha"].job, *steps["Alpha"].extra])
+    seen = []
+    monkeypatch.setattr(explorer, "plan_import", lambda *a, **k: seen.append(a[-1]) or [])
+    monkeypatch.setattr(explorer.Explorer, "read", lambda root: None)
+    for target in ("open_imports", "ported_roadmaps"):
+        monkeypatch.setattr(explorer, target, lambda ctx: {})
+    ctx = SimpleNamespace(cfg=add_cfg(), board=SimpleNamespace(all_jobs=lambda: []))
+    explorer.import_explorer(ctx, root)
+    assert seen == ["add"]
+
+
+def test_the_gate_command_checks_in_the_mode_it_is_given(tmp_path, monkeypatch, capsys):
+    from tauceti_roadmap_worker import cli
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    seen = []
+    monkeypatch.setattr(gates, "run_gate", lambda wt, name, opts, base="", build_cmd="": seen.append(
+        opts.supplier_gaps) or gates.GateResult(name))
+    conf = str(HERE / "tauceti-roadmap.toml.example")
+    assert cli.main(["--conf", conf, "gate", str(tmp_path), "Clocks", "--supplier-gaps", "add"]) == 0
+    assert cli.main(["--conf", conf, "gate", str(tmp_path), "Clocks"]) == 0
+    assert seen == ["add", "contract"]
+
+
+def test_the_package_text_gates_follow_the_mode_the_lane_holds_the_package_to(tmp_path, monkeypatch):
+    pkg = tmp_path / "board" / "packages" / "Clocks"
+    for f, text in (("README.md", CLOCKS.replace("Widgets §1.3", "Widgets §1 (gap:cog)")),
+                    ("Suggested.lean", "import Mathlib\n"), ("metadata.toml", 'topic = "math.GR"\n'),
+                    ("design/plan.json", json.dumps({"gaps": []}))):
+        (pkg / f).parent.mkdir(parents=True, exist_ok=True)
+        (pkg / f).write_text(text)
+    for name in ("repair_order_file", "gate_order_file", "merged_for"):
+        monkeypatch.setattr(package_lane, name, lambda *a, **k: None)
+    monkeypatch.setattr(package_lane, "open_cycle_inputs", lambda *a, **k: {})
+    monkeypatch.setattr(package_lane, "load_order", lambda path: [])
+    monkeypatch.setattr(package_lane, "sibling_readmes", lambda *a, **k: {})
+    monkeypatch.setattr(package_lane.gates, "scan_folder", lambda name, readme, lean, opts: gates.GateResult(name))
+    ctx, ws = lane_ctx(add_cfg(), tmp_path), workspace(tmp_path)
+    undeclared = "README names gap:cog"
+    assert any(p.startswith(undeclared) for p in package_lane.package_scan(ctx, ws, "Clocks", pkg, "contract"))
+    assert not any(p.startswith(undeclared) for p in package_lane.package_scan(ctx, ws, "Clocks", pkg, "add"))
+    assert not any(p.startswith(undeclared) for p in package_lane.package_scan(ctx, ws, "Clocks", pkg))
+    # a red-team fix holds an unstamped package to "contract" under "add"
+    assert any(p.startswith(undeclared) for p in fix_lane.scan_in_mode(ctx, ws, "Clocks", pkg, "contract"))
+
+
+def test_a_comment_review_owing_the_table_waits_when_main_cannot_be_listed(monkeypatch):
+    cfg = add_cfg()
+    cfg.board.bot_logins = ["board-bot"]
+    job = new_job("REV-PKG-Clocks", inputs={"board_pr": 3})
+    job.state = "claimed"
+    ctx = SimpleNamespace(cfg=cfg, gh=CommentGH({"packages/Clocks/README.md": CLOCKS}), board=FakeBoard(),
+                          operator="board-bot")
+    notes = []
+    for target, fake in (("trusted", lambda *a, **k: True), ("independent", lambda *a, **k: True),
+                         ("note", lambda ctx, number, text: notes.append(text)), ("main_names", lambda ctx: None)):
+        monkeypatch.setattr(boardpr, target, fake)
+    review = ("Review (chatgpt) of " + "a" * 7 + "\n\nVerdict: needs_changes\n\n**Summary.** x\n\n1. **F01** (P2) — a "
+              "finding.\n")
+    brief = {"id": 1, "user": {"login": "board-bot"}, "updated_at": "T1",
+             "body": f'brief\n<!-- {boardpr.BRIEF_MARK} {{"job": "REV-PKG-Clocks", "supplier_gaps": "add"}} -->\n'}
+    comment = {"id": 2, "user": {"login": "reviewer-one"}, "body": review, "created_at": "T2"}
+    assert boardpr.reviews_for(ctx, job, [brief, comment], "a" * 40, [job], None, 3, []) == [] and notes == []
+    assert boardpr.web_citing_units(ctx, job, "a" * 40) is None
+
+
+def test_the_operators_guide_says_what_the_code_does_for_chores_imports_and_settled_repairs():
+    guide = " ".join((HERE / "docs" / "OPERATORS.md").read_text(encoding="utf-8").split())
+    for said in ("none of the checks below runs (`gaps` is then no check's label that a posted review must avoid)",
+                 "editing more than `[prreview] max_folders` roadmap folders without adding the README of each) is not "
+                 "reviewed in either mode",
+                 "A pull request made by hand over several roadmaps",
+                 "The explorer import stamps the red-team passes it files",
+                 "Passes imported under `\"contract\"` carry no stamp and run as `\"contract\"` to their end",
+                 "a repair pushed under `\"contract\"` and read after the switch accepts the package in `\"add\"`",
+                 "ending in a digit with at most one letter, lower or upper case"):
+        assert said in guide, said

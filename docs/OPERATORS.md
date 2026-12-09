@@ -531,6 +531,230 @@ only where an explicit supplier statement names it (a `*Needs:*` clause, a `### 
 supplier table row or contract bullet, a `### Dependencies` sentence), never from a prose line that
 also says "supplier".
 
+### Supplier gaps or supplier additions (`[roadmap] supplier_gaps`)
+
+`[roadmap] supplier_gaps` says what a roadmap does with a statement its supplier, another roadmap of
+the repository, does not state. Under `"contract"` (the default) it declares a supplier gap, as the
+paragraph above describes; the briefs read no variant section, no mode stamp is written (a job that
+carries one from a time under `"add"` passes it on to the jobs it releases, and every lane ignores it),
+and none of the checks below runs (`gaps` is then no check's label that a posted review must avoid). Under
+`"add"` a roadmap leaves no gap. The same pull request adds the statement to the supplier as a
+**supplier addition**, or states it in the roadmap itself when it is special to it (or when its
+supplier is a completed roadmap or one still in a pull request, with a sentence saying where it
+belongs), and cites the new section `<Supplier> §<id>` like any other.
+
+- **How a README is read** (`additions.outline`). Its layers are its headings of level 2 or 3 that
+  open with `Layer`, `Lane`, `Part`, `Stage` or `Milestone` and an identifier (outside a section such
+  as `## Worked examples`), else its level-2 headings that open with a short label (`B4.`, `C5a:`,
+  `M0.3:`, `1.`); a README with neither is one layer, its top level. A bold label opens a block (a
+  line of a paragraph that opens with bold text is none) or a list item. An id is the first token of a
+  heading or a bold label: letters, digits and `. : / - –`, ending in a digit with at most one letter,
+  lower or upper case, after it, and a prime (`1.3`, `A1.3a`, `10D`, `E5:abstract.6`, `AS-B11`,
+  `R07.3.20`, `7.T.10`, `§7.27`). An id is taken when a heading or a label opens with it, or with a
+  range of one numbering that covers it (`3.1–3.4`); a mention elsewhere (`Theorem 3.7` in a label's
+  text, a locator in a reference entry) takes nothing, and neither does a label inside an apparatus
+  section (an LMFDB label `**1.3**` in `## Worked examples`). A layer's units, in the order they stand,
+  are its headings that carry an id and hold no other such heading; its bold labels that carry an id
+  (a label in a list item too), outside a section such as `### Examples` or `### References`, and
+  outside those headings unless the label goes on with the heading's numbering (`**5.7**` inside `###
+  5.5` is a unit of its own, `**5.5.1**` is part of 5.5); when it has neither, its outermost headings,
+  titled only; when it has none of these either, its labels at the left margin whose title names a
+  statement of its own (not `**Checks.**` or `**Proof.**`), titled only. A heading that carries an id
+  and holds such headings is a group of the layer (`### AL.0.3` holding `#### AL.0.3.1`, ...), and its
+  units are those inside it. A heading of the apparatus (`### Examples (…)`, `### Examples and
+  Checks`, `## Ownership boundaries`) is never a unit, and a rule (`---`) ends the unit before it.
+- **What an addition is** (`additions.supplier_addition`): the change to `TauCetiRoadmap/<Supplier>/`
+  is purely additive. Its README keeps every old line, in order, and gains no blank line of its own
+  between old lines. Every added line lies inside a new unit placed right after the last unit of an
+  existing layer (after its opening text when it has none), or of a group of one, before what closes
+  it (`### Examples`, `### Dependencies`, the next group, the next layer); the new unit ends where the
+  old text resumes. It has the form of the last unit there by position (the heading level, a bold
+  label, a bold label in a list item, the `§` before the id), and a deeper heading only at a level the
+  supplier's units hold one. Its id is the next free id there in the supplier's style
+  (`additions.next_ids`): the last unit's id with its last number (or its capital letter: `10C`,
+  `10D`) raised to the first value no heading or label opens with, prefix, separators and zero padding
+  kept (numbering that runs on into the next layer is skipped over). When that id is named in the
+  README, after the change, by a source locator, a section-like reference after a word that is no
+  roadmap's name (`Quill §2.6`, `[Quill–Fenn], §2.6`, `Lemma 2.6`, `Lemmas 2.6–2.7`; a word is
+  a roadmap's name when it is one of the roadmaps on main, or a compound name such as `SprocketTheory`),
+  the first later id that no locator names is accepted too (`additions.located_ids`); both are
+  accepted, and `additions.apply_addition` takes the later one, so that a locator is never read as a
+  citation of the new unit. A lettered id (`2.11a`) is accepted only when the plain id after the last
+  unit is taken, and otherwise refused with the id to take named. In a layer with no unit, when the
+  README numbers the units of each other layer by that layer's identifier (`2.1`, `2.2` in `Layer 2`),
+  the new unit takes the first id of that numbering (`3.1` in `Layer 3`), or none. In a layer whose
+  units carry no id, the new unit carries none and has a title no heading or label of the README has.
+  It has a title, a statement (the rest of a label line counts) and its needs line: `*Needs:*` or
+  `*Prerequisites:*`, the label the units around it write when two or more of them write the same one.
+  No other labelled line is demanded: a record line (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`,
+  `*Origin:*`, `*Method of the formal proof:*`) never is, and the sources are the review's matter (a new
+  unit cites a source only with a locator the consumer's or the supplier's README already gives; one
+  without a source line derives its statement from the sections in its needs line). It introduces no
+  supplier gap in the supplier (no `gap:<slug>`, no "must provide" entry). The other lines allowed: in
+  the supplier's downstream consumers, one entry or sentence for each consumer roadmap it names (a list
+  item or paragraph, which may wrap over lines, or a sentence appended at the end of an existing line,
+  which then changes by that suffix only; any other change there is refused with what is allowed
+  there); in a references list, one entry for each source a new unit cites (the entry's key,
+  `**Abc90**` or `[Abc90]`, or a name it holds, appears in a new unit) that the list lacks; in the
+  supplier's own list of suppliers (`## Exact supplier contracts`, a `### From other roadmaps`
+  subsection, a layer's `### Dependencies`), one entry for each roadmap a new unit's needs line names
+  that the supplier did not cite or list, naming it and the sections used, in the form of the
+  neighbouring entries (nothing else there changes); and a line of a contents section that comes
+  before the first layer.
+  Its `Suggested.lean` keeps every old line and gains whole declarations at the end of the file or of
+  a namespace or section body, and imports in the header; no `variable`, `include`, `open`,
+  `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`, `notation`, `syntax`,
+  `elab`, `run_cmd`, `alias`, `unseal`, `deriving instance` or other command is added, at the margin or
+  indented, whatever attributes or modifiers stand before it (`private axiom`, `@[simp] axiom`); `open
+  ... in` inside a declaration is allowed. The gate's text checks of a `Suggested.lean` find nothing
+  new in it (a hit is compared with the old file's by its text, the line numbers it names aside).
+  Nothing else in the folder changes. An addition is made only to a roadmap on main under the active
+  directory.
+- **The gate.** A substance count `gaps` fails for every `gap:<slug>`, every `What <Supplier> must
+  provide` line and every list item of a gap subsection under `## Exact supplier contracts` that the
+  README on the merge base did not have, code fences aside. An entry with no slug is the base's entry
+  under the same supplier whose words it matches best, when they match by half at least
+  (`additions.GAP_SIMILAR`): rewording or re-wrapping it adds no gap, putting another entry in its
+  place adds one. A folder the change moves is compared with its README where it was; a new roadmap
+  fails for each gap it names. The gaps already there are a note, `N supplier gaps inherited from
+  main: ...`, never counted. A change to another roadmap's folder that is an addition is no
+  `outside-folder` hit and is listed in the result's `additions`; a change that is not stays a hit,
+  naming the line changed or removed. The targeted build then builds the supplier's module and its
+  importers too. In the gate of a folder's review the other folders of its pull request are its
+  own and allowed, except on a pull request the worker's port opened (the reviews, below).
+  `tauceti-roadmap gate --supplier-gaps contract|add` checks in a mode other than the configuration's;
+  the gate commands the lanes give their agents carry the mode of the pull request or package.
+- **The package** keeps each addition as its unit: `packages/<Name>/additions/<slug>.md` (the unit
+  exactly as it goes into the supplier's README) and `additions/<slug>.lean` (its declarations, import
+  lines first), with one record each in `packages/<Name>/additions.json`,
+  `{"additions": [{"slug", "supplier", "layer", "group", "id", "title"}]}` (`{"additions": []}` when it
+  adds nothing; `group` only in a layer of groups). Every `gaps` entry of the accepted plan has a
+  record (a section of the roadmap itself names the roadmap as its supplier and has no unit file).
+  `additions.apply_addition` puts a unit right after the last unit of its layer in the supplier's
+  README as it stands, or, in a layer of groups, of the group the record's `group` names (its heading's
+  text or its id; when it names none, the group whose numbering the unit's id goes on with), under the
+  next free id there (the one no source locator names), and its declarations at the end of the
+  supplier's `Suggested.lean`; a unit never moves to another group. It finds the layer by the
+  heading's text, else, when main has reworded the heading, by its identifier (`Layer 3`, `B4.`); it
+  refuses a unit of another form than the last unit there, one without an id where the units carry
+  ids, and a text that once inserted is not read as a unit of that layer. Records are matched by slug
+  and title, never by id (a label that carries its id alone in bold, `**11.3** Title. ...`, is named by
+  the phrase after it). The package's check applies every unit to the supplier on main and refuses a
+  gap in the README, a planned gap without a record, a layer or group main does not have, a unit that
+  does not apply, a unit whose id is not the one it takes on main (an id the supplier has already is
+  named as such), a change that is not a supplier addition, a record whose title is not its unit's, a
+  citation missing from the README, and a unit file no record names; it elaborates each supplier
+  `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
+  its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
+  are planned additions, each general, belonging to its supplier, its `section` naming the layer it
+  goes in.
+- **The port** applies the units to the supplier folders of its worktree before its agent runs, and
+  commits them. When main has since taken an id, the unit takes the next free one, and after the
+  agent's commit the port makes the roadmap's citations follow, once (a later pass of the repair loop
+  reads them rewritten); then it checks each record there by title. When the additions do not apply
+  to main as it stands (a layer main has removed or renumbered, a unit that is no addition there), the
+  port stops before its agent and the job is set to `state:blocked`, with the reasons in a comment: no lane
+  changes an accepted package, so an operator corrects the package on the board's main (the record's
+  `layer` or `group` in `additions.json`, or the unit under `additions/`) and makes the job available
+  again.
+- **Fixes and repairs** write the addition (or state the statement in the roadmap) for a finding about
+  a gap. A fix report that marks such a finding `not actionable` is refused when the finding, in the
+  review, speaks of a gap (`gap:<slug>`, "supplier gap", "to be provided", `What <Supplier> must
+  provide`, or `<Roadmap> must provide` for a roadmap on main) and names a roadmap on main other than
+  the roadmap repaired; "the README must provide its scope" speaks of none. What a repair writes in a
+  supplier's folder is checked as an addition where the change is read: the package fix and a red-team
+  fix on the board pull request check the package's records and units (`additions.package_problems`);
+  the port, a gate round and a red-team fix on a roadmap pull request run the gate, in which every
+  other folder on main is an addition or an `outside-folder` hit; the repair of a pull-request review
+  runs its gate as the review does (below).
+- **Reviews.** A supplier addition is part of the work under review and is reviewed like the rest; a
+  gap the change introduces is a P2 finding; one inherited from main is one remark, not blocking.
+  Every supplier citation of a section the round reviews is checked in a table headed
+  `| section | cites | found | states what is used? | note |`, one row per citation, which the review,
+  pull-request review and red-team lanes (and the board, for a comment review of a package) require
+  when such a section cites another roadmap in its `*Needs:*` clause (with the clause's continuation
+  lines; `Name §1.2`, `Name (§1.2`, `Name — §1.2`, `Name Layer 2 …`). Only roadmaps count: those on
+  the content repository's main and, in the lanes, those of the open roadmap pull requests (the board
+  reads main's tree, kept for an hour, and leaves a comment review that would owe the table to its next
+  scan when it cannot read that tree); a source's label such as `Stacks` owes no row. A row is matched
+  to a citation by the section's id and the roadmap's name (a section identified by its title, or a
+  README read whole, by the roadmap's name only). An incremental re-review owes the rows for what
+  changed since the head the previous review read, a round on a pull request's text alone owes none.
+  A citation of a missing section is P1, one of a section that does not state what is used P2, a
+  dependency named only in prose P2. The sources of a new unit are checked by the review: a source
+  cited with a locator neither README gives is a finding, and so is a unit without a source line whose
+  statement does not follow from the sections in its needs line. A pull-request review of a supplier's
+  folder whose change is an addition reviews the added sections only, as a review of the change. On a
+  pull request the worker's port opened (its marker, its label and a listed author, below), the gate of
+  each folder's review, and of the review's repair, holds the pull request's other folders that are on
+  main to the additive rule, read since the merge base with the pull request's base, for the roadmap
+  the port marker names: a repair that changes an old line of a supplier is refused there, as the gate
+  rounds refuse it. No acceptance is conditional on gaps: `conditional_gaps` in a verdict is refused,
+  the `Conditional on the announced gaps:` line is not written, and a comment review carrying one is
+  not counted. A posted review that names the `gaps` check by its label is refused as for any other
+  check's label.
+- **The intake** announces a design's planned additions on the supplier's job, worded `` `<Name>` will
+  add to this roadmap: ... ``.
+- **Overlaps.** A new id that two open pull requests, a pull request and a board package, or two board
+  packages add to the same roadmap with different texts is listed in the overlap report (`roadmaps
+  overlaps`, and the brief's `scratch/overlaps.md`) with "the second to merge renumbers its addition and
+  its citations"; nothing resolves it, and the same unit added twice (a stacked pull request) is none.
+  Citations are read in every form above, and in `Family/Name §1.2`, `[Name] §1.2`, `Name **§1.2**`,
+  `Name CL2, §1.2` and a table's `| Name | §1.2 |`, so a renumbering rewrites them all.
+
+**Switching to `"add"`.** No record needs a hand migration. What was made under `"contract"` stays
+under it, by a mode stamp (`"supplier_gaps": "add"`) that everything made under `"add"` carries and
+that `"contract"` never writes; under `"contract"` every stamp is ignored.
+
+- A review is held to the mode of the brief it was written from: a worker's comment by the stamp in
+  its marker, a comment review without one by the stamp of the brief pinned on the pull request (a
+  brief rewritten after the comment was posted counts as unstamped). A review counted under
+  `"contract"` stays counted. A verdict file is judged by its stamp at the intake, and a pull-request
+  review's kept gate record (`gate.json`) is used again only in the mode it was made in (another is set
+  aside, and the gate runs again).
+- A package's mode is fixed when it is accepted. The acceptance is made in `"add"` when the
+  configuration is `"add"` and every accepting review was written in it (its marker's or its pinned
+  brief's stamp; a worker review submitted through a pull request, its verdict file's stamp). A review
+  settled by its repair (`[board] settle_minor`) is accepted in the configuration's mode at the time
+  the board reads the repair: a repair pushed under `"contract"` and read after the switch accepts the
+  package in `"add"`. The verdict record the board keeps on the review job carries the stamp, and so do
+  the jobs the acceptance releases (the red-team passes, their fixes, the port, and the red team that
+  follows a port), each passing it to the next; `board resume` reads it from that record, else from
+  the verdict file on the board's main. Those lanes read the mode from their job, never from the
+  package's files, so a fix that deletes `additions.json` or writes a gap back changes nothing. A
+  package accepted under `"contract"` (before the switch, or by a review written from a `"contract"`
+  brief and counted after it) is red-teamed and ported under `"contract"`, and its gaps do not fail it.
+  A package not accepted yet is held to `"add"` from the switch on: its next fix writes
+  `additions.json` and repairs its gaps.
+- The explorer import stamps the red-team passes it files for a package the explorer accepted with
+  the configuration's mode at the time of the import (`explorer.plan_package`): imported under
+  `"add"`, the package is red-teamed and ported under `"add"`, so its red-team fix writes
+  `additions.json` and repairs its gaps. Passes imported under `"contract"` carry no stamp and run as
+  `"contract"` to their end, the switch notwithstanding, as do their fixes and the port after them.
+- A roadmap pull request is held to the mode its port fixed: its port marker carries the stamp under
+  `"add"`, and a marker without one holds the pull request to `"contract"` only when the worker's port
+  opened it, which is known by what the port alone does together: the marker, the label `[roadmap]
+  pr_label`, and an author among the project's operators (`[board] operators`, else the running
+  login) or the pool (`[roadmap] pool`). Every repair of the description keeps the marker verbatim.
+  The pull-request review, the gate rounds and a red-team fix of the pull request all read it. Every
+  other roadmap pull request the worker reviews, opened by a person before or after the switch, is
+  held to `"add"` from the switch on: each gap its change adds since its merge base is a
+  `gaps` hit, which an acceptance reports as a finding or calls a false positive. A pull request that
+  is a chore (titled as one, or editing more than `[prreview] max_folders` roadmap folders without
+  adding the README of each) is not reviewed in either mode, and nothing of this applies to it.
+- A pull request made by hand over several roadmaps (it edits consumers, adds units to their
+  suppliers, or both) is reviewed folder by folder when it is not a chore: one review for each roadmap
+  folder whose README or Lean changes. A folder whose change is an addition is reviewed for its added
+  sections, as a review of the change; every other folder is reviewed in the ordinary way, its own
+  `gaps` counted. In the gate of each folder's review the other folders of the pull request are its
+  own, and allowed: they are not held to the additive rule there (that rule holds them only on a
+  pull request the worker's port opened). Nothing about such a pull request is refused or held for
+  its additions; a gate round on it, which allows no other folder, takes a folder on main whose change
+  is an addition as no hit, and every other change outside its own folder as one.
+
+Nothing closes the gaps already on main: a pull request that edits such a roadmap for another reason
+is not blocked by them.
+
 A roadmap on the content repository's main (a folder holding a README.md, at any depth, under the
 active or the completed directory of `origin/<branch>`) is a supplier available to every pull
 request: the dependency check never reads an edge to it as UPWARD, does not check it as a consumer
@@ -695,8 +919,10 @@ in `agent` mode it is independent of an author under the same login only when it
 from the author's). A comment also keeps
 the contract the review and red-team lanes keep, else it is answered once as not counted: an
 acceptance has no P1 or P2 finding, an accepted review and a pass with no finding carry the
-adversarial table, an acceptance is conditional only on gaps the plan at the head declares, and a
-red-team pass is signed with a name of its pass's family of models (`codex` or `chatgpt` for the
+adversarial table, an acceptance is conditional only on gaps the plan at the head declares (under
+`[roadmap] supplier_gaps = "add"`, on none, and a review of a package whose changed sections cite another
+roadmap carries the table of supplier citations), and a red-team pass is signed with a name of its
+pass's family of models (`codex` or `chatgpt` for the
 `codex` pass, `claude` or `fable` for the `claude` pass; the brief lists them). The name is the
 listed login's word for the model it drove; a worker's pass must also name its job's model in its
 marker. A worker that already holds a review is not preempted: the board waits for its review, and
