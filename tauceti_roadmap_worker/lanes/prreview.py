@@ -98,6 +98,7 @@ from .base import (
     pr_head,
     pr_mode,
     read_pending,
+    repair_line,
     repair_order_file,
     roadmap_readmes,
     scrub_paths,
@@ -2476,7 +2477,7 @@ class PRReviewLane(Lane):
                 # failing was thrown away, and the next round's repair failed the same way).
                 brief = (brief + "\n\n## The worker's checks failed\n\nYour previous run of this repair is in the "
                          "worktree (committed); the worker's checks then reported:\n\n"
-                         + "\n".join(f"- {p}" for p in problems[:12])
+                         + "\n".join(f"- {repair_line(p)}" for p in problems[:12])
                          + "\n\nRepair these too, commit, and rewrite the report (every H section, as before).\n")
                 (ws.job_dir / f"brief-{label}.md").write_text(brief, encoding="utf-8")
             kept = board_snapshot(job, ctx, ws)

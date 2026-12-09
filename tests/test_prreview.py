@@ -3767,6 +3767,33 @@ def test_a_repair_that_fails_the_checks_gets_a_second_pass_with_them(hub, monkey
 
 
 @needs_git
+def test_a_repair_told_of_a_section_check_that_did_not_finish_is_told_to_change_nothing_for_it(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    calls = []
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        calls.append(base)
+        result = gates.GateResult("Foo", counts={"build": 0, "depcheck": 0, "readme-ids-missing": 0})
+        failure = f"{sections.SCRIPT} did not finish within 300 s" if len(calls) == 2 else ""   # the first repair's
+        gates.record_section_check(result, sections.SectionCheck(ran=True, failure=failure))
+        return result
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    briefs = []
+    repair_agent(monkeypatch, briefs)
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    result = lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    assert result.status == "submitted" and "repaired at" in result.detail, result.detail
+    assert [label for label, _b, _r in briefs] == ["repair", "repair-2"]
+    [line] = [x for x in briefs[1][1].splitlines() if x.startswith("- section-check=1: ")]
+    assert "did not finish within 300 s" in line and "nothing in the roadmap is to be changed for it" in line
+    # the repair pass of every other lane, the same way
+    text = lane_base.repair_brief("# Brief", ["section-check=1: x", "build=1: y"])
+    assert f"- section-check=1: x ({gates.GATE_RULES['section-check']})\n- build=1: y\n" in text
+
+
+@needs_git
 def test_a_repair_that_fails_the_gate_leaves_the_review_submitted(hub, monkeypatch, tmp_path):  # noqa: F811
     rh, head, job = repair_setup(hub, monkeypatch, tmp_path, gate_fails=True)
     repair_agent(monkeypatch, [])

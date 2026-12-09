@@ -2136,9 +2136,15 @@ def declared_gaps(pkg: Path) -> str:
     return gaps_listing(plan if isinstance(plan, dict) else {})
 
 
+def repair_line(problem: str) -> str:
+    """A problem as a repair brief lists it: a section check that did not run to the end (`section-check`)
+    with its rule, which says that nothing in the roadmap is to be changed for it."""
+    return f"{problem} ({gates.GATE_RULES['section-check']})" if problem.startswith("section-check=") else problem
+
+
 def repair_brief(brief: str, problems: list[str]) -> str:
     return (brief.rstrip() + "\n\n## Repair\n\nThe worker's checks found these problems in your deliverables:\n\n"
-            + "\n".join(f"- {p}" for p in problems[:60])
+            + "\n".join(f"- {repair_line(p)}" for p in problems[:60])
             + "\n\nRepair these problems in place; change nothing else. Keep every file you already wrote, edit only "
               "what each problem names, and keep the report in its required shape.\n")
 
