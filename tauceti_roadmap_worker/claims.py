@@ -267,12 +267,16 @@ class Claims:
         except (OSError, subprocess.SubprocessError):
             return ERROR
 
-    def release(self, key: str, force: bool = False) -> None:
-        """Delete our own lease (`force`: whoever holds it, as the board does for a job it closes)."""
+    def release(self, key: str, force: bool = False, expect: str | None = None) -> None:
+        """Delete our own lease (`force`: whoever holds it, as the board does for a job it closes).
+        `expect`: only while its ref still holds that oid (the lease a listing gave, not one written
+        since)."""
         try:
             self.ensure_repo()
             ref = self._ref(key)
             cur = self.remote_oid(ref)
+            if expect is not None and cur != expect:
+                return
             lease = self.lease_at(cur, ref) if cur else None
             if lease and (force or lease.get("owner") == self.owner) and not self.dry_run:
                 self._git("push", f"--force-with-lease={ref}:{cur}", "origin", f":{ref}")
@@ -297,11 +301,20 @@ class Claims:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def live_keys(self, prefix: str) -> list[str]:
-        """Keys under a prefix that have a ref (expiry not checked: read each lease for that)."""
+    def refs(self, prefix: str) -> dict[str, str]:
+        """Key -> the oid of its ref, for the keys under a prefix that have one (expiry not checked: read
+        each lease for that). Raises `subprocess.CalledProcessError` when the namespace cannot be listed:
+        a listing that failed is never one without keys."""
         self.ensure_repo()
         out = self._git("ls-remote", "origin", f"{NS}/{prefix}*")
-        return [line.split()[1][len(NS) + 1:] for line in out.stdout.splitlines() if len(line.split()) == 2]
+        if out.returncode != 0:
+            raise subprocess.CalledProcessError(out.returncode, "git ls-remote", out.stdout, out.stderr)
+        return {parts[1][len(NS) + 1:]: parts[0] for parts in (line.split() for line in out.stdout.splitlines())
+                if len(parts) == 2}
+
+    def live_keys(self, prefix: str) -> list[str]:
+        """Keys under a prefix that have a ref (`refs`, which raises when the namespace cannot be listed)."""
+        return list(self.refs(prefix))
 
     def operators(self) -> set[str]:
         """Every operator login a lease or author record of this project names: one listing, one
@@ -350,14 +363,16 @@ class Heartbeat:
     may take an expired lease). From then on `check()` raises LeaseLost, and so does every write of
     `gh` inside the block (`GH.fence`). A run that started unclaimed (`held=False`: its acquisition
     failed, and taking a lease is fail-open) tries to take the lease at every beat instead, and has
-    lost it once another owner holds it. With no claims (a dry run) it guards nothing."""
+    lost it once another owner holds it. With no claims (a dry run) it guards nothing. `since`: when
+    the lease was taken (read ahead of the push that took it), from which its first lifetime counts;
+    the time the heartbeat is made when not given."""
 
     def __init__(self, claims: Claims | None, key: str, ttl: int, every: float, *, held: bool = True, gh=None,
-                 log=None, clock=time.time):
+                 log=None, clock=time.time, since: float | None = None):
         self.claims, self.key, self.ttl, self.every = claims, key, ttl, every
         self.gh, self.log, self.clock = gh, log, clock
         self.held = held and claims is not None
-        self.expires = clock() + ttl if self.held else 0.0
+        self.expires = (clock() if since is None else since) + ttl if self.held else 0.0
         self.lost = ""
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)

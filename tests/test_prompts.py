@@ -194,6 +194,68 @@ def test_briefs_that_write_or_review_a_readme_keep_the_roadmaps_record(lane):
         assert phrase in text, f"{lane}: {phrase}"
 
 
+SECTION_TAG_RULES = ("**Section tags.**", "`<a id=\"7k2qxm\"></a>`", "Tags are permanent identifiers.",
+                     "An agent never adds, removes, alters or invents a tag, and never moves an anchor off its unit; a "
+                     "unit that moves, inside its README or to another README, takes its anchor with it.",
+                     "A new unit gets its tag from the roadmap repository's tool, not by hand.",
+                     "An untagged unit is not a finding.", "A tag anchor is not process residue.")
+
+
+# The rule on the imports of `Suggested.lean`, as the briefs state it.
+IMPORTS_PRINCIPLE = ("imports of the Mathlib modules it needs rather than all of Mathlib, and of the Tau Ceti modules "
+                     "it uses")
+IMPORTS_FORM = ("This is the aim; the list need not be minimal: a module the file needs is right, and an extra module "
+                "that looks needed is not a finding.",
+                "The gate refuses an import of another roadmap's module (nothing from a roadmap that is still a pull "
+                "request either) or of another package, a duplicate, an import below the header and a module that "
+                "does not exist at the pins.",
+                "append `#min_imports` as the file's last line while the file elaborates",
+                "remove the `#min_imports` line again, and check that the file still elaborates with the new header.",
+                "can name a module of another package such as `Batteries.*` or `Lean.*`: then import the Mathlib "
+                "module that re-exports what is needed",
+                "never leave an import of another package (the gate refuses it).",
+                "A bare `import Mathlib` is a note about form the gate reports, never a finding: a review writes no "
+                "remark because a header is not minimal or still has a bare `import Mathlib`.")
+
+
+@pytest.mark.parametrize("lane", prompts.BRIEFS)
+def test_every_brief_states_the_imports_a_file_needs(lane):
+    # The rule: the Mathlib modules the file needs rather than all of Mathlib, and the Tau Ceti modules it uses,
+    # as an aim; a bare `import Mathlib` is a note about form, never a finding.
+    text = " ".join(prompts.render(lane, all_values()).split())
+    assert IMPORTS_PRINCIPLE in text, lane
+    if "**Format notes**" in text:          # the examples of a format note leave the imports out
+        assert ("a library name without its namespace, a declaration without its docstring and line limits of "
+                "`Suggested.lean`, a suggested extra Check, wording.") in text, lane
+    if lane in ("port", "fix", "package", "gate", "prreview", "review", "review-web", "redteam", "redteam-section"):
+        for phrase in IMPORTS_FORM:
+            assert phrase in text, (lane, phrase)
+    if lane == "package":
+        # The deliverable's header is `module`, then the imports the Lean form states.
+        assert ("`__PACKAGE__/Suggested.lean` (its first line is `module`, then its imports, as the Lean form below "
+                "says:") in " ".join((PROMPTS / "package.md").read_text(encoding="utf-8").split())
+    if lane == "port":
+        assert ("the gate refuses a roadmap's module, another package, a duplicate and an import below the header"
+                in text)
+    if lane == "review":
+        assert ("write no format note because a header is not minimal or because it still has a bare `import Mathlib`"
+                in text)
+        assert ("The only import problems to raise are the ones the gate fails: a roadmap's module, another package, "
+                "a duplicate, an import below the header, a module that does not exist at the pins.") in text
+
+
+@pytest.mark.parametrize("lane", RECORD_BRIEFS)
+def test_briefs_that_write_or_review_a_readme_say_what_section_tags_are(lane):
+    text = " ".join(prompts.render(lane, all_values()).split())
+    for phrase in SECTION_TAG_RULES:
+        assert phrase in text, f"{lane}: {phrase}"
+    assert text.count("**Section tags.**") == 1
+    for gone in ("HTML anchors in the roadmap text", "tagged citation", "[§1.9][", "formatter", "definitions block"):
+        assert gone not in text, f"{lane}: {gone}"
+    overview = " ".join(prompts.template("overview").split())
+    assert "An anchor `<a id=\"...\"></a>` of a section tag in the old opening stays in yours as it is" in overview
+
+
 @pytest.mark.parametrize("lane", prompts.BRIEFS)
 def test_no_brief_deletes_what_the_pinned_libraries_have_without_distinction(lane):
     text = " ".join(prompts.render(lane, all_values()).split())

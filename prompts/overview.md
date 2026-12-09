@@ -133,7 +133,8 @@ theorem, with its hypotheses, as the README does.
   whole formula in a code span (`H_{m}`, `Ω^{≥i}`, `M̄_{g,n}`) or write it without braces (`H_m`, `Kₙ`).
 - Locators and section numbers (`§4.2`, "(Layer 3)" after every item), lists of carriers with their
   APIs, and ownership bookkeeping ("owns", "defers to", "is already in the library as …" lists): the
-  scope and the supplier contracts carry those.
+  scope and the supplier contracts carry those. An anchor `<a id="..."></a>` of a section tag in the
+  old opening stays in yours as it is: tags are permanent identifiers, never added, removed or changed.
 - Process words: pull-request numbers, dates, "this revision", "now", "previously", review history.
 - Links are optional; a roadmap may be linked as `[Name](../Name/README.md)` when it sits beside
   this one.

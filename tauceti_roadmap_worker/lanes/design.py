@@ -14,7 +14,7 @@ import shutil
 import tomllib
 from pathlib import Path
 
-from .. import board, depgraph, gates, sources
+from .. import board, depgraph, gates, sectiontags, sources
 from ..board import Job
 from .base import Context, Lane, Workspace, count, load_order, merged_for, order_path, sibling_readmes
 
@@ -201,7 +201,7 @@ class DesignLane(Lane):
         except ValueError as exc:
             problems.append(f"plan.json: {exc}")
         problems += manifest_problems(ctx, manifest)
-        text = readme.read_text(encoding="utf-8")
+        text = sectiontags.strip_tags(readme.read_text(encoding="utf-8"))      # (read as its untagged twin)
         for key, hits in (("residue", gates.scan_process_residue(text)), ("latex", gates.scan_latex(text)),
                           ("prnum", gates.scan_pr_numbers(text)), ("private-paths", gates.scan_private_paths(text)),
                           ("layer-ids", gates.scan_layer_ids(text)), ("target-ids", gates.scan_target_ids(text))):

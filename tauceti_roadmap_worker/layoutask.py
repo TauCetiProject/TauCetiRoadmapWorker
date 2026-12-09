@@ -31,7 +31,7 @@ import json
 import time
 from pathlib import Path
 
-from . import intake, layout, openroadmaps, prbatch
+from . import intake, layout, openroadmaps, prbatch, sectiontags
 from .gh import GHError, GHHalt, GHRateLimited
 
 REQUEST_MARK = "tauceti-roadmap-layout-request"
@@ -66,7 +66,8 @@ def readme_paths(cfg, folders) -> dict[str, str]:
 
 def lacking(ctx, repo: str, head: str, folders, kinds, batch: int) -> dict[str, dict[str, str]] | None:
     """folder -> what its README at `head` lacks of `kinds`; None when GitHub did not give a README the
-    answer needs. A folder whose README is not there (any more) lacks nothing that can be asked for."""
+    answer needs. A folder whose README is not there (any more) lacks nothing that can be asked for. The
+    README is read without its section tags (`sectiontags.strip_tags`)."""
     paths = readme_paths(ctx.cfg, folders)
     texts = prbatch.blob_texts(ctx.gh, repo, [(head, path) for path in paths.values()], batch)
     out = {}
@@ -74,7 +75,7 @@ def lacking(ctx, repo: str, head: str, folders, kinds, batch: int) -> dict[str, 
         if (head, path) not in texts:
             return None
         text = texts[(head, path)]
-        found = {k: v for k, v in layout.lacks(text).items() if k in kinds} if text else {}
+        found = {k: v for k, v in layout.lacks(sectiontags.strip_tags(text)).items() if k in kinds} if text else {}
         if found:
             out[folder] = found
     return out
@@ -104,11 +105,13 @@ def note(cfg, found: dict[str, dict[str, str]], head: str) -> str:
     return "\n".join(lines)
 
 
-def holds(ctx, repo: str, listed: list[dict], batch: int) -> tuple[dict[int, str], list[str]]:
+def holds(ctx, repo: str, listed: list[dict], batch: int, only=None) -> tuple[dict[int, str], list[str]]:
     """(pull request -> why the label is held, log lines): the requests that stand. One is dropped when
     its pull request is no longer open, and settled when the READMEs at the head lack nothing it asked
     for of the kinds `[prreview] layout_hold` names. A README GitHub did not give leaves the request
-    standing. A suggestion its author declined holds nothing; its record goes when the pull request does."""
+    standing. A suggestion its author declined holds nothing; its record goes when the pull request does.
+    `only`: the pull requests whose requests are read (`listed` lists those of them that are open); the
+    others are left as they are."""
     state = getattr(ctx, "state", None)          # a board run with no state directory holds nothing
     requests = load(state) if state else {}
     if not requests:
@@ -118,6 +121,8 @@ def holds(ctx, repo: str, listed: list[dict], batch: int) -> tuple[dict[int, str
     held, lines, changed = {}, [], False
     for key in sorted(requests, key=int):
         number, request = int(key), requests[key]
+        if only is not None and number not in only:
+            continue
         entry = by_number.get(number)
         if entry is None:
             del requests[key]
@@ -181,6 +186,7 @@ def selected(ctx, listed: list[dict], numbers: list[int], authors: list[str], ot
     pool = {str(a).lower() for a in cfg.roadmap.pool}
     quiet = {str(a).lower() for a in getattr(cfg.worker, "no_review_authors", None) or []}
     excepted = {int(n) for n in getattr(cfg.worker, "no_review_except", None) or []}
+    left = {int(n) for n in getattr(cfg.worker, "no_review_prs", None) or []}
     by_number = {int(e["pr"]): e for e in listed}
     out = [by_number.get(int(n)) or {"pr": int(n), "missing": True} for n in dict.fromkeys(numbers)]
     who = {a.lower() for a in authors}
@@ -188,7 +194,7 @@ def selected(ctx, listed: list[dict], numbers: list[int], authors: list[str], ot
         author, number = str(e.get("author") or "").lower(), int(e["pr"])
         if number in numbers or author in pool:
             continue
-        if author in who or (others and intake.author_reviewed(cfg.prreview, author)
+        if author in who or (others and intake.author_reviewed(cfg.prreview, author) and number not in left
                              and (author not in quiet or number in excepted)):
             out.append(e)
     return out

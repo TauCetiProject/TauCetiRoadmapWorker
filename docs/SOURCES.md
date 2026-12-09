@@ -158,7 +158,14 @@ tag) are reduced to text.
 Before every lane runs its agent, the worker makes the manifest's texts available
 (`sources cache <sources.toml>` does the same by hand): a certified entry already in the cache is
 used as is; otherwise its bytes are downloaded again from `fetched_from` (or found among the local
-texts by hash) and must hash to the recorded `sha256`. The brief lists each text's path. A text that
+texts by hash) and must hash to the recorded `sha256`. The brief lists each text's path.
+
+The bytes take most of the cache's space, and an operator may delete downloaded ones to free it
+(never the local texts, which nothing can download again). A certified entry whose bytes are gone
+but whose readable text is still in the cache is used from that text, with no request: a repository
+that renders its PDF on request does not serve the same bytes twice, and a second download would
+then be refused as changed. Only a text this host could not read (a scan, before OCR) sends the
+worker back to `fetched_from`. A text that
 is gone for good (not found, changed bytes, a local text this host does not hold) becomes a
 `[[missing]]` table in the job's request; network trouble does not.
 

@@ -137,6 +137,8 @@ class Gates:
     build: str = "lake build {module}"
     elaborate: str = "lake env lean {file}"
     max_lean_lines: int = 5000
+    # Not read: `Suggested.lean` imports the Mathlib modules it needs (`gates.scan_lean_imports`), so
+    # `import Mathlib.<Module>` is the correct form. Accepted so that a configuration that sets it loads.
     forbid_mathlib_subimports: bool = True
     forbidden_patterns: list[str] = field(default_factory=list)
     dropped_names_file: str = ""
@@ -304,7 +306,8 @@ class PRReview:
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
-    per_run: int = 3                 # new jobs filed per `board sync` run, oldest pull request first
+    per_run: int = 3                 # new jobs filed per `board sync` run, in the order of `intake.pass_order`;
+    #                                  a step done for a run that asked for one pull request counts for that run
     # Of those, at most this many check rounds of an accepted head's title and description, when the
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
@@ -420,6 +423,16 @@ class PRReview:
     # settlement of the earlier head stands, no review is filed, and the pull request gets one
     # housekeeping note saying that only the order of the sections changed.
     carry_layout: bool = True
+    # Section tags understood (`sectiontags`: anchors `<a id="7k2qxm"></a>` on the units of a README).
+    # On, three rules apply: a roadmap folder whose whole change against the merge base is anchors added to
+    # its README's units (or moved with them, none removed) is not reviewed, when no review round of the
+    # present head names it and every file of the pull request lies in a folder of its plan
+    # (`intake.tags_only_folders`: a README read per such folder, and a merge base per head, both cached by
+    # commit); with `carry_layout`, an acceptance carries across such a change (kind "tags"); and
+    # `overlaps` takes a head whose README changed so as no revision. Off: none of them runs and none of
+    # their reads is made; a README that carries tags is still read without them by every parser, its
+    # anchors are no residue, and the writers keep them.
+    tags_only: bool = False
     # A layout request (`layout --ask`: a comment asking an author outside the pool to bring the READMEs
     # of a pull request into the README layout) keeps `label` off the pull request while a README at its
     # head lacks one of these kinds of what was asked: "overview" (the opening begins `**Summary.**`),
@@ -503,6 +516,9 @@ class Worker:
     # review, whatever agent or model the job names.
     no_review_authors: list[str] = field(default_factory=list)
     no_review_except: list[int] = field(default_factory=list)
+    # Pull requests this host's workers do not review, whoever wrote them (their operator has read them, or
+    # their maintainer asked for no automated review): no worker of the host takes a review of one.
+    no_review_prs: list[int] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
     # A human reads them first. They count with `[replies] ignore_logins` (`ignored_logins`).
@@ -718,6 +734,8 @@ def validate(cfg: Config) -> None:
         problems.append("worker.no_review_authors must list GitHub logins")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_except):
         problems.append("worker.no_review_except must list pull request numbers")
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_prs):
+        problems.append("worker.no_review_prs must list pull request numbers")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.late_except):
         problems.append("worker.late_except must list pull request numbers")
     if any(not (isinstance(k, str) and re.fullmatch(login, k) and isinstance(v, str) and v)

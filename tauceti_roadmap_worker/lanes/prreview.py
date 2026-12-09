@@ -12,9 +12,9 @@ description quoted as data beside the folder's change against the pull request's
 which the agent reads the text against. The agent reviews the folder's README and every Lean file in it at that
 head and writes a report and a verdict record into the board checkout; it never commits. The worker
 then posts the review as one comment on the pull request (`prreviews.render_pr_review`: `Verdict:
-APPROVE` for an acceptance, which no gate round reads as a review to answer; a review that asks for
-changes is one), puts `[prreview] label` on the pull request when the review accepts the head it
-still has and the reviews of its other folders at that head accept too (else the board's sync adds
+APPROVE (roadmap `<Folder>`)` for an acceptance, which no gate round reads as a review to answer; a
+review that asks for changes is one), puts `[prreview] label` on the pull request when the review
+accepts the head it still has and the reviews of its other folders at that head accept too (else the board's sync adds
 it once the last one does), takes the label off when the review blocks, and submits the report and
 the verdict record to the board, where the intake marks the job done. An acceptance means the
 roadmap folder is ready for a human's final approval: the AI never approves or merges.
@@ -58,7 +58,8 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies, sources, summary
+from .. import (board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies, sectiontags, sources,
+               summary)
 from ..board import Job
 from ..depgraph import read_order
 from ..gh import GHError, transient
@@ -136,9 +137,23 @@ def folder_line(active_dir: str, folder: str) -> str:
 
 def other_folders(job: Job) -> list[str]:
     """The other roadmap folders of the job's pull request at its head (`inputs.roadmaps`, relative to
-    the active directory), each reviewed by a job of its own."""
+    the active directory), each reviewed by a job of its own, or changed in its section tags only
+    (`tags_only_folders`)."""
     own = board.prreview_folder(job)
     return [f for f in (str(x).strip("/") for x in job.inputs.get("roadmaps") or []) if f and f != own]
+
+
+def tags_only_folders(job: Job) -> list[str]:
+    """The other roadmap folders of the job's pull request that changed in their section tags only and are
+    not reviewed (`inputs.tags_only`, `intake.tags_only_folders`): its own, and no part of its acceptance."""
+    own, tagged = board.prreview_folder(job), {str(x).strip("/") for x in job.inputs.get("tags_only") or []}
+    return [f for f in other_folders(job) if f in tagged and f != own]
+
+
+def reviewed_folders(job: Job) -> list[str]:
+    """The other roadmap folders of the job's pull request that have a review of their own."""
+    tagged = set(tags_only_folders(job))
+    return [f for f in other_folders(job) if f not in tagged]
 
 
 def family_folders(folder: str) -> list[str]:
@@ -242,9 +257,12 @@ def gate_document(result: gates.GateResult | None, head: str) -> str:
         return f"# The worker's automatic checks at {head[:7]}\n\nNot run (a dry run).\n"
     lines = [f"# The worker's automatic checks at {head[:7]} (data)", ""]
     failing = [k for k, v in result.counts.items() if v]
+    # Notes are reported, never failures (a bare `import Mathlib`), and never become a remark of the review.
+    notes = (["## Notes (no check failed for them; neither a finding nor a format note of the review)", "",
+              *(f"- {n}" for n in result.notes), ""] if result.notes else [])
     if not failing:
-        return "\n".join(lines + ["Every check passed."]) + "\n"
-    lines += [GATE_PREAMBLE, ""]
+        return "\n".join(lines + ["Every check passed.", "", *notes]).rstrip() + "\n"
+    lines += [GATE_PREAMBLE, ""] + notes
     for key in failing:
         what = gates.GATE_RULES.get(key, "a check of the worker")
         kind = "substance" if gates.rule_kind(key) == gates.SUBSTANCE else "form"
@@ -391,7 +409,8 @@ def base_change(wt: Path, base: str, folder: str) -> str:
     not (it adds it), then gives `git diff --stat`, the headings of the folder's Markdown files that the
     change removes and adds (a heading on both sides, moved or unchanged, is left out), and the Lean
     declarations it removes, adds and restates (a declaration whose first line changed is on both
-    sides); for a roadmap on `base`, also the README's layers at the merge base that the head lacks or
+    sides; a heading is read without its section tag, `sectiontags`); for a roadmap on
+    `base`, also the README's layers at the merge base that the head lacks or
     retitles (`layers_section`). When `base` cannot be compared with the head, it says so."""
     span, title = f"{base}...HEAD", f"## The change to `{folder}/` against `{base}` (computed by the worker)"
     try:
@@ -399,6 +418,8 @@ def base_change(wt: Path, base: str, folder: str) -> str:
         stat = gitops.git(wt, "diff", "--stat", span, "--", folder).strip("\n")
         gone_h, new_h = signed_entries(gitops.git(wt, "diff", "-U0", "--no-color", span, "--", f"{folder}/*.md"),
                                        HEADING_LINE)
+        # (a heading is compared without its section tag: a tag added, moved or removed changes no heading)
+        gone_h, new_h = (list(dict.fromkeys(sectiontags.strip_tags(h) for h in hs)) for hs in (gone_h, new_h))
         gone_d, new_d = signed_entries(gitops.git(wt, "diff", "-U0", "--no-color", span, "--", f"{folder}/*.lean"),
                                        DECLARATION_LINE)
         on_base = on_branch(wt, base, folder)
@@ -732,14 +753,20 @@ def merged_base(ctx: Context, job: Job) -> str:
 REPAIRED = ("repaired at", "answered the review")      # how `repair_steps` reports a repair that was answered
 
 def minor_note(record: dict) -> str:
-    """The reply's sentence on a review that ends with its repair (`carry_record`)."""
+    """The reply's paragraph on a review that ends with its repair (`carry_record`). It opens with the outcome,
+    in bold and naming the head: no review comment follows such a round, so without it the last verdict line
+    of the thread (often "CHANGES NEEDED") reads as where the review stands."""
     lines = record["lines"]
+    head = f"`{record['head'][:7]}`"
     what = (f"the repair changes {lines} line{'' if lines == 1 else 's'} of the folder" if record["head"] != record["from"]
             else "the answer changes nothing in the folder")
     if record.get("corrections"):
-        return (f"This review accepted the head; its small corrections are applied here and {what}, so the "
+        return (f"**Outcome of the AI review: accepted for this folder at {head}.** "
+                f"This review accepted the head; its small corrections are applied here and {what}, so the "
                 "acceptance carries to this head and no further review of this folder is filed for it.")
-    return f"Every finding of this review is P3 and {what}, so no further review of this folder is filed for this head."
+    return (f"**Outcome of the AI review: nothing is left open for this folder at {head}; this reply supersedes the "
+            "verdict line of the review above.** "
+            f"Every finding of this review is P3 and {what}, so no further review of this folder is filed for this head.")
 
 
 # The repair brief's paragraph after a review of a change (`remarks_brief`).
@@ -776,7 +803,8 @@ def remarks_brief(status: str, small: int, mode: str = "full", suppliers: list[s
                 "then carries to the new head without another review." + after)
     return ("The review may also list small corrections (C01, …: true and minor) and format notes (N01, …: form only). "
             "Apply them too, each in an H section of its own, unless one is wrong (`disputed`, with the evidence); "
-            "they do not need a round of their own. A finding's number is F01, F02, …: those must each be answered."
+            "they do not need a round of their own; a bare `import Mathlib` stays as it is unless a remark asks for "
+            "that import to change. A finding's number is F01, F02, …: those must each be answered."
             + after)
 
 
@@ -1394,15 +1422,24 @@ def save_gate(path: Path, head: str, result: gates.GateResult) -> None:
 
 
 def load_gate(path: Path, head: str) -> gates.GateResult | None:
-    """The gate result an earlier attempt of the job recorded at `head`, or None."""
+    """The gate result an earlier attempt of the job recorded at `head`, or None. A record made by another
+    version of the gate may count checks the gate does not have (keys outside `gates.GATE_RULES`). When
+    each such count is zero and the record's `imports` count is zero too, those keys are dropped and the
+    record is kept (its `ok` is that of the counts kept). It is set aside (None) when such a check failed,
+    or when `imports` failed beside one (that count may be the other version's rule): the review's gate
+    then runs again, and a repair's record is incomplete."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("head") != head or not isinstance(data.get("counts"), dict):
         return None
-    return gates.GateResult(str(data.get("name", "")), counts=dict(data["counts"]),
-                            details={k: list(v) for k, v in (data.get("details") or {}).items()},
+    removed = {k for k in data["counts"] if k not in gates.GATE_RULES}
+    if removed and (any(data["counts"][k] for k in removed) or data["counts"].get("imports")):
+        return None
+    return gates.GateResult(str(data.get("name", "")),
+                            counts={k: v for k, v in data["counts"].items() if k not in removed},
+                            details={k: list(v) for k, v in (data.get("details") or {}).items() if k not in removed},
                             notes=list(data.get("notes") or []))
 
 
@@ -1433,7 +1470,8 @@ class PRReviewLane(Lane):
         moves is, and counts at `live` as that one does (`intake.unchanged_folders`). False for a round
         that reads the pull request's text or an answer given at its head (`intake.folder_round`), when
         something outside the active directory changed between the two heads (`intake.outside_unchanged`),
-        and when GitHub does not give the trees."""
+        and when GitHub does not give the trees. The trees are compared by id only: a folder whose README
+        changed in its section tags alone has moved here, since `carry` needs the files the review read."""
         from ..intake import folder_round, outside_unchanged  # here: the intake imports the lanes
         if not ctx.cfg.prreview.carry_unchanged_folders or not live or not folder_round(job):
             return False
@@ -1748,10 +1786,15 @@ class PRReviewLane(Lane):
         files = "\n".join(f"- `{p}`" for p in [readme, *leans])
         files += ("\n\nThe Lean form rules below apply to each `.lean` file listed; the build is of "
                   f"`{leans[0].name}`'s module.")
-        if others:
+        tagged_only, reviewed = tags_only_folders(job), reviewed_folders(job)
+        if reviewed:
             files += ("\n\nThe pull request also adds or changes the roadmap folders "
-                      + ", ".join(f"`{active}/{f}/`" for f in others) + " (data: each has a review of its own). They "
+                      + ", ".join(f"`{active}/{f}/`" for f in reviewed) + " (data: each has a review of its own). They "
                       "are its own, not changes outside the folder: read them where this roadmap relies on them.")
+        if tagged_only:
+            files += ("\n\nThe pull request also changes " + ", ".join(f"`{active}/{f}/README.md`" for f in tagged_only)
+                      + " in its section tags only (anchors `<a id=\"...\"></a>` added to its units): that change is "
+                      "the pull request's own, needs no review, and is no change outside the folder.")
         if family:
             files += (f"\n\nThis roadmap is nested: the files directly in `{active}/{family[-1]}/` (the family's "
                       "index) are the pull request's own as well.")
@@ -1901,7 +1944,8 @@ class PRReviewLane(Lane):
             prreviews.pr_review_head(ctx.agent, ctx.model, head, since), status, report, marker, head,
             replies.validation_sentence(head[:7], gate) if gate is not None else "",
             conditional if isinstance(conditional, list) else None,
-            folder=f"{active}/{own}", others=len(other_folders(job)),
+            folder=f"{active}/{own}", others=len(reviewed_folders(job)), roadmap=own,
+            tags_only=[f"{active}/{f}" for f in tags_only_folders(job)],
             pass_note=PASS_NOTE.format(label=ctx.cfg.prreview.label) if job.inputs.get("pre") else "")
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
@@ -2472,8 +2516,9 @@ class PRReviewLane(Lane):
 
     def folders_not_accepted(self, job: Job, ctx: Context, pr: int, head: str) -> int:
         """How many of the pull request's other roadmap folders no finished review of `head` accepts:
-        the latest verdict of each, read from the board's main (`intake.latest_verdict`)."""
-        others = other_folders(job)
+        the latest verdict of each, read from the board's main (`intake.latest_verdict`). A folder that
+        changed in its section tags only is not reviewed and is not waited for (`tags_only_folders`)."""
+        others = reviewed_folders(job)
         if not others:
             return 0
         from ..intake import latest_verdict  # here: the intake imports the lanes
