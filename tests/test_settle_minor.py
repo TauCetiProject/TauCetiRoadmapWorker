@@ -37,10 +37,11 @@ class Repo(GH):
 class Jobs(Board):
     """The board with the conditional state write and the close that superseding a job uses."""
 
-    def set_state(self, job, state, comment="", expect=""):
+    def set_state(self, job, state, comment="", expect="", labels=()):
         if expect and job.state != expect:
             return False
         super().set_state(job, state, comment)
+        job.labels = [*job.labels, *(label for label in labels if label not in job.labels)]
         return True
 
     def close(self, job, comment, label):

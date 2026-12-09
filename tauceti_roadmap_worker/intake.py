@@ -1464,8 +1464,8 @@ def take_reviews_lock(lock, project: str, ttl: int = LOCK_TTL) -> tuple[int, str
     step runs once at a time while a `board sync` that finds the board held by a long intake still
     runs it. (The acquisition's `claims` status, line to log), as `take_lock`. `ttl`: the lifetime of
     the lease (`SINGLE_TTL` for a run for one pull request). A lease that cannot be read is held
-    (`claims.Claims.acquire`) until this run has seen it unchanged for longer than the longest lease
-    of the lock lives (`LOCK_TTL`, a full pass's), whatever `ttl` is."""
+    (`claims.Claims.acquire`) until this host has seen it unchanged for longer than the longest lease
+    of the lock lives (`LOCK_TTL`, a full pass's), whatever `ttl` is, from its first sight of it."""
     key = reviews_key(project)
     status = lock.acquire(key, ttl, longest=max(ttl, LOCK_TTL))
     if status == claims.HELD:
@@ -2503,8 +2503,10 @@ def supersede(ctx, job: Job, note: str, expect: str = "available",
               closing: str = "This review is no longer needed") -> bool:
     """Close a job nobody has taken (still in state `expect`) as done, its issue labelled `superseded`
     with `note` and `closing`: it stays a job of the board (its round and head count), and is never
-    taken. False when a worker took it meanwhile (it is left to finish)."""
-    if not ctx.board.set_state(job, "done", expect=expect):
+    taken. False when a worker took it meanwhile (it is left to finish). The label goes on in the same
+    write as `state:done`, so a job whose issue could not be closed after it is known by them
+    (`sync_pr_reviews` closes such a review round on a later pass)."""
+    if not ctx.board.set_state(job, "done", expect=expect, labels=(board.SUPERSEDED_LABEL,)):
         return False
     ctx.board.close(job, f"{note}. {closing}; closed by the board.", board.SUPERSEDED_LABEL)
     return True
@@ -4279,6 +4281,25 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                        answered=max(same, key=round_key).id if same and (dispute or text_round) else "",
                        final=after_pass)
 
+    # The rounds an earlier pass set done as superseded but could not close (`supersede`): each is read by its
+    # number first (a listing may still show one closed a moment ago as open), and closed only while it is open,
+    # `state:done` and `superseded`.
+    for job in [j for j in reviews if j.state == "done" and not j.closed and board.SUPERSEDED_LABEL in j.labels
+                and pr_of(j) not in served and (not only or pr_of(j) == only)]:
+        try:
+            issue = ctx.board.issue(job.number)
+            carried = [label["name"] for label in issue.get("labels", [])]
+            if (issue.get("state") != "open" or board.SUPERSEDED_LABEL not in carried
+                    or board.state_labels(carried) != ["done"]):
+                job.closed = job.closed or issue.get("state") == "closed"
+                continue
+            ctx.board.close(job, "Set done as superseded by an earlier run; closed by the board.",
+                            board.SUPERSEDED_LABEL)
+        except GHError as exc:
+            out.append(f"#{pr_of(job)}: {job.id} set done, not closed ({str(exc).splitlines()[0][:160]})")
+            continue
+        out.append(f"#{pr_of(job)}: {job.id} closed (set done as superseded by an earlier run)")
+
     # The untaken rounds of the pull requests the listing does not show (closed, or touching no roadmap
     # folder), ahead of the slices: a pass cut off in a slice has closed them.
     gone = [j for j in reviews if j.state == "available" and pr_of(j) not in live and pr_of(j) not in served
@@ -4301,7 +4322,8 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         try:
             closed = supersede(ctx, job, note)
         except GHError as exc:              # (one round that cannot be closed holds up no other, nor the slices)
-            out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
+            out.append(f"#{number}: {job.id} " + ("set done, not closed" if job.state == "done" else "not checked")
+                       + f" ({str(exc).splitlines()[0][:160]})")
             continue
         if closed:
             out.append(f"#{number}: {job.id} superseded")
