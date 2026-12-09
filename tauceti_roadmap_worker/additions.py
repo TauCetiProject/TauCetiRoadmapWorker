@@ -82,6 +82,10 @@ no unit takes a heading one level below its own.
     `CONTRACT_WORDS`, "must provide"; its line growing, or a line going on directly under it). A list
     item, a table row, a heading or a paragraph after a blank line is an entry of its own, and an old
     line that names a `gap:<slug>` among other needs, stating no contract, grows like any line of a list.
+    Under a heading of the list of suppliers that states a contract or lists gaps (`_contract_sections`:
+    one holding a word of `CONTRACT_WORDS` or `CONTRACT_HEADING_WORDS`, `### What Gears must provide`,
+    `### Supplier gaps`) nothing is added: no line grows, and no line, paragraph, list item, table row or
+    deeper heading goes in; a subsection after it, at its level or above, is one of its own.
   A blank line added anywhere else is a change of the old text, and so is an old line that grows
   anywhere else (a statement, a proof, a check).
 * `Suggested.lean`: the old text kept line for line; the added lines are whole declarations at the end
@@ -617,9 +621,11 @@ PLAIN_WORDS = frozenset({"see", "in", "by", "cf", "compare", "also", "and", "or"
                          "then", "this", "these", "the", "its", "to", "on", "into", "both", "each", "every", "all",
                          "here", "which", "where", "while", "until", "since", "only", "except", "but", "not", "is",
                          "are", "follows", "uses", "used", "e.g", "i.e"})
-# A sentence that says numbers are not used (`the section numbers 2.30 and 2.52 are not used`).
-NOT_USED = re.compile(r"\b(?:not used|unused|not assigned)\b", re.IGNORECASE)
-SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z§`*(\[])|\n[ \t]*\n")
+# A sentence that says numbers are not used (`the section numbers 2.30 and 2.52 are not used`): a word of each.
+# A sentence ends at its full stop, at a blank line and at the end of its list item.
+NUMBER_WORDS = re.compile(r"\b(?:numbers?|numbering|ids?|identifiers?)\b", re.IGNORECASE)
+NOT_USED = re.compile(r"\b(?:not used|unused|not assigned|skipped|reserved)\b", re.IGNORECASE)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z§`*(\[])|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+]|\d+\.)[ \t])")
 STANDALONE = re.compile(r"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-)[A-Za-z0-9][A-Za-z0-9.:/\-]*\d[A-Za-z]?['′]?"
                         r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])")
 
@@ -734,7 +740,7 @@ def _references(body: str) -> tuple[set[str], set[str]]:
                                                                 named[k]):
             found |= ids | more
     for sentence in SENTENCE_END.split(body):
-        if NOT_USED.search(sentence):
+        if NOT_USED.search(sentence) and NUMBER_WORDS.search(sentence):
             found |= {m.group(0) for m in STANDALONE.finditer(sentence)}
     return found, inner
 
@@ -764,12 +770,14 @@ class Mentions:
 
 def referenced_ids(text: str) -> set[str]:
     """The ids the worker skips when it numbers a unit (`next_ids`): those a README names in a sentence that
-    says numbers are not used, and those it cites after a bare section sign (`_bare_sign`: `see §2.9`,
-    `§§2.8–2.10` with 2.9), which would read as citations of the new unit. A locator noun (`Lemma 2.32`), a
-    roadmap's name or a source's key before the sign (`Widgets §2.9`, `[Quill], §2.6`) or earlier in its
-    sentence, list item or paragraph (`GearTrains gives a cog, and its §2.6 a train`), a link out of the
-    folder (`[§2.6](../Gears/README.md)`), a heading of the list of suppliers that names a roadmap above it
-    (`_cited_elsewhere`) and a bare decimal (`1.5 times`) are no reason to skip."""
+    says numbers are not used (`NUMBER_WORDS` with `NOT_USED`; a sentence ends at its full stop, at a blank
+    line and at the end of its list item), and those it cites after a bare section sign (`_bare_sign`:
+    `see §2.9`, `§§2.8–2.10` with 2.9), which would read as citations of the new unit. A locator noun
+    (`Lemma 2.32`), a roadmap's name or a source's key before the sign (`Widgets §2.9`, `[Quill], §2.6`)
+    or earlier in its sentence, list item or paragraph (`GearTrains gives a cog, and its §2.6 a train`), a
+    link out of the folder (`[§2.6](../Gears/README.md)`), a heading of the list of suppliers that names
+    a roadmap above it (`_cited_elsewhere`), a bare decimal (`1.5 times`) and a sentence that says
+    something else is not used ("Neighbouring roadmaps, not used here") are no reason to skip."""
     return _references(_readable(text))[0]
 
 
@@ -987,6 +995,11 @@ def _wording(words: Iterable[str]) -> str:
 
 ADDED_GAP = re.compile(r"\bgap:[ \t]*[A-Za-z0-9]|" + _wording(ADDED_GAP_WORDS), re.IGNORECASE)
 CONTRACT = re.compile(_wording(CONTRACT_WORDS), re.IGNORECASE)
+# The words by which a heading inside the list of suppliers opens a subsection of contracts or of gaps (in any
+# letter case, with those of `CONTRACT_WORDS`: `### What Gears must provide`, `### Supplier gaps`), to which no
+# supplier addition adds anything.
+CONTRACT_HEADING_WORDS = ("gap", "gaps", "to be provided")
+CONTRACT_HEADING = re.compile(_wording(CONTRACT_WORDS + CONTRACT_HEADING_WORDS), re.IGNORECASE)
 HTML_COMMENT = "<!--"
 ADDITION_RULE = ("in a supplier's README a change may add units at the ends of layers and lines inside its own lists "
                  "(its suppliers, a layer's Dependencies, its downstream consumers, its references) or its contents, "
@@ -1003,6 +1016,17 @@ def _list_blocks(o: Outline) -> list[tuple[int, int, int, int]]:
     outer = [h for h in found if not any(g.line < h.line < ends[g.line] for g in found)]
     return [(h.line, ends[h.line], h.level, min((x.level for x in heads if h.line < x.line < ends[h.line]), default=0))
             for h in outer]
+
+
+def _contract_sections(o: Outline) -> list[tuple[int, int, int, str]]:
+    """(heading line, end, level, text) of each subsection of the list of suppliers whose heading states a
+    contract or lists gaps (`CONTRACT_HEADING`: `### What Gears must provide`, `### Supplier gaps`), with the
+    headings nested in it."""
+    heads = [x for x in o.items if x.kind == "heading"]
+    ends = _section_ends(heads, len(o.lines))
+    sup = [h for h in heads if SUPPLIERS_HEADING.fullmatch(layout.title_key(h.text))]
+    return [(h.line, ends[h.line], h.level, h.text) for h in heads if CONTRACT_HEADING.search(h.text)
+            and any(g.line < h.line < ends[g.line] and g.level < h.level for g in sup)]
 
 
 def _contract_lines(lines: list[str]) -> set[int]:
@@ -1088,7 +1112,10 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     first_layer = min((x.start for x in old.layers if x.start >= 0), default=len(a))
     contents = _spans(old, lambda h: h.line < first_layer and layout.title_key(h.text) in CONTENTS)
     lists = _list_blocks(old)
-    contracts = _contract_lines(a)
+    contracts, closed = _contract_lines(a), _contract_sections(old)
+
+    def contract(i: int):                         # the subsection of contracts or gaps old line i stands in
+        return next((c for c in closed if c[0] <= i < c[1]), None)
 
     def listed(i: int, level: int = 7):           # the list an insertion before old line i lands in; a heading in it
         return next((x for x in lists if x[0] < i <= x[1] and x[2] < level and (not x[3] or level >= x[3])), None)
@@ -1103,7 +1130,10 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     added: list[tuple[int, str]] = [(j, b[j][len(a[i]):]) for i, j in extended]
     for i, j in extended:
         out.listed += 1
-        if i in contracts:
+        if c := contract(i):
+            out.problems.append(f"{where} line {j + 1}: grows `{_clip(a[i], 50)}` under `{_clip(c[3], 50)}`: the "
+                                f"contracts of `{_clip(c[3], 50)}` are not extended")
+        elif i in contracts:
             out.problems.append(f"{where} line {j + 1}: grows an old entry that states a contract "
                                 f"(`{_clip(a[i], 50)}`): an old contract entry is not extended")
     units_by_box: dict[tuple, tuple[Layer | Group, list[Unit]]] = {}
@@ -1115,6 +1145,13 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
             blanks.append((i, j1))
             continue
         kept.append(i)
+        # under a heading of contracts or gaps nothing is added; a subsection after it, at its level or above, is
+        c = contract(i - 1)
+        if c and not ((m := HEADING.match(b[s])) and len(m.group(1)) <= c[2] and not any(a[k].strip()
+                                                                                       for k in range(i, c[1]))):
+            out.problems.append(f"{where} line {s + 1}: `{_clip(b[s])}` added under `{_clip(c[3], 50)}`: the "
+                                f"contracts of `{_clip(c[3], 50)}` are not extended")
+            continue
         cut = next((k for k in range(s, e) if (h := HEADING.match(b[k])) and not listed(i, len(h.group(1)))), e)
         if cut > s and listed(i) is not None:
             added += [(k, b[k]) for k in range(s, cut)]
@@ -1193,7 +1230,7 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     out.problems += [f"{where} line {g.line}: the addition introduces a supplier gap in the supplier (`{_clip(g.key, 60)}`): "
                      "a supplier addition states what it adds and leaves no gap (state what it needs, here or in "
                      "its own supplier, and cite it)" for g in new_gaps(old_readme, new_readme)[0]
-                     if not any(p.startswith(f"{where} line {g.line}:") for p in found)]
+                     if not any(p.startswith(f"{where} line {g.line}:") for p in out.problems)]
     out.problems += _lean_part(out, folder, old_lean, new_lean)
     return out
 

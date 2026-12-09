@@ -41,10 +41,13 @@ decides. The statements the design planned for suppliers: __GAPS__
    comes `### 4.8`; after `### R07.3.19`, `### R07.3.20`; after `### E5:abstract.5`, `###
    E5:abstract.6`; when the numbering runs on across layers, as `0.1`–`0.15` in one layer and
    `0.16`–`0.39` in the next, a unit added to the first takes `0.40`). When the supplier's README, as it
-   is before your change, names that id in a sentence saying the number is not used, or cites it after a
-   bare section sign that no roadmap's name or source's key precedes (`see §2.6`, `(§2.6)`, or inside a
-   range after one, `2.7` in `§§2.6–2.8`), take the next id it does not so name (`2.7`, unless that is
-   named too), so that no old citation reads as one of the new section: that is the id the worker gives.
+   is before your change, names that id in a sentence saying the number is not used (one with "number",
+   "numbering", "id" or "identifier" and "not used", "unused", "not assigned", "skipped" or "reserved";
+   not one that says something else is unused, and a sentence ends at its list item's end too), or
+   cites it after a bare section sign that no roadmap's name or source's key precedes (`see §2.6`,
+   `(§2.6)`, or inside a range after one, `2.7` in `§§2.6–2.8`), take the next id it does not so name
+   (`2.7`, unless that is named too), so that no old citation reads as one of the new section: that is
+   the id the worker gives.
    `Gears §2.6`, `[Quill], §2.6`, `Lemma 2.6` and a bare decimal (`2.6 times`) are no reason to skip,
    and neither is a sign that cites another roadmap or a source in other ways: under a heading of the
    list of suppliers that names a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`), in the
@@ -82,8 +85,10 @@ decides. The statements the design planned for suppliers: __GAPS__
    extends an old entry that states a contract, one that holds "must provide" (its line, or a line going
    on directly under it; a new list item, table row, heading, or paragraph after a blank line is an
    entry of its own). An old line that only names a `gap:<slug>` among other needs may take a sentence
-   at its end like any line of the lists. Nothing else in its folder changes (`metadata.toml` and every
-   other file stay as they are).
+   at its end like any line of the lists. Under a heading of its list of suppliers that states a contract
+   or lists gaps ("must provide", "gap", "gaps" or "to be provided": `### What Gears must provide`,
+   `### Supplier gaps`) add nothing at all; a new subsection after it, at its level, is one of its own.
+   Nothing else in its folder changes (`metadata.toml` and every other file stay as they are).
 4. Write it in the supplier's own style and generality, so that it reads as part of the supplier:
    the hypotheses a text on the supplier's subject would use, not this roadmap's special case. It has
    a title, the statement, and its needs line citing what it rests on: `*Needs:*`, or the labelled

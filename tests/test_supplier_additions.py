@@ -2487,7 +2487,14 @@ REFERENCED = {
     "a citation a bare section sign opens": ("A gear train (see §2.6 and §2.7).", "2.8"),
     "a section sign that goes on with a bare one": ("A gear train (see §2.6 or §2.7).", "2.8"),
     "a sentence saying numbers are not used": ("The numbers 2.6 and 2.7 are not used.", "2.8"),
-    "a sentence saying a number is unused": ("Section 2.6 is unused; 2.7 is not assigned.", "2.8"),
+    "a sentence saying a number is unused": ("Section number 2.6 is unused; 2.7 is not assigned.", "2.8"),
+    "a sentence saying ids are skipped": ("The ids 2.6 and 2.7 are skipped.", "2.8"),
+    "a sentence saying identifiers are reserved": ("Identifiers 2.6 and 2.7 are reserved.", "2.8"),
+    "a sentence saying the numbering leaves an id unused": ("The numbering leaves 2.6 unused.", "2.7"),
+    "a sentence saying something else is not used": ("Neighbouring roadmaps, not used here: Springs (2.6).", "2.6"),
+    "a not-used sentence ends at its list item": (
+        "- Springs turns 2.6 and 2.7 times.\n- The numbers 2.9 and 2.10 are not used.", "2.6"),
+    "a not-used sentence ends at a blank line": ("Springs turns 2.6 times\n\nThe numbers 2.9 are not used.", "2.6"),
     "a roadmap's name before the sign": ("A gear train (Springs §2.6 and §2.7).", "2.6"),
     "a source's key before the sign": ("A gear train ([Quill], §§2.6–2.8; p. 3, §2.9).", "2.6"),
     "a roadmap's name at the end of the line before": ("A gear train, as in Springs\n§2.6.", "2.6"),
@@ -2727,6 +2734,35 @@ def test_no_old_entry_that_states_a_contract_is_extended(case):
     # a new entry after it is a separate entry: a list item, a paragraph after a blank line, a heading
     for after in ("- Levers §4.1.\n", "\nLevers §4.1 gives a lever.\n", "\n#### Levers\n\nLevers §4.1.\n"):
         assert additions.supplier_addition("Clocks", old, with_cog(old.replace(entry, entry + after))).ok, after
+
+
+# Under a heading of the list of suppliers that states a contract or lists gaps nothing is added: (the change,
+# refused). A subsection after it, at its level, is a subsection of its own.
+UNDER_CONTRACTS = {
+    "a line grown": ("- a pawl.\n", "- a pawl. On every gear.\n", False),
+    "the paragraph under the heading grown": ("a coil of Gears.\n", "a coil of Gears. And a ratchet.\n", False),
+    "a line under a line": ("- a pawl.\n", "- a pawl.\n  On every gear.\n", False),
+    "a paragraph after a blank line": ("- a pawl.\n", "- a pawl.\n\nIt needs a ratchet too.\n", False),
+    "a paragraph right under the heading": ("\n\nLayer 1", "\n\nIt needs a ratchet.\n\nLayer 1", False),
+    "a list item": ("- a pawl.\n", "- a pawl.\n- a ratchet.\n", False),
+    "a table row": ("- a pawl.\n", "- a pawl.\n\n| a ratchet | Gears §3.2 |\n", False),
+    "a deeper heading": ("- a pawl.\n", "- a pawl.\n\n#### Ratchets\n\nA ratchet.\n", False),
+    "a subsection before its lines": ("\n\nLayer 1", "\n\n### From Levers\n\n- Levers §4.1.\n\nLayer 1", False),
+    "a subsection after it": ("- a pawl.\n", "- a pawl.\n\n### From Levers\n\n- Levers §4.1.\n", True),
+}
+
+
+@pytest.mark.parametrize("heading", ["What Gears must provide", "Supplier gaps", "Gaps", "From Levers (to be provided)"])
+def test_nothing_is_added_under_a_heading_of_the_suppliers_that_states_contracts_or_gaps(heading):
+    old = SUPPLIED + f"\n### {heading}\n\nLayer 1 needs a coil of Gears.\n\n- a pawl.\n"
+    for case, (at, changed, ok) in UNDER_CONTRACTS.items():
+        found = additions.supplier_addition("Clocks", old, with_cog(old.replace(at, changed, 1) if at != "\n\nLayer 1"
+                                                                    else old.replace(f"{heading}{at}", f"{heading}{changed}")))
+        assert found.ok is ok, (case, found.problems)
+        assert ok or any(f"the contracts of `{heading}` are not extended" in p for p in found.problems), (case, found.problems)
+    # the same heading elsewhere, in the references, closes nothing
+    refs = WIDGETS + f"\n## References\n\n### {heading}\n\n- Quill, Cogs.\n"
+    assert additions.supplier_addition("Clocks", refs, with_cog(refs) + "- Ratchet, Pawls.\n").ok
 
 
 def test_an_old_line_that_names_a_gap_grows_like_any_line_of_a_list():

@@ -606,7 +606,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     from the sections in its needs line).
   - **The worker's id** (`additions.next_ids`, `additions.apply_addition`, the renumbering at the port):
     the next id in sequence that is not taken, past only the ids the README on main names in a sentence
-    saying numbers are not used ("not used", "unused", "not assigned") or cites after a bare section
+    saying numbers are not used (a word of "number", "numbering", "id", "identifier", or their plural,
+    with "not used", "unused", "not assigned", "skipped" or "reserved"; a sentence ends at its full
+    stop, at a blank line and at the end of its list item, and "Neighbouring roadmaps, not used here"
+    is none) or cites after a bare section
     sign, one that no roadmap's name or source's key precedes (`see §2.9`, `(§2.9)`, `§§2.8–2.10` with
     its inner ids; not `Gears §2.9`, `[Quill], §2.9` or `p. 3, §2.9`; a capitalised word other than a
     common one such as See, In, By or Cf. counts as a name, and so does a word with a digit), which
@@ -642,7 +645,11 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
     of its own and no extension; an old line that names a `gap:<slug>` among other needs (a layer's
     Dependencies paragraph, a needs list) states no contract and grows at its end like any line of a
-    list, its growth holding no gap.
+    list, its growth holding no gap. Under a heading inside the list of suppliers that states a contract
+    or lists gaps, one holding "must provide", "gap", "gaps" or "to be provided" in any letter case
+    (`additions.CONTRACT_HEADING_WORDS`: `### What Gears must provide`, `### Supplier gaps`), nothing is
+    added: no line grows, and no line, paragraph, list item, table row or deeper heading goes in ("the
+    contracts of … are not extended"); a subsection after it, at its level or above, is one of its own.
 
   An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
   refusal of a line names the rule: in a supplier's README a change may add units at the ends of layers
