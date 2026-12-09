@@ -29,47 +29,82 @@ layer's units, in the order they stand:
   its own (not `**Checks.**`, `**Proof.**` and the like), titled only.
 
 A heading that carries an id and holds such headings is a **group** of the layer (`### AL.0.3` holding
-`#### AL.0.3.1`, ...): its units are those inside it. A unit runs to the next unit, or to the next
-heading of its level or above (a heading); to the next unit or heading (a label at the layer's level),
-or to the end of the heading's section it stands in (a label that goes on with a heading's numbering);
-a bulleted label runs to the next line at the left margin; a rule (`---` after a blank line) ends a
-unit too. A layer's form is that of its last unit by position; a layer with no unit takes a heading
-one level below its own.
+`#### AL.0.3.1`, ...): its units are those inside it. In a layer with no such group whose units are
+headings of one level with ids `X.g.n` of one `X` (`### F.0.1`, `### F.0.2`, `### F.1.1`, ...), each run
+of units sharing `X.g` is a **flat group**, when there are two runs or more (a heading of a run's
+apparatus numbered by the run, `#### F.1 Examples` inside `### F.1.10`, is no unit). A unit runs to the
+next unit, or to the next heading of its level or above (a heading); to the next unit or heading (a
+label at the layer's level), or to the end of the heading's section it stands in (a label that goes on
+with a heading's numbering); a bulleted label runs to the next line at the left margin; a rule (`---`
+after a blank line) ends a unit too. A layer's form is that of its last unit by position; a layer with
+no unit takes a heading one level below its own.
 
 **What an addition is** (`supplier_addition`): the change to `TauCetiRoadmap/S/` is purely additive.
 
-* `README.md`: the old text is kept line for line and in order (deleting the added lines gives the old
-  file back). Every added line lies inside a new unit placed at the END of an existing layer, or of a
-  group of one: right after its last unit (or after its opening text when it has none), before
-  whatever closes it (`### Examples`, `### Dependencies`, the next group, the next layer); only blank
-  lines of the old text stand between the last unit and the new one, and the new unit ends where the
-  old text resumes. A new unit has the form of the last unit there (the heading level, a label, a
-  bulleted label, the `§` before the id) and holds a deeper heading only at a level the supplier's
-  units hold one. Its id is the next free id there in the supplier's style (`next_ids`: the last
-  unit's id with its last number, or its capital letter, raised to the first one no heading or label
-  of the README opens with, prefix, separators and zero padding kept); when that id is named in a
-  source locator of the README (`located_ids`: `Quill §2.6`, `Lemma 2.6`, after a word that is no
-  roadmap's name), the first later id no locator names is taken too; a lettered id (`2.11a`) only when
-  the plain id after the last unit is taken. In a layer with no unit, of a README that numbers the
-  units of each other layer by its identifier, the first id of that numbering (`first_id`: `3.1` in
-  `Layer 3`), or no id. In a layer whose units carry no id it carries none, and has a title no heading
-  or label of the README has. It has a title, a statement (the rest of a label line counts) and its
-  needs line, `*Needs:*` or `*Prerequisites:*` (the one the units around it write, when two or more of
-  them write the same); no other labelled line is demanded (a record line such as `*In Tau Ceti:*` or
-  `*Lean:*` never is; its sources are the review's matter). It introduces no supplier gap. The other
-  lines it may add: in S's downstream consumers, one entry or sentence for each consumer roadmap it
-  names (a list item or paragraph, which may wrap over lines, or a sentence appended at the end of an
-  existing line, which then changes by that suffix only); in a references list of S, one entry for
-  each source a new unit cites and the list lacks; in S's own list of suppliers (`## Exact supplier
-  contracts`, a `From other roadmaps` subsection, a layer's `### Dependencies`), one entry for each
-  roadmap a new unit needs that S did not cite, naming it and the sections used, in the form of the
-  neighbouring entries; and a line of a contents section that comes before the first layer. A blank
-  line added anywhere else is a change of the old text.
+* `README.md`, read without its section tags (a tag added changes no line; a tag of the old README stays on
+  its line: removed or moved, it is a change; a tag occurs once, so an old tag copied onto a new unit is
+  one too): the old text is kept line for line and in order (deleting the added lines gives the old file
+  back), except an old line inside the supplier's own lists, other than a heading, that grows at its end
+  (neighbouring lines may each grow, with lines added between them); a final newline gone or come is no
+  change. Every other added line lies inside a new unit, or inside one of those lists. Every old heading
+  and bold label the outline reads outside code and raw HTML is read again, as it stands
+  (`_outline_problems`): no added line opens a code fence or a raw HTML block (`HTML_BLOCKS`: `<pre>`,
+  `<details>`, ...) that runs over old text, or runs into an old label.
+  - **New units.** A new unit stands at the END of an existing layer, or of a group of one: right after
+    its last unit (or after its opening text when it has none), before whatever closes it (`### Examples`,
+    `### Dependencies`, the next group, the next layer); only blank lines of the old text stand between
+    the last unit and the new one, and the new unit ends where the old text resumes. It has the form of
+    the last unit there (the heading level, a label, a bulleted label, the `§` before the id) and holds a
+    deeper heading only at a level the supplier's units hold one. After a group whose units end its
+    layer (`### D7.7` holding `#### D7.7.1` … `#### D7.7.6`), a heading at the group's level is a unit of
+    the layer, numbered after the group (`### D7.8`; `_closing_box`), alone or after units added to the
+    group in the same change. Its id continues the numbering of the last unit there in the supplier's
+    style (`candidates`: the last unit's id with its last number, or its capital letter, raised to the
+    first one no heading or label of the README opens with, prefix, separators and zero padding kept),
+    or skips past free ids the old README mentions (`Mentions`: as a token of its own, outside code
+    fences, or inside a range after a section sign, `2.9` in `§§2.8–2.10`; nothing the change adds makes
+    an id mentioned); a lettered id (`2.11a`) only when the plain id after the last unit is taken. In a
+    layer with no unit, of a README that numbers the units of each other layer by its identifier, the
+    first id of that numbering (`first_id`: `3.1` in `Layer 3`), or no id. In a layer whose units carry
+    no id it carries none, and has a title no heading or label of the README has. It has a title, a
+    statement (the rest of a label line counts) and its needs line: `*Needs:*`, or the label its
+    layer's units write for what they rest on (`_prerequisite_labels`: `*Prerequisites:*`, `*Source and
+    prerequisites.*`, compared without case, a plural `s` or the closing punctuation); no other labelled
+    line is demanded (a record line such as `*In Tau Ceti:*` or `*Lean:*` never is; its sources are the
+    review's matter).
+  - **The supplier's own lists** (`_list_blocks`): its list of suppliers (`## Exact supplier contracts`
+    with its subsections, whatever their headings; a `From other roadmaps` section or subsection), a
+    layer's Dependencies (`### Dependencies`, `#### F.1 Dependencies` numbered by its run, or the
+    paragraph a `**Dependencies:**` label opens), its downstream consumers and its references, whatever
+    the form of their entries; the headings of the three lists of the README may carry a number and an
+    "and …" (`## 3. Exact supplier contracts`, `## References and source versions`). Inside one, any
+    line may be added anywhere (a paragraph, a list item, a table row, a line under an old one, a heading
+    below the list's own heading and not above its own subsections), and an old line may grow at its
+    end. Nothing about an entry is checked: its form, the roadmap it names, whether a new unit needs or
+    cites it, where it stands. What the entries say is the review's matter: `Addition.lines` gives the
+    review each line the change adds there, each growth and each contents line, with its number.
+  - A line of a contents section that comes before the first layer, one per new unit.
+  - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of a
+    code fence aside): a gap (`ADDED_GAP`: `gap:<slug>` in any letter case, with or without a space after
+    the colon, and the words of `ADDED_GAP_WORDS` in any letter case, read over the line ends of the added
+    text and after the old text of a line it grows), an HTML comment, or text that
+    extends an old entry that states a contract (`_contract_lines`: an entry that holds a word of
+    `CONTRACT_WORDS`, "must provide"; its line growing, or a line going on directly under it). A list
+    item, a table row, a heading or a paragraph after a blank line is an entry of its own, and an old
+    line that names a `gap:<slug>` among other needs, stating no contract, grows like any line of a list.
+    Under a heading of the list of suppliers that states a contract or lists gaps (`_contract_sections`:
+    one holding a word of `CONTRACT_WORDS` or `CONTRACT_HEADING_WORDS`, whatever stands around it, `### What
+    Gears must provide`, `### 2. Supplier gaps`; or the list's own heading, `## Exact supplier contracts and
+    gaps`) nothing is added: no line grows, and no line, paragraph, list item, table row or deeper heading
+    goes in; a subsection after it, at its level or above, is one of its own.
+  A blank line added anywhere else is a change of the old text, and so is an old line that grows
+  anywhere else (a statement, a proof, a check).
 * `Suggested.lean`: the old text kept line for line; the added lines are whole declarations at the end
   of the file or of a namespace or section body, and import lines in the header (no `variable`,
   `include`, `open`, `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`,
-  `notation`, `syntax`, `run_cmd`, `alias` or other command, at the margin or indented, after any
-  attribute or modifier; `open ... in` before a declaration aside); the gate's text checks of a
+  `notation`, `notation3`, `syntax`, `run_cmd`, `alias`, `irreducible_def`, `suppress_compilation`,
+  `assert_not_exists`, `library_note`, `erase_aux_lemmas` or other command, at the margin or indented,
+  after any attribute or modifier; `open ... in` before a declaration aside); the gate's text checks of a
   `Suggested.lean` find nothing new in it (a hit is compared by its text, the line numbers it names
   aside).
 * Nothing else in S changes.
@@ -79,8 +114,12 @@ each addition as its unit, `additions/<slug>.md` (and its declarations, `additio
 a record in `additions.json` naming its slug, supplier, the layer it joins (and in a layer of groups
 the group it ends), its id and title. Records are matched by slug and title, never by id:
 `apply_addition` puts the unit at the end of its layer, or of its group, in the supplier's text as it
-is, under the next free id there (the one no source locator names), and `rewrite_citations` makes the
-consumer's citations follow. A unit never moves to another group. The package's check and the port use
+is, under the id it carries when the checker takes it there (`accepted_ids`), else under the next free id
+past those the supplier on main names in a sentence saying numbers are not used or cites after a bare
+section sign that cites no other roadmap and no source (`referenced_ids`: no name, key or author earlier
+in its sentence, no page locator after it), and `rewrite_citations`
+makes the consumer's citations follow (with a section sign, and an id that opens with a letter cited
+with none: `Widgets AL.0.3.8`). A unit never moves to another group. The package's check and the port use
 the same function; the package's check also holds the id a unit carries to the one it takes on main,
 so that what the review reads is what the port writes.
 
@@ -95,6 +134,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
@@ -144,8 +184,6 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
 RULE = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")    # a thematic break, `---`
 REFERENCES = re.compile(r"(?:(?:primary|secondary|main|further|other|selected)\s+)?(?:references?|sources?|bibliography"
                         r"|literature|works cited)(?:\s+and\s+(?:references?|sources?|further reading|links|notes))?")
-LINK_DEFINITION = re.compile(r"^ {0,3}\[(?P<key>[^\]]+)\]:\s")
-ENTRY_KEY = re.compile(r"^(?:[-*+][ \t]+)?(?:\*\*(?P<bold>[^*]+?)\*\*|\[(?P<bracket>[^\]]+)\]|`(?P<code>[^`]+)`)")
 
 
 @dataclass(frozen=True)
@@ -184,15 +222,18 @@ class Unit:
 
 @dataclass(frozen=True)
 class Group:
-    """A numbered heading of a layer that holds numbered headings (`### AL.0.3` holding `#### AL.0.3.1`, ...):
-    its units are those inside it, and a new unit may end it as one ends a layer."""
-    title: str          # its heading's text
+    """A numbered heading of a layer that holds numbered headings (`### AL.0.3` holding `#### AL.0.3.1`, ...),
+    or a run of a layer's units at one heading level that share `X.g` in their ids `X.g.n` (`### F.0.1`,
+    `### F.0.2`, before `### F.1.1`: a flat group): its units are those inside it, and a new unit may end it
+    as one ends a layer."""
+    title: str          # its heading's text (a flat group's: its `X.g`)
     id: str
-    start: int          # 0-based line of its heading
-    end: int            # 0-based line after its section
+    start: int          # 0-based line of its heading (a flat group's: of its first unit)
+    end: int            # 0-based line after its section (a flat group's: the next run's first unit, or the layer's end)
     level: int
     units: tuple[Unit, ...] = ()
     tail: int = 0       # the line after its last unit
+    flat: bool = False
 
     @property
     def form(self) -> tuple[str, str, str]:
@@ -412,6 +453,9 @@ def _layer(lines: list[str], items: list[Item], title: str, start: int, end: int
     heads = [x for x in inner if x.kind == "heading"]
     ends = _section_ends(heads, end)
     house = [(h.line, ends[h.line]) for h in heads if is_house(h.text)]
+    # the apparatus of a run of units, numbered by the run inside its last unit (`#### F.1 Examples` in `### F.1.10`)
+    house += [(h.line - 1, ends[h.line]) for h in heads if h.id and is_house(h.title) and any(
+        g.id.startswith(h.id + ".") and g.line < h.line < ends[g.line] for g in heads if g.id)]
     cands = [h for h in heads if h.id and not _is_range(h.id) and not any(x < h.line < y for x, y in house)]
     groups = {h.line for h in cands if any(h.line < c.line < ends[h.line] for c in cands)}
     units = [h for h in cands if h.line not in groups]
@@ -459,7 +503,47 @@ def _layer(lines: list[str], items: list[Item], title: str, start: int, end: int
         inside = tuple(u for u in out if h.line < u.start < ends[h.line])
         if inside:
             found.append(Group(h.text, h.id, h.line, min(ends[h.line], end), h.level, inside, inside[-1].end))
-    return Layer(title, start, end, level, tuple(out), tail, tuple(found))
+    return Layer(title, start, end, level, tuple(out), tail, tuple(found or _flat_groups(out, end)))
+
+
+# The id of a unit of a flat group: `X.g.n`, its run `X.g` (`F.0` of `F.0.3`, `R07.3` of `R07.3.20`).
+FLAT = re.compile(r"(?P<run>(?P<x>.+[.:\-])\d+)\.\d+")
+
+
+def _flat_groups(units: list[Unit], end: int) -> list[Group]:
+    """The flat groups of a layer whose units are headings of one level with ids `X.g.n` of one `X`, in two
+    runs of one `X.g` or more, each run standing together (`### F.0.1`, `### F.0.2`, `### F.1.1`): each run,
+    from its first unit to the next run's first unit (the last run, to the layer's end)."""
+    ids = [FLAT.fullmatch(u.id) for u in units]
+    if not units or not all(ids) or len({u.kind for u in units}) != 1 or not units[0].kind.startswith("h") \
+            or len({m.group("x") for m in ids}) != 1:
+        return []
+    runs: list[list[Unit]] = []
+    for u, m in zip(units, ids):
+        if runs and FLAT.fullmatch(runs[-1][-1].id).group("run") == m.group("run"):
+            runs[-1].append(u)
+        else:
+            runs.append([u])
+    keys = [FLAT.fullmatch(r[0].id).group("run") for r in runs]
+    if len(runs) < 2 or len(set(keys)) != len(keys):
+        return []
+    stops = [r[0].start for r in runs[1:]] + [end]
+    return [Group(key, key, run[0].start, stop, int(run[0].kind[1:]), tuple(run), run[-1].end, True)
+            for key, run, stop in zip(keys, runs, stops)]
+
+
+def _closing_box(layer: Layer, i: int, level: int) -> Group | None:
+    """For a unit with a heading of `level` inserted before old line `i`: when the layer's last units are those
+    of a group (`### D7.7` holding `#### D7.7.1` … `#### D7.7.6`) whose heading is of that level, and the
+    insertion ends it, the layer's own numbering at that level, whose last unit is the group's heading: the
+    unit there takes the id after the group's (`### D7.8`). None otherwise."""
+    g = next((g for g in layer.groups if not g.flat and g.level == level and g.start < i <= g.end
+              and g.tail == layer.tail and g.id), None)
+    if g is None:
+        return None
+    deco, uid, title = split_id(g.title)
+    head = Unit(uid, title, layer.title, g.start, g.tail, f"h{g.level}", deco)
+    return Group(layer.title, "", g.start, layer.end, layer.level, (head,), layer.tail)
 
 
 def next_free(after: str, taken: Collection[str]) -> str:
@@ -532,76 +616,246 @@ def first_id(o: Outline, layer: Layer) -> str:
     return f"{code}.{start}"
 
 
-# A source locator: a word that is no roadmap's name (an author `Quill`, `[Fenn],`, `Lemma`, `Prop.`), then
-# a section-like reference (`§2.6`, `2.7(2)`, `4.8–4.9`, `§§1.6–1.9`, `4.12 and 4.13`).
-LOCATOR_WORD = re.compile(r"(?<![\w/§.])(?P<word>\[?[A-Z][\w'’\-–]*\]?\.?)(?:,?[ \t]+|,|[ \t]*\n[ \t]*)(?=§|\d)")
-CAMEL = re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+")
-
-
-def _expand(a: str, b: str) -> set[str]:
-    """The ids of the range `a`–`b` of one numbering (both ends; the interior when it is short)."""
-    out = {a, b}
-    x, y = NUMBERED.fullmatch(a), NUMBERED.fullmatch(b)
-    if x and y and x.group("head") == (y.group("head") or x.group("head")) and not x.group("suffix") \
-            and not y.group("suffix") and int(x.group("num")) < int(y.group("num")) <= int(x.group("num")) + MAX_RANGE:
-        out |= {x.group("head") + str(n).zfill(_width(x.group("num")))
-                for n in range(int(x.group("num")), int(y.group("num")) + 1)}
-    return out
-
-
-def located_ids(text: str, roadmaps: Collection[str] | None = None) -> set[str]:
-    """The ids `text` names in a source locator outside code fences: after a word that is no roadmap's name
-    (not one of `roadmaps`, and not a compound name such as `SprocketTheory`), with an optional comma and
-    section sign, the id, a list of ids after it, or a range (`[Quill], §2.6`, `Proposition 2.7(2)`, `Lemmas
-    4.8–4.9`, `[QF], §§1.6–1.9`). Such a number is no citation of the README's own section."""
+def _readable(text: str) -> str:
+    """A README's text without its section tags, the lines of its code fences blanked (line numbers kept)."""
     lines = sectiontags.strip_tags(text or "").split("\n")
     code = _code_lines(lines)
-    body = "\n".join("" if k in code else line for k, line in enumerate(lines))
-    names = set(roadmaps or ())
-    out: set[str] = set()
-    for m in LOCATOR_WORD.finditer(body):
-        word = m.group("word").strip("[].,")
-        if word in names or CAMEL.fullmatch(word):
+    return "\n".join("" if k in code else line for k, line in enumerate(lines))
+
+
+# A section sign before an id (`§2.9`, `§§2.8–2.10`), and a citation of ids it opens, ending a text.
+SECTION_SIGN = re.compile(r"§§?[ \t]*[`*_]*(?=[A-Za-z0-9])")
+SIGNED = re.compile(r"§§?[ \t]*[`*_]*[A-Za-z0-9][\w.:/\-′]*"
+                    r"(?:[ \t]*(?:,|–|-|and|or)[ \t]*§{0,2}[A-Za-z0-9][\w.:/\-′]*)*[`*_)]*$")
+# Capitalised words before a section sign that name no roadmap and no source (`See §2.9`, `In §§2.8–2.10`).
+PLAIN_WORDS = frozenset({"see", "in", "by", "cf", "compare", "also", "and", "or", "of", "with", "under", "from", "as",
+                         "at", "for", "per", "via", "using", "use", "after", "before", "following", "unlike", "like",
+                         "then", "this", "these", "the", "its", "to", "on", "into", "both", "each", "every", "all",
+                         "here", "which", "where", "while", "until", "since", "only", "except", "but", "not", "is",
+                         "are", "follows", "uses", "used", "e.g", "i.e"})
+# A sentence that says numbers are not used (`the section numbers 2.30 and 2.52 are not used`): a word of each.
+# A sentence ends at its full stop, at a blank line and at the end of its list item.
+NUMBER_WORDS = re.compile(r"\b(?:numbers?|numbering|ids?|identifiers?)\b", re.IGNORECASE)
+NOT_USED = re.compile(r"\b(?:not used|unused|not assigned|skipped|reserved)\b", re.IGNORECASE)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z§`*(\[])|\n[ \t]*\n|\n(?=[ \t]*(?:[-*+]|\d+\.)[ \t])")
+STANDALONE = re.compile(r"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-)[A-Za-z0-9][A-Za-z0-9.:/\-]*\d[A-Za-z]?['′]?"
+                        r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])")
+
+
+def _interior(a: str, b: str) -> set[str]:
+    """The ids strictly between `a` and `b`, a short range of one numbering (`2.8`–`2.10`: 2.9); none otherwise."""
+    x, y = NUMBERED.fullmatch(a), NUMBERED.fullmatch(b)
+    if not (x and y) or x.group("suffix") or y.group("suffix") or x.group("head") != (y.group("head")
+                                                                                       or x.group("head")):
+        return set()
+    lo, hi, head = int(x.group("num")), int(y.group("num")), x.group("head")
+    return {head + str(n).zfill(_width(x.group("num"))) for n in range(lo + 1, hi)} if lo < hi <= lo + MAX_RANGE \
+        else set()
+
+
+def _list_ids(body: str, pos: int, sign: bool) -> tuple[set[str], set[str], int]:
+    """(the ids of the list of ids at `pos`: `2.9`, `2.8–2.10`, `4.8 and 4.9`, `§2.1, §2.3`; the ids inside its
+    ranges, when the list follows a section sign; where the list ends)."""
+    ids, inner, prev, dash = set(), set(), "", False
+    while (tok := NEXT_ID.match(body, pos)) and re.search(r"\d", tok.group("id")):
+        r = RANGE.fullmatch(tok.group("id"))
+        ends = [r.group("a"), r.group("b")] if r else [tok.group("id")]
+        ids |= set(ends)
+        if sign:
+            inner |= _interior(*ends) if r else set()
+            inner |= _interior(prev, ends[0]) if dash and prev else set()
+        prev, pos = ends[-1], tok.end()
+        gap = LIST_GAP.match(body, pos)
+        if not gap or not (more := NEXT_ID.match(body, gap.end())) or not re.search(r"\d", more.group("id")):
+            break
+        dash, pos = bool(re.search("[–-]", gap.group(0))), gap.end()
+    return ids, inner, pos
+
+
+def _bare_sign(body: str, at: int) -> bool:
+    """Whether the section sign at `at` stands bare, so that its ids would read as this README's sections: no
+    roadmap's name or source's key stands before it (a capitalised word other than one of `PLAIN_WORDS`, a key
+    in brackets, a number), on its line or, when it opens a line, at the end of the line before, and it
+    continues no citation that one opens (`Widgets §2.1 and §2.3`)."""
+    while True:
+        start = body.rfind("\n", 0, at) + 1
+        before = body[start:at]
+        if not before.strip(" \t>*+-") and start:
+            before = body[body.rfind("\n", 0, start - 1) + 1:start - 1] if body[start - 1:start] == "\n" else ""
+            start = start - 1 - len(before)
+        before = re.sub(r"(?:[\s,;]+(?:and|or|to|through))?[\s,;:(—–*_`-]*$", "", before)
+        if not before:
+            return True
+        if m := SIGNED.search(before):
+            at = start + m.start()
             continue
-        pos, prev, dash = m.end(), "", False
-        while (tok := NEXT_ID.match(body, pos)) and re.search(r"\d", tok.group("id")):
-            uid = tok.group("id")
-            r = RANGE.fullmatch(uid)
-            out |= _expand(r.group("a"), r.group("b")) if r else {uid}
-            if dash and prev:
-                out |= _expand(prev, uid)
-            prev, pos = uid, tok.end()
-            gap = LIST_GAP.match(body, pos)
-            if not gap or not re.match(r"§|\d", body[gap.end():gap.end() + 1]):
-                break                       # a list of the locator goes on with numbers (`Lemmas 4.8 and 4.9`)
-            dash, pos = "–" in gap.group(0), gap.end()
+        word = re.sub(r"['’]s$", "", re.search(r"[^\s(\[]*\]?$", before).group(0).strip("`*_’'\""))
+        if word.endswith("]") or re.search(r"\d", word):
+            return False
+        return not (word[:1].isupper() and word.lower().rstrip(".") not in PLAIN_WORDS)
+
+
+# What shows that a section sign no name stands right before cites another roadmap or a source all the same
+# (`_cited_elsewhere`): earlier in its sentence, list item or paragraph, a roadmap's name (a capitalised compound
+# word: `GearTrains`, `XYZSprings`, `TauCetiRoadmap.Gears`), a source's key (`[Quill]`, `[Quill](#quill)`,
+# `Quill94`) or a link out of the README's folder; a link out of the folder whose text it stands in; a heading
+# above it in the list of suppliers that names a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`,
+# `### GearTrains`).
+COMPOUND = r"(?<!\w)(?=[A-Z]\w*[a-z])[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*(?!\w)"
+OUT_OF_FOLDER = re.compile(r"\.\./|/|[A-Za-z][\w+.-]*:")
+NAMED = re.compile(rf"{COMPOUND}|\[(?![ xX]\])[^\]\n]+\](?![(\[:])|\[[A-Z][\w.+-]*\]\(#"
+                   rf"|(?<!\w)[A-Z][A-Za-z]+\d{{2,4}}[a-z]?(?!\w)|\]\((?:{OUT_OF_FOLDER.pattern})")
+LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)")
+# The heading of a list of the README may carry a number before it (`## 3. Exact supplier contracts`) and an "and …"
+# after it (`## Downstream consumers and boundaries`); that of its list of suppliers, compared by `layout.title_key`.
+LIST_NUMBER, LIST_TAIL = r"(?:\d+[.)]?\s+)?", r"(?:\s+and\s+.+)?"
+SUPPLIERS_HEADING = re.compile(rf"{LIST_NUMBER}(?:exact supplier contracts|from (?:other )?roadmaps){LIST_TAIL}")
+ROADMAP_HEADING = re.compile(rf"From\s+(?![Oo]ther\b)\[?[A-Z].*|\[?(?:TauCetiRoadmap[.\s]+\w+|{COMPOUND})(?:\]\(.*\))?")
+
+
+def _cited_elsewhere(body: str, at: int, line: str, start: int, opens: int, named: bool) -> bool:
+    """Whether the section sign at `at`, on `line` (which opens at `start`) of a paragraph or list item that
+    opens at `opens`, cites another roadmap or a source though no name stands right before it: it stands
+    under a heading of the list of suppliers that names a roadmap (`named`), in the text of a link out of the
+    folder (`[§5.5](../Gears/README.md)`), or after a roadmap's name, a source's key or a link out of the
+    folder earlier in its paragraph or list item (`NAMED`: `GearTrains Layer 2 (§2.4 a cog, §2.6 a train)`,
+    `GearTrains gives a cog, and its §2.6 a train`)."""
+    return named or any(x.start(1) <= at - start < x.end(1) and OUT_OF_FOLDER.match(x.group(2))
+                        for x in LINK.finditer(line)) or NAMED.search(body, opens, at) is not None
+
+
+# What shows that a section sign cites a source all the same (`_sourced`): earlier in its sentence, an author (a
+# name, `Quill` or `Quill–Pen`, that does not open the sentence, is none of `PLAIN_WORDS` or `LOCATOR_WORDS` and
+# goes on as a citation does, with a comma, a year or `et al.`: `(Quill, §5)`, `Quill (<year>), §7.4`; a name followed
+# by a word, `Nibson inputs` or `Penlow transforms`, is none), or a source's key in lower case right before it after a
+# bracket (`(quill, §2.3`); a page locator right after its ids (`§2.3, p. 45`, `§2.3 (pp. 4–5)`). A sentence ends
+# at `.`, `!`, `?` or `:` before a capital.
+AUTHOR = re.compile(r"(?<![\w.'’-])[A-Z][a-zà-ÿ]+(?:[-–][A-Z][A-Za-zà-ÿ]+)*(?=,|\s*\(?\d{4}|\s+et al\b)")
+LOCATOR_WORDS = frozenset({"theorem", "lemma", "proposition", "corollary", "definition", "section", "sections",
+                           "chapter", "example", "examples", "remark", "exercise", "appendix", "part", "layer",
+                           "layers", "stage", "stages", "step", "lane", "milestone", "table", "figure", "equation",
+                           "note", "notes", "proof", "claim", "conjecture", "mathlib", "lean", "tau", "ceti", "needs",
+                           "prerequisites"})
+LOWER_KEY = re.compile(r"[(\[;]\s*[a-z][a-z-]*\d*[a-z]?\s*,\s*$")
+PAGE = re.compile(r"[\s,;:(]*(?:pp?\.|pages?\b)\s*\d")
+SENTENCE_BREAK = re.compile(r"[.!?:]\s+(?=[A-Z§(\[])")
+
+
+def _sourced(body: str, at: int, end: int, opens: int) -> bool:
+    """Whether the section sign at `at` (its ids ending at `end`), in a paragraph or list item that opens at `opens`,
+    cites a source though no name or key stands right before it: an author earlier in its sentence, a key in lower
+    case right before it, or a page locator right after its ids."""
+    if LOWER_KEY.search(body, opens, at) or PAGE.match(body, end):
+        return True
+    text = re.sub(r"[*_`]", "", body[opens:at])
+    sentence = text[max((m.end() for m in SENTENCE_BREAK.finditer(text)), default=0):]
+    first = re.search(r"[A-Za-z]", sentence)
+    return any(m.start() != first.start() and m.group(0).lower() not in PLAIN_WORDS | LOCATOR_WORDS
+               for m in AUTHOR.finditer(sentence)) if first else False
+
+
+def _references(body: str) -> tuple[set[str], set[str]]:
+    """(the ids the worker skips in `body` (`referenced_ids`): those after a bare section sign (`_bare_sign`)
+    that cites no other roadmap and no source (`_cited_elsewhere`, `_sourced`), with the ids inside its ranges,
+    and those of a sentence that says numbers are not used; the ids after every section sign, with those inside
+    its ranges, `6.8` in `Widgets §6.8's` and `2.9` in `Widgets §§2.8–2.10` too)."""
+    found, inner = set(), set()
+    lines, starts, opens, named, stack, block, at = body.split("\n"), [], [], [], [], 0, 0
+    for k, line in enumerate(lines):           # each line's paragraph or list item, and the headings above it
+        h = HEADING.match(line)
+        if h:
+            title = re.sub(r"[`*_]", "", h.group(2) or "").strip()
+            stack = [x for x in stack if x[0] < len(h.group(1))] + [
+                (len(h.group(1)), SUPPLIERS_HEADING.fullmatch(layout.title_key(title)) is not None,
+                 ROADMAP_HEADING.fullmatch(title) is not None)]
+        if h or not line.strip() or LIST_ITEM.match(line) or line.lstrip().startswith("|"):
+            block = at
+        sup = next((n for n, x in enumerate(stack) if x[1]), None)
+        starts.append(at)
+        opens.append(block)
+        named.append(sup is not None and any(x[2] for x in stack[sup + 1:]))
+        at += len(line) + 1
+        if h:
+            block = at
+    for m in SECTION_SIGN.finditer(body):
+        ids, more, end = _list_ids(body, m.end(), True)
+        inner |= ids | more
+        k = bisect_right(starts, m.start()) - 1
+        if _bare_sign(body, m.start()) and not _cited_elsewhere(body, m.start(), lines[k], starts[k], opens[k],
+                                                                named[k]) \
+                and not _sourced(body, m.start(), end, opens[k]):
+            found |= ids | more
+    for sentence in SENTENCE_END.split(body):
+        if NOT_USED.search(sentence) and NUMBER_WORDS.search(sentence):
+            found |= {m.group(0) for m in STANDALONE.finditer(sentence)}
+    return found, inner
+
+
+class Mentions:
+    """The ids a README mentions, as the checker reads them: `uid in Mentions(text)` when `uid` stands in
+    `text` outside code fences as a token of its own, not inside a longer id or number (`4.16` is mentioned
+    by `§4.16`, `Lemma 4.16`, `| 4.16 |` or "4.16 is not used", and not by `(2.4.16)`, `14.16`, `4.16.2` or
+    `4.16a`), stands after a section sign or inside a range after one (`6.8` in `§6.8's`, `2.9` in
+    `§§2.8–2.10`), or is one the worker skips (`referenced_ids`), so that every id the worker gives is one the
+    checker takes."""
+
+    def __init__(self, text: str):
+        self.body = _readable(text)
+        found, inner = _references(self.body)
+        self.inner = found | inner
+        self.seen: dict[str, bool] = {}
+
+    def __contains__(self, uid: object) -> bool:
+        if not isinstance(uid, str) or not uid:
+            return False
+        if uid not in self.seen:
+            self.seen[uid] = uid in self.inner or re.search(
+                rf"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-){re.escape(uid)}"
+                r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])", self.body) is not None
+        return self.seen[uid]
+
+
+def referenced_ids(text: str) -> set[str]:
+    """The ids the worker skips when it numbers a unit (`next_ids`): those a README names in a sentence that
+    says numbers are not used (`NUMBER_WORDS` with `NOT_USED`; a sentence ends at its full stop, at a blank
+    line and at the end of its list item), and those it cites after a bare section sign (`_bare_sign`:
+    `see §2.9`, `§§2.8–2.10` with 2.9), which would read as citations of the new unit. A locator noun
+    (`Lemma 2.32`), a roadmap's name or a source's key before the sign (`Widgets §2.9`, `[Quill], §2.6`)
+    or earlier in its sentence, list item or paragraph (`GearTrains gives a cog, and its §2.6 a train`), a
+    link out of the folder (`[§2.6](../Gears/README.md)`), a heading of the list of suppliers that names
+    a roadmap above it (`_cited_elsewhere`), an author earlier in its sentence (`(Quill, §5)`), a key in
+    lower case right before it (`(quill, §2.3`), a page locator right after it (`§2.3, p. 45`: `_sourced`),
+    a bare decimal (`1.5 times`) and a sentence that says something else is not used ("Neighbouring
+    roadmaps, not used here") are no reason to skip."""
+    return _references(_readable(text))[0]
+
+
+def candidates(last: str, taken: Collection[str], mentioned: Collection[str], first: str = "") -> list[str]:
+    """The ids a unit added after the unit `last` may carry: the next free id in its style (`next_free`;
+    for a layer with no unit, `first` or the next free id after it), and each later free id while every
+    free id before it is one `mentioned` holds (the checker's: `Mentions`). The last of them is the first
+    free id `mentioned` does not hold (with `referenced_ids`, the worker's id: `next_ids`)."""
+    uid = next_free(last, taken) if last else (first if first not in taken else next_free(first, taken))
+    out = [uid]
+    while uid in mentioned and len(out) <= MAX_RANGE:
+        uid = next_free(uid, taken)
+        out.append(uid)
     return out
 
 
-def _unlocated(uid: str, taken: Collection[str], located: Collection[str]) -> str:
-    """`uid`, or the first later id in its style that is neither taken nor named in a source locator."""
-    while uid in located:
-        uid = next_free(uid, taken)
-    return uid
-
-
-def next_ids(o: Outline, layer: Layer | Group, count: int = 1, located: Collection[str] = ()) -> list[str]:
+def next_ids(o: Outline, layer: Layer | Group, count: int = 1, mentioned: Collection[str] = ()) -> list[str]:
     """The ids `count` new units take at the end of `layer` (a layer, or a group of one): from its last unit
-    on, each the next free id in its style (`next_free`, free of every id the README's headings and labels
-    open with), and of those, past an id a source locator of the README names (`located_ids`); for a
-    layer with no unit, from the first id of its numbering (`first_id`); [] when its units carry no id (a
-    new one is titled)."""
+    on, each the next free id in its style past the ids `mentioned` holds (`candidates`: free of every id
+    the README's headings and labels open with; the worker passes `referenced_ids`); for a layer with no
+    unit, from the first id of its numbering (`first_id`); [] when its units carry no id (a new one is
+    titled)."""
     first = first_id(o, layer) if isinstance(layer, Layer) and not layer.units else ""
     if not layer.numbered and not first:
         return []
     taken, out = o.taken(), []
     last = layer.units[-1].id if layer.numbered else ""
     for _ in range(count):
-        if last:
-            plain = next_free(last, taken)
-        else:
-            plain = first if first not in taken else next_free(first, taken)
-        last = _unlocated(plain, taken, located)
+        last = candidates(last, taken, mentioned, first)[-1]
         taken.add(last)
         out.append(last)
     return out
@@ -646,15 +900,21 @@ def insertions(old: list[str], new: list[str], where: str, starts=None, extends=
             continue
         n = i2 - i1
         if tag == "replace" and j2 - j1 >= n:
-            # an old line kept as the start of a new one, with lines inserted after (or before) it
-            if all(grows(i1 + k, j1 + k) for k in range(n)):
-                extended += [(head + i1 + k, head + j1 + k) for k in range(n)]
-                if j1 + n < j2:
-                    blocks.append((head + i2, head + j1 + n, head + j2))
-                continue
-            if all(grows(i1 + k, j2 - n + k) for k in range(n)):
-                extended += [(head + i1 + k, head + j2 - n + k) for k in range(n)]
-                blocks.append((head + i1, head + j1, head + j2 - n))
+            # each old line kept as the start of a new one, in order, with lines inserted before, between and after
+            # them: each at the first new line that grows it, leaving a line for each old line after it
+            at, j = [], j1
+            for k in range(n):
+                j = next((x for x in range(j, j2 - n + k + 1) if grows(i1 + k, x)), None)
+                if j is None:
+                    break
+                at.append(j)
+                j += 1
+            if len(at) == n:
+                extended += [(head + i1 + k, head + x) for k, x in enumerate(at)]
+                blocks += [(head + i1 + k, head + start, head + x)
+                           for k, (start, x) in enumerate(zip([j1] + [y + 1 for y in at], at)) if start < x]
+                if at[-1] + 1 < j2:
+                    blocks.append((head + i2, head + at[-1] + 1, head + j2))
                 continue
         verb = "changed" if tag == "replace" else "removed"
         problems += [f"{where} line {head + i + 1} {verb}: `{_clip(a[i])}`" + (explain(head + i) if explain else "")
@@ -702,29 +962,41 @@ def _resume(lines: list[str], at: int) -> int:
 
 
 NEEDS_LABEL = re.compile(rf"(?:\*\*?|_)?(?P<word>{NEEDS_WORD})\b")
+# A labelled line, or a label inside a line: `*Needs:*`, `**Prerequisites.**`, `*Source and prerequisites.*`,
+# `_Rests on_:`.
+LABELLED = re.compile(r"(?:\*\*?|_)(?P<label>[A-Za-z][A-Za-z ,&/-]{0,60}?)[ \t]*"
+                      r"(?:[:.][ \t]*(?:\*\*?|_)|(?:\*\*?|_)[ \t]*[:.])")
+# The words of a label that says what a unit rests on (`Needs`, `Prerequisites`, `Rests on`, `Requires`).
+PREREQUISITE = re.compile(r"\b(?:need|prerequisite|rest on|require|requirement|depend|dependencie)\b")
 
 
-def _needs_words(lines: list[str], unit: Unit) -> set[str]:
-    """The words of the needs lines of a unit (`Needs`, `Prerequisites`), its heading's or label's line
-    included."""
-    found = set()
-    for line in lines[unit.start:unit.end]:
-        if m := NEEDS.search(line):
-            w = NEEDS_LABEL.match(line, m.start()) or NEEDS_LABEL.search(line, m.start())
-            if w:
-                found.add(w.group("word"))
-    return found
+def _label_key(label: str) -> str:
+    """A label as labels are compared: lower case, its punctuation and the plural `s` of each word aside
+    (`Sources and prerequisites.` and `Source and prerequisites:` are one label)."""
+    return " ".join(w[:-1] if w.endswith("s") and len(w) > 3 else w for w in re.findall(r"[a-z]+", label.lower()))
 
 
-def _needs_word(lines: list[str], units) -> str:
-    """The label of the needs lines of `units` when two or more of them write one and they all write the same
-    (`Needs` or `Prerequisites`): the convention a new unit among them follows; else '' (either label)."""
-    words, writing = set(), 0
+def _labels(lines: Iterable[str]) -> dict[str, str]:
+    """The labels of `lines` (`LABELLED`, and a needs line written `Needs:`), key (`_label_key`) -> the label."""
+    out = {}
+    for line in lines:
+        for m in LABELLED.finditer(line):
+            out.setdefault(_label_key(m.group("label")), m.group(0).strip())
+        m = NEEDS.search(line)
+        if m and (w := NEEDS_LABEL.match(line, m.start()) or NEEDS_LABEL.search(line, m.start())):
+            out.setdefault(_label_key(w.group("word")), f"*{w.group('word')}:*")
+    return out
+
+
+def _prerequisite_labels(lines: list[str], units) -> dict[str, str]:
+    """The labels the `units` write for what they rest on (`PREREQUISITE`: `*Prerequisites:*`, `*Source and
+    prerequisites.*`, `*Rests on:*`), `*Needs:*` aside, key -> the label as the first of them writes it."""
+    found = {}
     for u in units:
-        found = _needs_words(lines, u)
-        words |= found
-        writing += bool(found)
-    return next(iter(words)) if len(words) == 1 and writing >= 2 else ""
+        for key, label in _labels(lines[u.start:u.end]).items():
+            if key != "need" and PREREQUISITE.search(key):
+                found.setdefault(key, label)
+    return found
 
 
 def _opens_item(line: str) -> bool:
@@ -739,10 +1011,11 @@ class Addition:
     units: list[Unit] = field(default_factory=list)        # the new units of the supplier's README
     problems: list[str] = field(default_factory=list)
     lean: bool = False                                     # its Suggested.lean gained declarations
-    consumers: int = 0                                     # entries or sentences added to its downstream consumers
     contents: int = 0                                      # lines added to its contents section
-    references: int = 0                                    # entries added to its references
-    contracts: int = 0                                     # entries added to its own list of suppliers
+    listed: int = 0                                        # lines added to its own lists, and old lines grown there
+    # (line of the new README, 1-based; "" for a line added to a list, "grown" for an old line of a list grown at its
+    # end, "contents" for a line of its contents; the text added) of every line no rule of the check reads
+    lines: list[tuple[int, str, str]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -761,27 +1034,252 @@ def _spans(o: Outline, wanted) -> list[tuple[int, int]]:
     return [(h.line, ends[h.line]) for h in heads if wanted(h)]
 
 
-# The supplier's own list of the roadmaps it uses: `## Exact supplier contracts` (its subsections included), a
-# `From other roadmaps` subsection, and a layer's `### Dependencies`.
-SUPPLIERS_LIST = re.compile(r"exact supplier contracts|from (?:other )?roadmaps|dependencies")
-CONSUMERS_RULE = ("in the downstream consumers an addition adds one entry or sentence for each consumer roadmap it "
-                  "names: a new list item or paragraph, or a sentence appended at the end of an existing line, "
-                  "which then changes by that suffix only; nothing else there changes")
-SUPPLIERS_RULE = ("in the supplier's own list of suppliers an addition adds one entry for each roadmap a new unit "
-                  "needs and the supplier did not cite, naming it and the sections used, in the form of the "
-                  "neighbouring entries; nothing else there changes")
+# The supplier's own lists, inside which a supplier addition may add any line and grow an old line at its end:
+# its list of suppliers (`## Exact supplier contracts` with its subsections, whatever their headings, a `From other
+# roadmaps` subsection), a layer's Dependencies (`### Dependencies`, `#### F.1 Dependencies` numbered by its run,
+# or a paragraph that a `**Dependencies:**` label opens), its downstream consumers and its references. The headings
+# of the three lists of the README take a number before them (`## 3. Exact supplier contracts`) and an "and …"
+# after them (`## Downstream consumers and boundaries`, `## References and source versions`: `LIST_NUMBER`,
+# `LIST_TAIL`).
+SUPPLIERS_LIST = SUPPLIERS_HEADING
+CONSUMERS_LIST = re.compile(rf"{LIST_NUMBER}(?:other\s+)?(?:downstream(?:\s+consumers|\s+roadmaps"
+                            rf"|\s+branch\s+roadmaps)?|consumers){LIST_TAIL}")
+REFERENCES_LIST = re.compile(rf"{LIST_NUMBER}(?:{REFERENCES.pattern}){LIST_TAIL}")
+DEPENDENCIES_LIST = re.compile(r"(?:\S*\d\S*\s+)?dependencies")
+# The words by which an old entry states a contract (in any letter case), which no supplier addition extends.
+CONTRACT_WORDS = ("must provide",)
+# What no text a supplier addition adds holds: a gap, `gap:<slug>` in any letter case and with or without a space
+# after the colon, or one of these words, in any letter case ("to be provided" with "by" after it too); and an
+# HTML comment. A line of a code fence is not read.
+ADDED_GAP_WORDS = CONTRACT_WORDS + ("to be provided", "is requested from", "requested of")
+
+
+def _wording(words: Iterable[str]) -> str:
+    return r"\b(?:" + "|".join(r"\s+".join(map(re.escape, w.split())) for w in words) + r")\b"
+
+
+ADDED_GAP = re.compile(r"\bgap:[ \t]*[A-Za-z0-9]|" + _wording(ADDED_GAP_WORDS), re.IGNORECASE)
+CONTRACT = re.compile(_wording(CONTRACT_WORDS), re.IGNORECASE)
+# The words by which a heading inside the list of suppliers opens a subsection of contracts or of gaps (in any
+# letter case, with those of `CONTRACT_WORDS`: `### What Gears must provide`, `### Supplier gaps`), to which no
+# supplier addition adds anything.
+CONTRACT_HEADING_WORDS = ("gap", "gaps", "to be provided")
+CONTRACT_HEADING = re.compile(_wording(CONTRACT_WORDS + CONTRACT_HEADING_WORDS), re.IGNORECASE)
+HTML_COMMENT = "<!--"
+ADDITION_RULE = ("in a supplier's README a change may add units at the ends of layers and lines inside its own lists "
+                 "(its suppliers, a layer's Dependencies, its downstream consumers, its references) or its contents, "
+                 "and an old line grows only at its end inside those lists")
+
+
+def _list_heading(text: str, line: str) -> bool:
+    """Whether a heading (its text, its line) opens one of the supplier's own lists."""
+    key = layout.title_key(text)
+    return any(x.fullmatch(key) for x in (SUPPLIERS_LIST, CONSUMERS_LIST, REFERENCES_LIST, DEPENDENCIES_LIST)) \
+        or depgraph.CONSUMERS_SECTION.match(line) is not None
+
+
+def _list_blocks(o: Outline) -> list[tuple[int, int, int, int, bool]]:
+    """(first line, end, level, the level of its highest subsection, 0 when it has none; whether its first line is
+    one of its lines) of each of the supplier's own lists, outermost only: a heading that opens one
+    (`_list_heading`) with its section, the heading itself no line of the list; and a paragraph that a
+    `**Dependencies:**` label opens, up to a blank line or a heading, its label's line one of its lines and no
+    heading inside it (a paragraph added after its blank line is one of its own: `supplier_addition` reads it one
+    line up)."""
+    heads = [x for x in o.items if x.kind == "heading"]
+    ends = _section_ends(heads, len(o.lines))
+    found = [(h.line, ends[h.line], h.level, min((x.level for x in heads if h.line < x.line < ends[h.line]), default=0),
+              False) for h in heads if _list_heading(h.text, o.lines[h.line])]
+    found += [(x.line, next((k for k in range(x.line + 1, len(o.lines)) if not o.lines[k].strip()
+                             or HEADING.match(o.lines[k])), len(o.lines)), 6, 0, True)
+              for x in o.items if x.kind == "label" and layout.title_key(x.text) == "dependencies"]
+    return sorted(x for x in found if not any(y[0] < x[0] < y[1] for y in found))
+
+
+def _contract_sections(o: Outline) -> list[tuple[int, int, int, str]]:
+    """(heading line, end, level, text) of each subsection of the list of suppliers whose heading states a
+    contract or lists gaps (`CONTRACT_HEADING`, whatever stands before or after the words: `### What Gears must
+    provide`, `### 2. Supplier gaps`), with the headings nested in it; and the list of suppliers itself when its
+    own heading does (`## Exact supplier contracts and gaps`)."""
+    heads = [x for x in o.items if x.kind == "heading"]
+    ends = _section_ends(heads, len(o.lines))
+    sup = [h for h in heads if SUPPLIERS_HEADING.fullmatch(layout.title_key(h.text))]
+    return [(h.line, ends[h.line], h.level, h.text) for h in heads if CONTRACT_HEADING.search(h.text)
+            and any(g.line <= h.line < ends[g.line] and g.level <= h.level for g in sup)]
+
+
+def _contract_lines(lines: list[str]) -> set[int]:
+    """The lines (0-based) of every entry of `lines` that states a contract (`CONTRACT`, read across the
+    entry's lines): an entry is a list item, a table row, or a paragraph, with the lines that go on under it,
+    up to a blank line, a heading, the next list item or row; a line of a code fence is not read. An entry
+    that names a `gap:<slug>` among other needs, and states no contract, is none of them."""
+    code, out, entry = _code_lines(lines), set(), []
+
+    def close():
+        if CONTRACT.search(" ".join(lines[k] for k in entry if k not in code)):
+            out.update(entry)
+    for k, line in enumerate(lines + [""]):
+        if not line.strip() or HEADING.match(line) or LIST_ITEM.match(line) or line.lstrip().startswith("|"):
+            close()
+            entry = [k] if line.strip() and not HEADING.match(line) else []
+        else:
+            entry.append(k)
+    return out
+
+
+def _added_text_problems(where: str, b: list[str], added: list[tuple[int, str]]) -> list[str]:
+    """What the text a supplier addition adds may not hold (`added`: (new line, its added text, the end of that
+    line)): a gap in the words of `ADDED_GAP`, read with the line ends of the added text as spaces (`must` ending
+    one added line and `provide` opening the next) and after the old text of a line it grows; an HTML comment. A
+    line of a code fence is not read."""
+    code, out = _code_lines(b), []
+    start = {j: len(b[j]) - len(text) for j, text in added if j not in code}     # where each line's added text starts
+    runs: list[list[int]] = []                  # added text that runs on over line ends: a grown line opens a run
+    for j in sorted(start):
+        if runs and j == runs[-1][-1] + 1 and not start[j]:
+            runs[-1].append(j)
+        else:
+            runs.append([j])
+    found = set()
+    for run in runs:
+        at = [0]
+        for j in run[:-1]:
+            at.append(at[-1] + len(b[j]) + 1)
+        text = " ".join(b[j] for j in run)
+        for m in ADDED_GAP.finditer(text):
+            if m.end() <= start[run[0]]:
+                continue                        # the old text of a grown line
+            j = run[bisect_right(at, max(m.start(), start[run[0]])) - 1]
+            if j not in found:
+                found.add(j)
+                out.append(f"{where} line {j + 1}: the added text holds a gap (`{_clip(text[m.start():], 50)}`): a "
+                           "supplier addition states what it adds and leaves no gap (state what it needs, here or in "
+                           "its own supplier, and cite it)")
+    for j, text in added:
+        if j not in code and HTML_COMMENT in text:
+            out.append(f"{where} line {j + 1}: the added text holds an HTML comment: a supplier addition adds text a "
+                       "reader sees")
+    return out
+
+
+def _tag_problems(where: str, old_raw: list[str], new_raw: list[str], blocks, extended) -> list[str]:
+    """The section tags of the old README that are not on the same old line in the new one (`blocks` and
+    `extended`, as `insertions` gives them for a change that changes no old line): a tag removed, or moved
+    to another line, is a change; a tag added is none."""
+    inserted = {j for _i, j1, j2 in blocks for j in range(j1, j2)}
+    kept = [j for j in range(len(new_raw)) if j not in inserted]
+    where_now = {t: j for j, line in enumerate(new_raw) for t in sectiontags.tags(line)}
+    out = []
+    for i, line in enumerate(old_raw):
+        for t in sectiontags.tags(line):
+            if i < len(kept) and t in sectiontags.tags(new_raw[kept[i]]):
+                continue
+            moved = t in where_now
+            out.append(f"{where} line {i + 1}: the section tag `{t}` " + (f"moved to line {where_now[t] + 1}"
+                                                                          if moved else "removed")
+                       + " (a tag stays on the line of its unit)")
+    before = Counter(t for line in old_raw for t in sectiontags.tags(line))
+    now: dict[str, list[int]] = {}
+    for j, line in enumerate(new_raw):
+        for t in sectiontags.tags(line):
+            now.setdefault(t, []).append(j + 1)
+    return out + [f"{where} lines {', '.join(map(str, js))}: the section tag `{t}` stands {len(js)} times (a tag "
+                  "occurs once: a new unit takes no tag of an old one)" for t, js in now.items()
+                  if len(js) > max(1, before[t])]
+
+
+# The raw HTML blocks of Markdown (CommonMark's kinds 1 to 6), by the line that opens one, and the text that ends one
+# on the line that holds it (None: a blank line ends it); a line that is one tag alone opens one too (kind 7), though
+# not inside a paragraph, and not a tag of kind 1 (`HTML_RAW_TAG`).
+HTML_BLOCK_TAGS = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details"
+                   "|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr"
+                   "|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search"
+                   "|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul")
+HTML_BLOCKS = ((re.compile(r" {0,3}<(?:script|pre|style|textarea)(?=[\s>]|$)", re.IGNORECASE),
+                re.compile(r"</(?:script|pre|style|textarea)>", re.IGNORECASE)),
+               (re.compile(r" {0,3}<!--"), re.compile(r"-->")), (re.compile(r" {0,3}<\?"), re.compile(r"\?>")),
+               (re.compile(r" {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
+               (re.compile(r" {0,3}<![A-Za-z]"), re.compile(">")),
+               (re.compile(rf" {{0,3}}</?(?:{HTML_BLOCK_TAGS})(?=[\s>]|/>|$)", re.IGNORECASE), None))
+HTML_RAW_TAG = re.compile(r" {0,3}</?(?:script|pre|style|textarea)\b", re.IGNORECASE)
+HTML_TAG_LINE = re.compile(r" {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'"
+                           r"|\"[^\"]*\"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$")
+
+
+def _hidden(lines: list[str]) -> dict[int, tuple[str, int]]:
+    """The lines (0-based) Markdown reads as code or as raw HTML, each with ("code" or "HTML", the line that opens
+    its block): the lines of a code fence (as `_code_lines` reads them) and those of a raw HTML block
+    (`HTML_BLOCKS`), which runs to the line that holds its end, else to a blank line."""
+    out, k = {}, 0
+    while k < len(lines):
+        line, start = lines[k], k
+        if m := FENCE.match(line):
+            out[k], k = ("code", start), k + 1
+            while k < len(lines):
+                out[k], f = ("code", start), FENCE.match(lines[k])
+                k += 1
+                if f and f.group(1)[0] == m.group(1)[0] and len(f.group(1)) >= len(m.group(1)) \
+                        and not lines[k - 1].strip()[len(f.group(1)):].strip():
+                    break
+            continue
+        block = next(((o, e) for o, e in HTML_BLOCKS if o.match(line)), None)
+        if block is None and HTML_TAG_LINE.match(line) and not HTML_RAW_TAG.match(line) \
+                and (not k or not lines[k - 1].strip() or HEADING.match(lines[k - 1])):
+            block = (None, None)
+        if block is None:
+            k += 1
+            continue
+        opener, end = block
+        pos = opener.match(line).end() if opener else 0
+        while k < len(lines) and (lines[k].strip() if end is None
+                                  else not end.search(lines[k], pos if k == start else 0)):
+            out[k], k = ("HTML", start), k + 1
+        if end is not None and k < len(lines):
+            out[k], k = ("HTML", start), k + 1
+    return out
+
+
+def _outline_problems(where: str, old: Outline, new: Outline, blocks) -> list[str]:
+    """The old headings and bold labels (`_items`, outside code and raw HTML) that the new README does not read
+    again as they stand, on the line it keeps for each (`blocks`, as `insertions` gives them for a change that
+    changes no old line): an added line that turns old text into code (a code fence it opens and does not close)
+    or into raw HTML (`<pre>`, `<details>` and the like: `_hidden`), or that runs into an old label."""
+    inserted = {j for _i, j1, j2 in blocks for j in range(j1, j2)}
+    kept = [j for j in range(len(new.lines)) if j not in inserted]
+    was, hidden = _hidden(old.lines), _hidden(new.lines)
+    now = {x.line: x for x in new.items if x.line not in hidden}
+    lost = [kept[x.line] for x in old.items if x.line not in was and x.line < len(kept)
+            and ((y := now.get(kept[x.line])) is None or (y.kind, y.level, y.text) != (x.kind, x.level, x.text))]
+    if not lost:
+        return []
+    j = lost[0]
+    what = f"`{_clip(new.lines[j], 60)}`" + (f", and {len(lost) - 1} more old headings and labels after it"
+                                              if len(lost) > 1 else "")
+    if j in hidden:
+        how, opens = hidden[j]
+        into, block = ("a raw HTML block", "raw HTML block") if how == "HTML" else ("code", "code fence")
+        return [(f"{where} line {j + 1}: an added line turns old text into {into}: {what} lies in the {block} that "
+                 f"line {opens + 1} opens (an addition closes every code fence and raw HTML block it opens, and leaves "
+                 "every old heading and label as it is read)")]
+    return [(f"{where} line {j + 1}: {what} is no longer a heading or a label of its own: an added line runs into it "
+             "(an addition leaves every old heading and label as it is read)")]
+
+
+def tags_only_change(old: str, new: str) -> bool:
+    """Whether `new` differs from `old` in section tags added and nothing else: a tags-only change
+    (`sectiontags.tags_only`) in which every tag of `old` stays on its line."""
+    return sectiontags.tags_only(old, new) and all(
+        set(sectiontags.tags(a)) <= set(sectiontags.tags(b)) for a, b in zip(old.split("\n"), new.split("\n")))
 
 
 def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, old_lean: str | None = None,
-                      new_lean: str | None = None, others: Iterable[str] = (), folder: str = "",
-                      roadmaps: Collection[str] | None = None) -> Addition:
+                      new_lean: str | None = None, others: Iterable[str] = (), folder: str = "") -> Addition:
     """Whether the change of the supplier's folder `folder` from (`old_readme`, `old_lean`) to
-    (`new_readme`, `new_lean`) is a supplier addition for the roadmap `consumer` ('' when not known: an
-    entry of the downstream consumers then names any roadmap) (the module docstring); `others` are the
-    folder's other changed files; `roadmaps`, when known, the names of the repository's roadmaps (what
-    tells a roadmap's name from a source's). A `None` Lean text is a folder without the file. The problems
-    name the line changed or removed, the lines outside a new unit, the unit misplaced, misnumbered or of
-    another form, what it lacks, and a gap it introduces."""
+    (`new_readme`, `new_lean`) is a supplier addition (the module docstring) for the roadmap `consumer` (''
+    when not known; it is named in no rule); `others` are the folder's other changed files. A `None` Lean
+    text is a folder without the file. The READMEs are compared without their section tags
+    (`sectiontags.strip_tags`); a tag the old README has stays on its line. The problems name the line
+    changed or removed, the lines outside a new unit and the supplier's own lists, the unit misplaced,
+    misnumbered or of another form, what it lacks, and a gap or an HTML comment the change adds."""
     out = Addition(folder)
     where = f"{folder}/README.md" if folder else "README.md"
     out.problems += [f"{folder + '/' if folder else ''}{p}: changed (a supplier addition changes only README.md and "
@@ -789,67 +1287,96 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     if old_readme is None:
         out.problems.append(f"{where}: not on the base (a supplier addition adds to a roadmap that is there)")
         return out
+    ends = [len(x) - len(x.rstrip("\n")) for x in (old_readme, new_readme)]
+    if abs(ends[0] - ends[1]) == 1:                                     # a final newline gone, or come, is no change
+        old_readme, new_readme = (old_readme, new_readme + "\n") if ends[0] > ends[1] \
+            else (old_readme + "\n", new_readme)
     old, new = outline(old_readme), outline(new_readme)
-    a, b = old_readme.split("\n"), new_readme.split("\n")
+    a, b = old.lines, new.lines
     first_layer = min((x.start for x in old.layers if x.start >= 0), default=len(a))
-    consumers = _spans(old, lambda h: depgraph.CONSUMERS_SECTION.match(old.lines[h.line]))
-    references = _spans(old, lambda h: REFERENCES.fullmatch(layout.title_key(h.text)) is not None)
     contents = _spans(old, lambda h: h.line < first_layer and layout.title_key(h.text) in CONTENTS)
-    suppliers = _spans(old, lambda h: SUPPLIERS_LIST.fullmatch(layout.title_key(h.text)) is not None)
+    lists = _list_blocks(old)
+    contracts, closed = _contract_lines(a), _contract_sections(old)
 
-    def inside(spans, i: int) -> bool:           # old line i of the body of one of `spans`
-        return any(h < i < end for h, end in spans)
+    def contract(i: int):                         # the subsection of contracts or gaps old line i stands in
+        return next((c for c in closed if c[0] <= i < c[1]), None)
+
+    def listed(i: int, level: int = 7):           # the list an insertion before old line i lands in; a heading in it
+        return next((x for x in lists if x[0] < i <= x[1] and x[2] < level and (not x[3] or level >= x[3])), None)
+
+    def holds(i: int) -> bool:                    # old line i is a line of one of the lists, and no heading
+        return not HEADING.match(a[i]) and any(h < i < end or (own and i == h) for h, end, _l, _s, own in lists)
 
     def explain(i: int) -> str:
-        return (f" ({CONSUMERS_RULE})" if inside(consumers, i) else f" ({SUPPLIERS_RULE})" if inside(suppliers, i)
-                else "")
-    blocks, problems, extended = insertions(a, b, where, starts=_opens_item, extends=lambda i: inside(consumers, i),
-                                            explain=explain)
+        return " (an old heading stays as it is: it does not grow, in a list or out of one)" if HEADING.match(a[i]) \
+            else f" ({ADDITION_RULE})"
+    blocks, problems, extended = insertions(a, b, where, starts=_opens_item, extends=holds, explain=explain)
     out.problems += problems
-    named: list[tuple[int, str]] = []         # (new line, consumer) of each entry of the downstream consumers
+    if not problems:
+        out.problems += _tag_problems(where, old_readme.split("\n"), new_readme.split("\n"), blocks, extended)
+        out.problems += _outline_problems(where, old, new, blocks)
+    added: list[tuple[int, str]] = [(j, b[j][len(a[i]):]) for i, j in extended]
+    out.lines += [(j + 1, "grown", b[j][len(a[i]):]) for i, j in extended]
     for i, j in extended:
-        names, why = _consumer_named(b[j][len(a[i]):], consumer, roadmaps)
-        if why:
-            out.problems.append(f"{where} line {j + 1}: a sentence appended to the downstream consumers {why}")
-        named += [(j, names)]
-    added: dict[tuple[int, int], tuple[Layer | Group, list[Unit]]] = {}
-    blanks, kept, cited, listed, written = [], [], [], [], []
-    located = located_ids(new_readme, roadmaps)        # the README with the addition: its new units' locators too
+        out.listed += 1
+        if c := contract(i):
+            out.problems.append(f"{where} line {j + 1}: grows `{_clip(a[i], 50)}` under `{_clip(c[3], 50)}`: the "
+                                f"contracts of `{_clip(c[3], 50)}` are not extended")
+        elif i in contracts:
+            out.problems.append(f"{where} line {j + 1}: grows an old entry that states a contract "
+                                f"(`{_clip(a[i], 50)}`): an old contract entry is not extended")
+    units_by_box: dict[tuple, tuple[Layer | Group, list[Unit]]] = {}
+    blanks, kept = [], []
+    mentioned = Mentions(old_readme)            # only the old README: no added line makes an id mentioned
     for i, j1, j2 in blocks:
         s, e = _content(b, j1, j2)
         if s == e:
             blanks.append((i, j1))
             continue
         kept.append(i)
-        if any(h < i <= end for h, end in consumers):
-            entries, problems = _consumers_entries(where, b, s, e, consumer, roadmaps)
-            out.problems += problems
-            named += entries
+        # under a heading of contracts or gaps nothing is added; a subsection after it, at its level or above, is
+        c = contract(i - 1)
+        if c and not ((m := HEADING.match(b[s])) and len(m.group(1)) <= c[2] and not any(a[k].strip()
+                                                                                       for k in range(i, c[1]))):
+            out.problems.append(f"{where} line {s + 1}: `{_clip(b[s])}` added under `{_clip(c[3], 50)}`: the "
+                                f"contracts of `{_clip(c[3], 50)}` are not extended")
             continue
-        if any(h < i <= end for h, end in references):
-            entries, problems = _reference_entries(where, b, s, e)
-            out.problems += problems
-            cited += [(i, entry) for entry in entries]
-            continue
-        if any(h < i <= end for h, end in suppliers) and not HEADING.match(b[s]):
-            entries, problems = _reference_entries(where, b, s, e, what="the supplier's list of suppliers")
-            out.problems += problems
-            listed += [(i, entry) for entry in entries]
+        # lines that end with a blank line, after the blank line that ends a list (a `**Dependencies:**` paragraph),
+        # are the same lines read one line up: a paragraph of the list
+        li = i - 1 if listed(i) is None and i and not a[i - 1].strip() and not b[j2 - 1].strip() \
+            and listed(i - 1) is not None else i
+        cut = next((k for k in range(s, e) if (h := HEADING.match(b[k])) and not listed(li, len(h.group(1)))), e)
+        if cut > s and listed(li) is not None:
+            added += [(k, b[k]) for k in range(s, cut)]
+            out.listed += sum(bool(b[k].strip()) for k in range(s, cut))
+            out.lines += [(k + 1, "", b[k]) for k in range(s, cut) if b[k].strip()]
+            if s == j1 and i - 1 in contracts and not (HEADING.match(b[s]) or LIST_ITEM.match(b[s])
+                                                       or b[s].lstrip().startswith("|")):
+                out.problems.append(f"{where} line {s + 1}: added under an old entry that states a contract "
+                                    f"(`{_clip(a[i - 1], 50)}`): an old contract entry is not extended")
+            if cut < e:
+                out.problems.append(f"{where} line {cut + 1}: `{_clip(b[cut])}` added after the lines of a list of the "
+                                    f"supplier ({ADDITION_RULE}); this line is neither")
             continue
         if e - s == 1 and LIST_ITEM.match(b[s]) and not _opens_item(b[s]) and any(h < i <= end for h, end in contents):
             out.contents += 1
+            added.append((s, b[s]))
+            out.lines.append((s + 1, "contents", b[s]))
             continue
+        added += [(k, b[k]) for k in range(s, e)]
         layer = old.layer_at(i)
         units = [u for u in new.units if s <= u.start < e]
-        written += units
         if layer is None:
-            out.problems.append(f"{where} lines {s + 1}–{e}: added outside the layers of the supplier (an addition is "
-                                f"a new unit at the end of a layer): `{_clip(b[s])}`")
+            out.problems.append(f"{where} lines {s + 1}–{e}: `{_clip(b[s])}` added outside the layers and the lists of "
+                                f"the supplier ({ADDITION_RULE}); this line is neither")
             continue
         group = layer.group_at(i)
         box = group or layer                   # the unit ends the group it stands in, else the layer
+        outer = _closing_box(layer, i, group.level) if group is not None and not group.flat else None
+        if outer is not None and units and units[0].kind == outer.form[0]:
+            box, group = outer, None           # a unit at the level of the group that ends the layer
         if not units or units[0].start != s:
-            out.problems.append(_outside_units(where, s, e, b, box, units, consumer))
+            out.problems.append(_outside_units(where, s, e, b, box, units))
             continue
         problems = _coverage(where, b, s, e, units, old.lines, _resume(a, i))
         if problems:
@@ -870,53 +1397,46 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
                                 + ("group's" if group else "layer's") + " last unit: an addition goes right "
                                 "after the last unit, before what closes the " + ("group" if group else "layer"))
             continue
-        kind, deco, marker = box.form
-        word = _needs_word(old.lines, box.units)
+        labels = _prerequisite_labels(old.lines, layer.units)
         for u in units:
-            label = f"{where}: the added unit {u.name}"
+            # after the units of a group that ends the layer, a unit at the group's level ends the layer
+            ubox = outer if outer is not None and u.kind == outer.form[0] else box
+            in_group = isinstance(ubox, Group) and ubox is not outer
+            kind, deco, marker = ubox.form
+            uname, label = ubox.title or "the README", f"{where}: the added unit {u.name}"
             if (u.kind, u.marker if u.kind == "bullet" else "") != (kind, marker if kind == "bullet" else ""):
-                out.problems.append(f"{label} is one of {u.form}, and the units of `{name}` are "
+                out.problems.append(f"{label} is one of {u.form}, and the units of `{uname}` are "
                                     f"{form_name(kind, deco, marker)}: a new unit takes the form of the "
-                                    + ("group's" if group else "layer's") + " last unit")
+                                    + ("group's" if in_group else "layer's") + " last unit")
             elif u.deco != deco:
                 out.problems.append(f"{label} writes its id {'with' if u.deco else 'without'} `§`, and the units of "
-                                    f"`{name}` {'with' if deco else 'without'} it")
-            out.problems += _unit_problems(label, new.lines, u, word, box)
+                                    f"`{uname}` {'with' if deco else 'without'} it")
+            out.problems += _unit_problems(label, new.lines, u, labels, ubox)
             out.problems += _deeper_headings(label, old, new, u)
-            added.setdefault((layer.start, group.start if group else -1), (box, []))[1].append(u)
+            units_by_box.setdefault((layer.start, ubox.start if ubox is not layer else -1, getattr(ubox, "id", "")),
+                                    (ubox, []))[1].append(u)
             out.units.append(u)
     out.problems += _blank_lines(where, a, blanks, kept)
-    out.problems += _numbering(where, old, added.values(), located)
-    text = "\n".join("\n".join(new.lines[u.start:u.end]) for u in written)
-    out.problems += _references_cited(where, old, references, cited, text)
-    out.references = len(cited)
-    out.problems += _suppliers_listed(where, old, suppliers, listed, "\n".join(
-        needs_clauses(new.lines, u.start, u.end) for u in written), old_readme, roadmaps)
-    out.contracts = len(listed)
-    out.consumers = len(named)
-    by_consumer: dict[str, list[int]] = {}
-    for j, who in named:
-        if who:
-            by_consumer.setdefault(who, []).append(j)
-    for who, at in by_consumer.items():
-        if len(at) > 1:
-            out.problems.append(f"{where}: {len(at)} entries or sentences added to the downstream consumers for {who} "
-                                f"(lines {', '.join(str(j + 1) for j in at)}): one for each consumer roadmap")
+    out.problems += _numbering(where, old, units_by_box.values(), mentioned)
     if out.contents > max(1, len(out.units)):
         out.problems.append(f"{where}: {out.contents} lines added to the contents, for {len(out.units)} new units")
+    found = _added_text_problems(where, b, added)
+    out.problems += found
     out.problems += [f"{where} line {g.line}: the addition introduces a supplier gap in the supplier (`{_clip(g.key, 60)}`): "
                      "a supplier addition states what it adds and leaves no gap (state what it needs, here or in "
-                     "its own supplier, and cite it)" for g in new_gaps(old_readme, new_readme)[0]]
+                     "its own supplier, and cite it)" for g in new_gaps(old_readme, new_readme)[0]
+                     if not any(p.startswith(f"{where} line {g.line}:") for p in out.problems)]
     out.problems += _lean_part(out, folder, old_lean, new_lean)
+    out.lines.sort()
     return out
 
 
-def _numbering(where: str, old: Outline, added, located: Collection[str] = ()) -> list[str]:
+def _numbering(where: str, old: Outline, added, mentioned: Collection[str] = ()) -> list[str]:
     """The ids of the units added to each layer or group: from its last unit on, each the next free id
-    (`next_free`), past an id a source locator names (`located_ids`: both are taken), or the lettered one
-    when the plain id after the last unit is taken (`lettered`); in a layer with no unit, the first id of
-    the README's numbering (`first_id`) or none; in a layer of titled units, no id and a title the README
-    does not have."""
+    (`next_free`) or a later free one when every free id it skips is one the old README mentions
+    (`candidates`, `Mentions`), or the lettered one when the plain id after the last unit is taken
+    (`lettered`); in a layer with no unit, the first id of the README's numbering (`first_id`) or none; in
+    a layer of titled units, no id and a title the README does not have."""
     problems, titles = [], old.titles()
     for box, units in added:
         name = box.title or "the README"
@@ -933,186 +1453,23 @@ def _numbering(where: str, old: Outline, added, located: Collection[str] = ()) -
             continue
         taken, last, want, wrong, letters = old.taken(), (box.units[-1].id if box.numbered else ""), [], False, []
         for u in units:
-            if last:
-                plain, letter = next_free(last, taken), lettered(last, taken)
-            else:
-                plain, letter = (first if first not in taken else next_free(first, taken)), ""
-            alt = _unlocated(plain, taken, located)
-            good = bool(u.id) and u.id in (plain, alt, letter or plain)
+            ids = candidates(last, taken, mentioned, first)
+            letter = lettered(last, taken) if last else ""
+            good = bool(u.id) and (u.id in ids or u.id == letter)
             if not good and _letter(u.id) and not letter:
-                letters.append(f"{where}: the added unit {u.id} of `{name}` carries a lettered id, and {alt}, the "
-                               f"next plain id there, is free: number it {alt}")
-            want.append(" or ".join(dict.fromkeys(x for x in (alt, plain, letter) if x)))
+                letters.append(f"{where}: the added unit {u.id} of `{name}` carries a lettered id, and {ids[0]}, the "
+                               f"next plain id there, is free: number it {ids[0]}")
+            shown = ids if len(ids) <= 3 else [f"{ids[0]} to {ids[-1]}"]
+            want.append(" or ".join(dict.fromkeys(x for x in (*shown, letter) if x)))
             wrong = wrong or not good
-            last = u.id if good else alt
+            last = u.id if good else ids[-1]
             taken.add(last)
         if letters:
             problems += letters
         elif wrong:
             problems.append(f"{where}: the units added to `{name}` are numbered "
                             f"{', '.join(u.id or '(none)' for u in units)}, not {', '.join(want)} (the next free ids "
-                            "there in the README's numbering, past a number a source locator of the README names)")
-    return problems
-
-
-ROADMAP_WORD = re.compile(r"(?<![\w/.])[`*_\[]*(?P<name>[A-Z][A-Za-z0-9]*(?:/[A-Z][A-Za-z0-9]*)*)[`*_\]]*")
-
-
-def _roadmaps_named(text: str, roadmaps: Collection[str] | None) -> list[str]:
-    """The roadmaps `text` names, in order: those of `roadmaps` when given, else its compound names
-    (`SprocketTheory`) and the capitalised names it sets in bold or code (`**Widgets**`)."""
-    out = []
-    for m in ROADMAP_WORD.finditer(text or ""):
-        name = m.group("name").rsplit("/", 1)[-1]
-        marked = m.group(0) != m.group("name")
-        if (roadmaps is not None and name in roadmaps) or (roadmaps is None and (CAMEL.fullmatch(name) or (
-                marked and name not in NOT_ROADMAPS))):
-            out.append(name)
-    return list(dict.fromkeys(out))
-
-
-def _consumer_named(text: str, consumer: str, roadmaps: Collection[str] | None) -> tuple[str, str]:
-    """(the consumer roadmap an entry of the downstream consumers names, why it names none): `consumer` when
-    given, else the first roadmap it names (`_roadmaps_named`; when the roadmaps are not known, the first
-    capitalised word it opens with will do: `- Sundials uses §1.3.`)."""
-    if consumer:
-        leaf = consumer.rsplit("/", 1)[-1]
-        if re.search(rf"(?<![\w/]){re.escape(leaf)}\b", text):
-            return leaf, ""
-        return "", f"does not name {consumer}"
-    found = _roadmaps_named(text, roadmaps)
-    if not found and roadmaps is None:
-        m = re.match(r"\s*(?:[-*+]\s+)?[`*_\[]*([A-Z][A-Za-z0-9]+)\b", text)
-        found = [m.group(1)] if m and m.group(1) not in NOT_ROADMAPS else []
-    return (found[0], "") if found else ("", "names no consumer roadmap")
-
-
-def _consumers_entries(where: str, b: list[str], s: int, e: int, consumer: str,
-                       roadmaps: Collection[str] | None) -> tuple[list[tuple[int, str]], list[str]]:
-    """((line, consumer) of each entry the added lines `[s, e)` make in the downstream consumers, why they are
-    not entries naming a consumer roadmap): a list item and its continuation lines, or a paragraph."""
-    block, problems, entries = b[s:e], [], []
-    indent = len(block[0]) - len(block[0].lstrip())
-    start, parts = None, []
-
-    def close():
-        if start is not None:
-            who, why = _consumer_named(" ".join(parts), consumer, roadmaps)
-            if why:
-                problems.append(f"{where} line {start + 1}: added to the downstream consumers, and it {why}: "
-                                f"`{_clip(b[start])}`")
-            entries.append((start, who))
-    for k in range(s, e):
-        line = b[k]
-        if HEADING.match(line):
-            problems.append(f"{where} line {k + 1}: a heading added to the downstream consumers ({CONSUMERS_RULE})")
-            return entries, problems
-        if not line.strip():
-            close()
-            start, parts = None, []
-            continue
-        if start is None or (LIST_ITEM.match(line) and len(line) - len(line.lstrip()) <= indent):
-            close()
-            start, parts = k, [line]
-        else:
-            parts.append(line)
-    close()
-    return entries, problems
-
-
-def _entry_key(line: str) -> str:
-    """The key a reference entry opens with (`- **Abc90**:`, `- [Abc90]`, `` - `Abc90` ``, `[Abc90]: url`), ''
-    when it opens with none."""
-    m = LINK_DEFINITION.match(line) or ENTRY_KEY.match(line.strip())
-    if not m:
-        return ""
-    key = next((v for v in m.groupdict().values() if v), "")
-    return key.strip().rstrip(".:,;").strip()
-
-
-def _opens_entry(line: str, indent: int) -> bool:
-    return bool(LINK_DEFINITION.match(line) or (LIST_ITEM.match(line) and len(line) - len(line.lstrip()) <= indent)
-                or (LABEL.match(line) and not line[:1].isspace()))
-
-
-def _reference_entries(where: str, b: list[str], s: int, e: int,
-                       what: str = "the references") -> tuple[list[tuple[int, str, str]], list[str]]:
-    """The entries the added lines `[s, e)` make in a list (the references, the supplier's list of suppliers),
-    as (line, key, text), and why they are not whole entries (a line added inside an existing entry, a
-    paragraph that is no entry)."""
-    indent = len(b[s]) - len(b[s].lstrip())
-    entries, problems = [], []
-    for k in range(s, e):
-        line = b[k]
-        if not line.strip():
-            continue
-        if _opens_entry(line, indent):
-            entries.append([k, _entry_key(line), line])
-        elif entries and (b[k - 1].strip() or line[:1].isspace()):
-            entries[-1][2] += " " + line.strip()
-        else:
-            problems.append(f"{where} line {k + 1}: added to {what}, and it is no new entry (a list item, "
-                            f"a labelled entry or a link definition): `{_clip(line)}`")
-            break
-    return [tuple(x) for x in entries], problems
-
-
-def _references_cited(where: str, old: Outline, spans: list[tuple[int, int]], cited: list, text: str) -> list[str]:
-    """The reference entries added (`cited`: (old index, entry)): each names a source a new unit cites
-    (its key, or for an entry without one a name it holds, in the new units' `text`: every unit the
-    change adds, refused or not), that its list lacks, once."""
-    problems, seen = [], set()
-    for i, (line, key, entry) in cited:
-        h, end = next((h, end) for h, end in spans if h < i <= end)
-        section = old.lines[h + 1:end]
-        indent = min((len(x) - len(x.lstrip()) for x in section if LIST_ITEM.match(x)), default=0)
-        keys = {_entry_key(x) for x in section if _opens_entry(x, indent)} - {""}
-        firsts = {" ".join(x.split()) for x in section if _opens_entry(x, indent)}
-        label = f"{where} line {line + 1}: the reference entry " + (f"`{key}`" if key else f"`{_clip(entry, 40)}`")
-        names = [key] if key else [w for w in re.findall(r"[A-ZÀ-Þ][\w’'-]{2,}", entry.split("*")[0])]
-        if not text.strip():
-            problems.append(f"{label} is added with no new unit (an entry is added for a source a new unit cites)")
-        elif not any(re.search(rf"(?<![\w]){re.escape(n)}(?![\w])", text) for n in names):
-            problems.append(f"{label} names a source no new unit cites (an entry is added for a source a new unit "
-                            "cites)")
-        if (key and key in keys) or (not key and " ".join(entry.split()) in firsts):
-            problems.append(f"{label} is in the list already")
-        if (key or entry) in seen:
-            problems.append(f"{label} is added twice")
-        seen.add(key or entry)
-    return problems
-
-
-def _suppliers_listed(where: str, old: Outline, spans: list[tuple[int, int]], listed: list, needs: str,
-                      old_readme: str, roadmaps: Collection[str] | None) -> list[str]:
-    """The entries added to the supplier's own list of suppliers (`listed`: (old index, (line, key, text))):
-    each names a roadmap that a new unit's needs line names (`needs`) and the supplier's README did not cite
-    or list, with the sections used, in the form of the neighbouring entries (a list item with the same
-    marker, or a paragraph), one entry per roadmap."""
-    problems, seen = [], set()
-    old_text = sectiontags.strip_tags(old_readme)
-    for i, (line, key, entry) in listed:
-        h, end = next((h, end) for h, end in spans if h < i <= end)
-        section = [x for x in old.lines[h + 1:end] if x.strip() and not HEADING.match(x)]
-        items = [x for x in section if LIST_ITEM.match(x)]
-        label = f"{where} line {line + 1}: the entry `{_clip(entry, 50)}` added to the supplier's list of suppliers"
-        found = _roadmaps_named(key or entry, roadmaps) or _roadmaps_named(entry, roadmaps)
-        if not found:
-            problems.append(f"{label} names no roadmap ({SUPPLIERS_RULE})")
-            continue
-        name = found[0]
-        if items and (not LIST_ITEM.match(entry) or entry.lstrip()[:1] != items[0].lstrip()[:1]):
-            problems.append(f"{label} is not in the form of the neighbouring entries (`{_clip(items[0], 30)}`)")
-        if not re.search(r"§|\bLayers?\s+\w|\d", entry):
-            problems.append(f"{label} names no section of {name} (it names the sections the new units use)")
-        if not re.search(rf"(?<![\w/]){re.escape(name)}\b", needs):
-            problems.append(f"{label}: no new unit needs {name} ({SUPPLIERS_RULE})")
-        if cited_ids(old_text, name) or any(re.search(rf"(?<![\w/]){re.escape(name)}\b", "\n".join(old.lines[a + 1:z]))
-                                            for a, z in spans):
-            problems.append(f"{label}: the supplier cites or lists {name} already ({SUPPLIERS_RULE})")
-        if name in seen:
-            problems.append(f"{label}: a second entry for {name}")
-        seen.add(name)
+                            "there in the README's numbering; a free id is skipped only when the README mentions it)")
     return problems
 
 
@@ -1142,8 +1499,7 @@ def _deeper_headings(label: str, old: Outline, new: Outline, u: Unit) -> list[st
             "one: a new unit is one statement in the supplier's form" for x in inside(new, u) if x.level not in levels]
 
 
-def _outside_units(where: str, s: int, e: int, b: list[str], layer: Layer | Group, units: list[Unit],
-                   consumer: str) -> str:
+def _outside_units(where: str, s: int, e: int, b: list[str], layer: Layer | Group, units: list[Unit]) -> str:
     """Why the added lines `[s, e)` are no new unit of `layer` (a layer, or a group of one)."""
     kind, deco, marker = layer.form
     name = layer.title or "the README"
@@ -1165,10 +1521,7 @@ def _outside_units(where: str, s: int, e: int, b: list[str], layer: Layer | Grou
     if not why and units:
         why = f"they come before the new unit {units[0].name}"
     return (f"{where} lines {s + 1}–{e}: added lines outside a new unit" + (f" ({why})" if why else "")
-            + f": `{_clip(b[s])}`; an addition adds whole new units at the end of a layer (or of a group of one), "
-            f"one entry or sentence naming {consumer or 'each consumer'} in the downstream consumers, an entry in the "
-            "references for a source a new unit cites, an entry in the supplier's list of suppliers for a roadmap a "
-            "new unit needs, and a line of a contents section before the first layer")
+            + f": `{_clip(b[s])}`; {ADDITION_RULE}; this line is neither")
 
 
 def _coverage(where: str, b: list[str], s: int, e: int, units: list[Unit], old: list[str], resume: int) -> list[str]:
@@ -1190,11 +1543,11 @@ def _coverage(where: str, b: list[str], s: int, e: int, units: list[Unit], old: 
     return []
 
 
-def _unit_problems(label: str, lines: list[str], u: Unit, word: str, layer: Layer | Group) -> list[str]:
-    """What a new unit lacks: a title, a statement, and its needs line (`*Needs:*`, or `*Prerequisites:*`, with
-    `word`, the label the units around it write, when they all write one). No other labelled line is demanded:
-    a record line (`*In Tau Ceti:*`, `*Lean:*`, `*Origin:*`) is never one a new unit owes, and its sources are
-    the review's matter."""
+def _unit_problems(label: str, lines: list[str], u: Unit, labels: dict[str, str], layer: Layer | Group) -> list[str]:
+    """What a new unit lacks: a title, a statement, and its needs line: `*Needs:*`, or a label its layer's units
+    write for what they rest on (`labels`: `_prerequisite_labels`, compared by `_label_key`). No other
+    labelled line is demanded: a record line (`*In Tau Ceti:*`, `*Lean:*`, `*Origin:*`) is never one a new
+    unit owes, and its sources are the review's matter."""
     out = []
     body = lines[u.start + 1:u.end]
     rest = ""
@@ -1203,13 +1556,12 @@ def _unit_problems(label: str, lines: list[str], u: Unit, word: str, layer: Laye
     if not u.title and (not layer.units or layer.units[-1].title or not u.id):
         out.append(f"{label} has no title")
     said = re.split(rf"\*{NEEDS_WORD}\b|\*\*{NEEDS_WORD}\b|_{NEEDS_WORD}\b", rest)[0].strip(" .") if rest else ""
-    if not said and not any(line.strip() and not FIELD.match(line) and not NEEDS.search(line) for line in body):
+    if not said and not any(line.strip() and not FIELD.match(line) and not NEEDS.search(line)
+                            and not set(_labels([line])) & set(labels) for line in body):
         out.append(f"{label} states nothing (a unit states its statement)")
-    if not NEEDS.search(rest) and not any(NEEDS.search(line) for line in body):
-        out.append(f"{label} has no " + (f"`*{word}:*`" if word else "`*Needs:*`") + " line")
-    elif word and word not in _needs_words(lines, u):
-        out.append(f"{label} writes its needs line with another label than `*{word}:*`, which the units around it "
-                   "write")
+    if not {"need", *labels} & set(_labels([rest, *body])):
+        out.append(f"{label} has no `*Needs:*` line" + "".join(
+            f" (nor `{x}`, the line its layer's units write for what they rest on)" for x in list(labels.values())[:1]))
     return out
 
 
@@ -1221,7 +1573,8 @@ LEAN_DECLARATION = re.compile(r"(?:@\[[^\]]*\][ \t]*)*"
 LEAN_ATTRIBUTES = re.compile(r"(?:@\[[^\]]*\][ \t]*)+$")
 LEAN_INSIDE = re.compile(r"(?:\||deriving\b|where\b|termination_by\b|decreasing_by\b|with\b)")
 LEAN_REFUSED = re.compile(r"(?P<word>variable|include|omit|open|namespace|section|end|axiom|set_option|attribute"
-                          r"|macro_rules|macro|notation|infixl|infixr|infix|prefix|postfix|syntax|elab_rules|elab"
+                          r"|macro_rules|macro|notation3|notation|infixl|infixr|infix|prefix|postfix|syntax|elab_rules"
+                          r"|elab|irreducible_def|suppress_compilation|assert_not_exists|library_note|erase_aux_lemmas"
                           r"|universe|local|scoped|export|mutual|initialize|builtin_initialize"
                           r"|noncomputable[ \t]+section|run_cmd|run_elab|run_meta|run_tac|declare_\w+|register_\w+"
                           r"|deriving[ \t]+instance|unseal|seal|alias|add_decl_doc|compile_inductive|simproc|dsimproc"
@@ -1470,23 +1823,37 @@ LIST_GAP = re.compile(r"(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*–\s*|\s*;\s*)(?=§|
 NEXT_ID = re.compile(r"§{0,2}[ \t]?(?P<id>[A-Za-z0-9](?:[A-Za-z0-9.:/\-′]*[A-Za-z0-9′])?)")
 
 
+# A section id cited with no section sign: one that opens with a letter and holds a digit (`AL.0.3.8`, `SR.5.1`,
+# `AS-B11`, `GS0`), as the roadmaps whose ids open with a letter write them, on the roadmap's line or the next.
+BARE_ID = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[.:/\-][A-Za-z0-9]+)*['′]?")
+BARE_GLUE = r"[`*_\]]*(?:['’]s)?(?:[ \t]*[—–:(,|][ \t]*|[ \t]*\n[ \t]*(?:[-*+>][ \t]+)?|[ \t]+)[`*_]*"
+
+
+def _bare(uid: str) -> bool:
+    """Whether `uid`, cited with no section sign, is a section id (`BARE_ID`, and an id as `split_id` reads one)."""
+    return BARE_ID.fullmatch(uid) is not None and ID_END.search(uid) is not None and re.search(r"\d", uid) is not None \
+        and sum(c.isalpha() for c in re.match(r"\D*", uid).group(0)) <= MAX_PREFIX_LETTERS
+
+
 def cited_ids(text: str, supplier: str) -> list[tuple[int, int, str]]:
     """(start, end, id) of every section id `text` cites of the roadmap `supplier` (its last path
     component, with or without its family's path before it: `Family/Widgets §1.3`): `Widgets §1.3`,
     `` `Widgets` §1.3 ``, `[Widgets] §1.3`, `Widgets **§1.3**`, the name at a line's end and `§1.3` on the
     next, `Widgets Layer 1 §1.3`, `Widgets CL2, §1.3`, `Widgets (§1.3`, `Widgets — §1.3`, `Widgets: §1.3`,
     `| Widgets | §1.3 |` in a table, and each id of a list after one section sign (`Widgets §1.2, §1.3`,
-    `Widgets §§1.2 and 1.4`, `Widgets §1.2–1.4`, its two ends)."""
+    `Widgets §§1.2 and 1.4`, `Widgets §1.2–1.4`, its two ends); and an id that opens with a letter cited with
+    no section sign (`Widgets AL.0.3.8`, `Widgets SR.0–SR.4`, `Widgets ALS.F.1 and ALS.0.1`: `_bare`)."""
     leaf = supplier.rsplit("/", 1)[-1]
     out = []
-    for m in re.finditer(rf"(?<!\w){re.escape(leaf)}{CITE_GLUE}(?=[`*_]*§)", text or ""):
-        first = CITED_ID.match(text, m.end())
-        if not first:
+    for m in re.finditer(rf"(?<!\w){re.escape(leaf)}(?:{CITE_GLUE}(?=[`*_]*§)|{BARE_GLUE}(?=[A-Za-z]))", text or ""):
+        first = CITED_ID.match(text, m.end()) or NEXT_ID.match(text, m.end())
+        if not first or (not text[m.end():first.start("id")].count("§") and not _bare(first.group("id"))):
             continue
+        sign = "§" in text[m.end():first.start("id")]
         out.append((first.start("id"), first.end("id"), first.group("id")))
         pos = first.end()
         while (gap := LIST_GAP.match(text, pos)) and (more := NEXT_ID.match(text, gap.end())):
-            if not re.search(r"\d", more.group("id")):
+            if not re.search(r"\d", more.group("id")) or not (sign or "§" in more.group(0) or _bare(more.group("id"))):
                 break
             out.append((more.start("id"), more.end("id"), more.group("id")))
             pos = more.end()
@@ -1627,24 +1994,38 @@ def find_group(layer: Layer, group: str, uid: str = "") -> tuple[Group | None, s
     return (max(found, key=lambda g: g.start) if found else None), ""
 
 
+def accepted_ids(o: Outline, box: Layer | Group, mentioned: Collection[str]) -> list[str]:
+    """The ids the checker takes for a unit added at the end of `box` (`_numbering`): `candidates` with the
+    old README's `Mentions` (`mentioned`), and the lettered id when the plain id after the last unit is
+    taken; [] when the units there carry no id."""
+    first = first_id(o, box) if isinstance(box, Layer) and not box.units else ""
+    if not box.numbered and not first:
+        return []
+    taken, last = o.taken(), (box.units[-1].id if box.numbered else "")
+    letter = lettered(last, taken) if last else ""
+    return candidates(last, taken, mentioned, first) + ([letter] if letter else [])
+
+
 def _without_id(text: str, uid: str) -> str:
     """A unit's text with the id its first line carries taken out: the unit, whatever id it takes."""
     return text.replace(uid, "", 1) if uid else text
 
 
 def apply_addition(readme: str, layer: str, text: str, lean: str | None = None, declarations: str = "",
-                   where: str = "", group: str = "", roadmaps: Collection[str] | None = None) -> Applied:
-    """The supplier's README `readme` with the unit `text` added at the end of its layer `layer` (`find_layer`;
-    '' for a README with no layer), or, in a layer of numbered groups, at the end of the group `group` names
-    (`find_group`; its own id tells it when `group` is ''): right after the last unit there (a layer with
-    none: after its opening text), under the next free id there when its units carry ids (`next_ids`: past
-    a number a source locator of the README names, `roadmaps` telling a roadmap's name from a source's; for
-    a layer with no unit, the first id of the README's numbering), the id `text` carries rewritten and
-    mapped in `ids`; `declarations` appended to `lean` (its import lines into the header). A unit of that
-    layer with the same title and text is the unit already applied: nothing changes. Refused, with nothing
-    changed: a missing layer or group, a text that opens with no heading or label, a unit of another form
-    than the last unit there, a unit with no id where the units carry ids (or one with an id where they
-    carry none), and a text that, once inserted, is not read as a unit of that layer. A unit is never put
+                   where: str = "", group: str = "", base: str | None = None) -> Applied:
+    """The supplier's README `readme` with the unit `text` added at the end of its layer `layer` (`find_layer`; ''
+    for a README with no layer), or, in a layer of numbered groups (or of flat groups), at the end of the group
+    `group` names (`find_group`; its own id tells it when `group` is ''): right after the last unit there (a layer
+    with none: after its opening text), and, when its units carry ids, under the id `text` carries when the
+    checker takes it there (`accepted_ids`, the supplier on main being `base`, else `readme`), else the
+    worker's (`next_ids`: the next free id past those the supplier on main mentions as references, `referenced_ids`;
+    for a layer with no unit, from the first id of the README's numbering), rewritten and mapped in `ids`;
+    `declarations` appended to `lean` (its import lines into the header). A heading at the level of a group whose
+    units end the layer (`### D7.8` after `### D7.7` holding `#### D7.7.6`) ends the layer at that level
+    (`_closing_box`). A unit of that layer with the same title and text is the unit already applied: nothing
+    changes. Refused, with nothing changed: a missing layer or group, a text that opens with no heading or label, a
+    unit of another form than the last unit there, a unit with no id where the units carry ids (or one with an id
+    where they carry none), and a text that, once inserted, is not read as a unit of that layer. A unit is never put
     in another group than its own."""
     where = where or "the unit"
     o = outline(readme)
@@ -1660,6 +2041,8 @@ def apply_addition(readme: str, layer: str, text: str, lean: str | None = None, 
     if why:
         return Applied(readme, lean, None, problems=[f"{where}: {why}"])
     box = grp or target
+    if grp is None and first.kind == "heading":
+        box = _closing_box(target, target.tail, first.level) or box
     mine = _without_id("\n".join(lines).strip(), first.id)
     for u in target.units:
         if _without_id("\n".join(o.lines[u.start:u.end]).strip(), u.id) == mine:
@@ -1682,11 +2065,11 @@ def apply_addition(readme: str, layer: str, text: str, lean: str | None = None, 
     if problems:
         return Applied(readme, lean, None, problems=problems)
     ids = {}
-    if first.id and numbering:
-        new_id = next_ids(o, box, 1, located_ids(readme + "\n" + "\n".join(lines), roadmaps))[0]
-        if new_id != first.id:
-            ids[first.id] = new_id
-            lines[0] = lines[0].replace(first.id, new_id, 1)
+    known = readme if base is None else base
+    if first.id and numbering and first.id not in accepted_ids(o, box, Mentions(known)):
+        new_id = next_ids(o, box, 1, referenced_ids(known))[0]
+        ids[first.id] = new_id
+        lines[0] = lines[0].replace(first.id, new_id, 1)
     raw = readme.split("\n")
     at = box.tail
     raw[at:at] = [""] + lines + ([""] if at < len(raw) and raw[at].strip() else [])
@@ -1748,7 +2131,6 @@ def apply_package(pkg: Path, name: str, active: Path,
         records = read_records(pkg)[0]
     carried: dict[str, Carried] = {}
     problems = []
-    names = roadmap_names(active) if any(not own_record(r, name) for r in records) else set()
     for r in records:
         if own_record(r, name):
             continue
@@ -1768,7 +2150,7 @@ def apply_package(pkg: Path, name: str, active: Path,
             carried[folder] = Carried(folder, r["supplier"], old_readme, old_readme, old_lean, old_lean)
         c = carried[folder]
         res = apply_addition(c.readme, r["layer"], text, c.lean, _read(pkg / FOLDER / f"{r['slug']}.lean") or "",
-                             where=f"{RECORDS} {r['slug']}", group=r.get("group", ""), roadmaps=names)
+                             where=f"{RECORDS} {r['slug']}", group=r.get("group", ""), base=c.old_readme)
         problems += res.problems
         if res.unit is None:
             if not res.problems:
@@ -1783,19 +2165,12 @@ def apply_package(pkg: Path, name: str, active: Path,
     for c in carried.values():
         if not c.inserted:
             continue
-        found = supplier_addition(name, c.old_readme, c.readme, c.old_lean, c.lean, folder=c.folder, roadmaps=names)
+        found = supplier_addition(name, c.old_readme, c.readme, c.old_lean, c.lean, folder=c.folder)
         problems += [f"{FOLDER} for {c.supplier}: {p}" for p in found.problems]
         if found.ok and len(found.units) != len(c.units):
             problems.append(f"{FOLDER} for {c.supplier}: {len(found.units)} units added for {len(c.units)} records "
                             "(one record, and one file, for each unit)")
     return carried, problems
-
-
-def roadmap_names(active: Path) -> set[str]:
-    """The names (last path components) of the roadmaps under the active directory `active` of a checkout:
-    its folders, at any depth, that hold a README.md."""
-    root = Path(active)
-    return {p.parent.name for p in root.glob("**/README.md") if p.parent != root} if root.is_dir() else set()
 
 
 def unit_name(lines: list[str], u: Unit) -> str:
@@ -1817,9 +2192,10 @@ def _same_title(recorded: str, found: str) -> bool:
 def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> list[str]:
     """Under the "add" mode, why a package (`pkg`, roadmap `name`) leaves a gap: a gap in its README; a
     `gaps` entry of the accepted plan with no record; a record whose unit does not apply as a supplier
-    addition to the supplier on main under `active` (`apply_package`), whose unit carries another id than
-    the one it takes there (the next free id of its layer on main: an id the supplier has already would
-    be renumbered at the port, and with it every citation of the supplier's own section), or that the
+    addition to the supplier on main under `active` (`apply_package`), whose unit carries an id the end of
+    its layer (or group) on main does not take (`accepted_ids`: the next id there, or one past ids the
+    supplier mentions; another, an id the supplier has already among them, would be renumbered at the
+    port, and with it every citation of the supplier's own section), or that the
     README does not cite (`<Supplier> §<the id its unit carries>`, or its title for a unit with no id); a
     record of a section of the roadmap itself that the README does not have (by title); a unit file no
     record names."""
@@ -1855,11 +2231,12 @@ def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> l
         leaf = r["supplier"].rsplit("/", 1)[-1]
         if uid and unit.id and uid != unit.id:
             where = (f"group `{r['group']}` of " if r.get("group") else "") + f"`{r['layer'] or 'the top level'}`"
-            problems.append(f"{RECORDS} {r['slug']}: its unit carries the id {uid}, and the next free id of "
-                            f"{where} in {r['supplier']} on main is {unit.id}"
-                            + (f" ({uid} is a section {leaf} has already)" if uid in outline(
-                                next(c.old_readme for c in carried.values() if r["slug"] in c.units)).taken() else "")
-                            + f": number the unit {unit.id} and cite `{leaf} §{unit.id}`")
+            had = uid in outline(next(c.old_readme for c in carried.values() if r["slug"] in c.units)).taken()
+            problems.append(f"{RECORDS} {r['slug']}: its unit carries the id {uid}, which the end of {where} in "
+                            f"{r['supplier']} on main does not take ("
+                            + (f"{uid} is a section {leaf} has already" if had else "it takes the next id there, or "
+                               "one past ids the supplier mentions")
+                            + f"): number the unit {unit.id}, the id the worker gives it, and cite `{leaf} §{unit.id}`")
         elif uid and not cites(readme, r["supplier"], uid):
             problems.append(f"{RECORDS} {r['slug']}: README.md does not cite `{leaf} §{uid}`")
         elif not uid and not cites_title(readme, r["supplier"], unit.title):
@@ -1951,7 +2328,8 @@ CITATION_HEADER = ("section", "cites", "found", "states what is used?", "note")
 TABLE_HEADER = "| " + " | ".join(CITATION_HEADER) + " |"
 TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$")
 CITATION = re.compile(r"(?<![\w/])[`*_]*(?P<name>[A-Z][A-Za-z0-9]+(?:/[A-Z][A-Za-z0-9]+)*)[`*_]*(?:['’]s)?"
-                      r"(?:\s*[—–:(,]\s*|\s+)(?:§|Layers?\s+\w|Stages?\s+\w)")
+                      r"(?:\s*[—–:(,]\s*|\s+)(?:§|Layers?\s+\w|Stages?\s+\w"
+                      r"|[`*_]*[A-Za-z][A-Za-z0-9]{0,5}(?:[.:/\-][A-Za-z0-9]+)*[.:/\-]\d|[`*_]*[A-Z]{1,6}\d+[a-z]?\b)")
 NOT_ROADMAPS = frozenset({"Mathlib", "Tau", "TauCeti", "Lean", "Theorem", "Lemma", "Proposition", "Corollary",
                           "Definition", "Section", "Chapter", "Example", "Remark", "Exercise", "Appendix", "Part",
                           "Layer", "Layers", "Stage", "Stages", "Step"})

@@ -562,6 +562,7 @@ def test_a_new_round_is_a_re_review_of_the_head_the_latest_done_review_read():
     first = review_job(40, 1, 12, H1, "done")
     skipped = review_job(41, 2, 12, H2, "done")              # superseded: it reviewed nothing
     skipped.labels.append(board.SUPERSEDED_LABEL)
+    skipped.closed = True
     elsewhere = review_job(42, 3, 11, H2, "done")            # the same leaf in another pull request
     out, fake = sync(ContentGH([node(12, H3)]), [first, skipped, elsewhere])
     [(job, _s, _p)] = fake.created
@@ -1580,7 +1581,7 @@ def test_a_review_of_the_present_head_counts_for_a_folder_that_changed_in_its_ta
     assert sync(gh, [foo], **TAGS)[0] == ["#12: ai-found-no-errors added (the AI review of 1111111 accepts it)"]
     # A round of this head closed as superseded does not count.
     foo, foo_file = foo_review("needs_changes")
-    foo.labels = [*foo.labels, board.SUPERSEDED_LABEL]
+    foo.labels, foo.closed = [*foo.labels, board.SUPERSEDED_LABEL], True
     assert sync(tags_gh(tagged(FOO_PLAIN), files=foo_file), [foo], **TAGS)[0] == ["#12: tags only: 1 roadmap folder"]
 
 
@@ -2142,12 +2143,13 @@ def test_a_review_nobody_took_is_superseded_when_the_head_moves_or_the_pull_requ
     stale, gone = review_job(41, 1, 12, H1, "available"), review_job(42, 1, 13, H1, "available", name="Bar")
     gh = ContentGH([node(12, H2)], pulls={13: {"number": 13, "state": "closed", "head": {"sha": H1}}})
     out, fake = sync(gh, [stale, gone])
-    # (the rounds of a pull request the listing does not show are closed after those of the listed ones)
-    assert out == ["#12: PRREVIEW-Foo~1 superseded", "#12: PRREVIEW-Foo~2 created", "#13: PRREVIEW-Bar~1 superseded"]
-    assert fake.states == [("PRREVIEW-Foo~1", "done"), ("PRREVIEW-Bar~1", "done")]
-    assert fake.posted[0] == (41, f"Superseded: #12 is at {H2[:7]}. This review is no longer needed; closed by the board.")
-    assert fake.posted[1][1].startswith("Closed: #13 is closed.")
-    assert fake.labels == [("PRREVIEW-Foo~1", board.SUPERSEDED_LABEL), ("PRREVIEW-Bar~1", board.SUPERSEDED_LABEL)]
+    # (the rounds of a pull request the listing does not show are closed ahead of those of the listed ones)
+    assert out == ["#13: PRREVIEW-Bar~1 superseded", "#12: PRREVIEW-Foo~1 superseded", "#12: PRREVIEW-Foo~2 created"]
+    assert fake.states == [("PRREVIEW-Bar~1", "done"), ("PRREVIEW-Foo~1", "done")]
+    assert fake.posted[1] == (41, (f"Superseded: #12 is at {H2[:7]}. This review is no longer needed; closed by "
+                                   "the board."))
+    assert fake.posted[0][1].startswith("Closed: #13 is closed.")
+    assert fake.labels == [("PRREVIEW-Bar~1", board.SUPERSEDED_LABEL), ("PRREVIEW-Foo~1", board.SUPERSEDED_LABEL)]
     # A claimed review of the old head is left to finish, and holds back the next one.
     taken = review_job(41, 1, 12, H1, "claimed")
     out, fake = sync(ContentGH([node(12, H2)]), [taken])
