@@ -90,7 +90,10 @@ no unit takes a heading one level below its own.
     other heading opens one (`## Scope and ownership`, `## Sources and proof requirements`). Inside one, any
     line may be added anywhere (a paragraph, a list item, a table row, a line under an old one, a heading
     below the list's own heading and not above its own subsections), and an old line may grow at its
-    end. Nothing about an entry is checked: its form, the roadmap it names, whether a new unit needs or
+    end. Added lines that run on from a list into a heading it does not hold, or into a label after the block a
+    label opens, are lines of the list up to there, and from there on a new unit when they open one (a line
+    under the last line of `#### F.1 Dependencies`, then `### F.1.11`), each part judged by its own rule.
+    Nothing about an entry is checked: its form, the roadmap it names, whether a new unit needs or
     cites it, where it stands. What the entries say is the review's matter: `Addition.lines` gives the
     review each line the change adds there, each growth and each contents line, with its number.
   - A line of a contents section that comes before the first layer, one per new unit.
@@ -109,7 +112,8 @@ no unit takes a heading one level below its own.
     Gears must provide`, `### 2. Supplier gaps`; or the list's own heading, `## Exact supplier contracts and
     gaps`), and under a subsection of a list that holds no list or a unit, nothing is added: no line grows,
     and no line, paragraph, list item, table row or deeper heading goes in; the entry goes before it, or in a
-    subsection after it, at its level or above, which is one of its own.
+    subsection after it, which is one of its own, at a level from its own up to that of the list's highest
+    subsections, below the list's own heading (the refusal names those levels).
   A blank line added anywhere else is a change of the old text, and so is an old line that grows
   anywhere else (a statement, a proof, a check).
 * `Suggested.lean`: the old text kept line for line; the added lines are whole declarations at the end
@@ -751,7 +755,7 @@ LIST_TAILS = {
                      "and claim size", "— the dependency graph"),
 }
 # The bold labels that open a block of entries of a list where the census of main found one under them (in a section of
-# scope and ownership): `**Owned elsewhere and consumed here.**` (38 READMEs) and `**Owned elsewhere.**` (19) over the
+# scope and ownership): `**Owned elsewhere and consumed here.**` and `**Owned elsewhere.**` over the
 # roadmaps and declarations it takes from others, `**Owned elsewhere and applying this roadmap.**` over those that use
 # it, `**Dependency order.**` over its Dependencies; compared by `layout.title_key`.
 LIST_LABELS = {"suppliers": ("owned elsewhere and consumed here", "owned elsewhere"),
@@ -1417,7 +1421,8 @@ def _reading(lines: list[str]) -> tuple[dict[int, tuple[str, int]], list[tuple[s
     HTML block, a heading or another marker opens there. An underline (`===`, `---`) at most three columns past the
     content of the list item of a paragraph makes the paragraph a heading, a lazy line (a line of a paragraph indented
     less than its item) never. A list item interrupts a paragraph of its own list item only when it is not empty and,
-    numbered, numbered 1: `2. x` under a paragraph line is a line of the paragraph."""
+    numbered, numbered 1: `2. x` under a paragraph line is a line of the paragraph. A line under a paragraph of a block
+    quote that opens no block of its own is a lazy line of the quote, a table's header row too."""
     hidden: dict[int, tuple[str, int]] = {}
     kinds: list[tuple[str, int]] = [("", 0)] * len(lines)
     items, para, pbase, quote, k = [], [], 0, False, 0   # the open items' content columns; the open paragraph's lines
@@ -1450,7 +1455,7 @@ def _reading(lines: list[str]) -> tuple[dict[int, tuple[str, int]], list[tuple[s
                         hidden[k], kinds[k] = ("indented", start), ((prefix if k == start else "") + "indented", depth)
                     k += 1
                 break
-            if rows := _table(lines, k, base, body):
+            if not (para and quote) and (rows := _table(lines, k, base, body)):    # under a quote: its lazy line
                 for n in range(k, rows):
                     kinds[n] = ((prefix if n == start else "") + "table", depth)
                 para, k = [], rows
@@ -1686,12 +1691,15 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         return next((c for c in closed if c[0] <= i < c[1]), None)
 
     def shut(c) -> str:                           # why nothing goes into the closed subsection c, and where it goes
+        x = listed(c[0])                          # the list it stands in, and the levels a heading after it takes there
+        levels = [f"`{'#' * n}`" for n in range(max(x[2] + 1, x[3]), c[2] + 1)] if x else []
         return ({"contracts": f"the contracts of `{_clip(c[3], 50)}` are not extended",
                  "no list": f"`{_clip(c[3], 50)}` holds no list of the supplier, and nothing is added to it",
                  "unit": f"`{_clip(c[3], 50)}` holds a statement of the supplier (a needs line, Checks or an id of its "
                          "numbering), and nothing is added to it"}[c[4]]
-                + f"; add the entry before `{_clip(c[3], 50)}`, at the end of the list's lines above it, or in a new "
-                  f"subsection after its section, a `{'#' * c[2]}` heading or one above it")
+                + f"; add the entry before `{_clip(c[3], 50)}`, at the end of the list's lines above it"
+                + (f", or in a new subsection after its section, a {', '.join(levels[:-1])}{' or ' if levels[1:] else ''}"
+                   f"{levels[-1]} heading" if levels else ""))
 
     def listed(i: int, level: int = 7):           # the list an insertion before old line i lands in; a heading in it
         return next((x for x in lists if x[0] < i <= x[1] and x[2] < level and (not x[3] or level >= x[3])), None)
@@ -1731,7 +1739,8 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
             blanks.append((i, j1))
             continue
         kept.append(i)
-        # under a heading of contracts or gaps nothing is added; a subsection after it, at its level or above, is
+        # under a heading of contracts or gaps nothing is added; a subsection after it, at its level or above (below the
+        # list's heading and not above its highest subsections: `listed`), is one of the list's own
         c = contract(i - 1)
         if c and not ((m := HEADING.match(b[s])) and len(m.group(1)) <= c[2] and not any(a[k].strip()
                                                                                        for k in range(i, c[1]))):
@@ -1741,7 +1750,12 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         # are the same lines read one line up: a paragraph of the list
         li = i - 1 if listed(i) is None and i and not a[i - 1].strip() and not b[j2 - 1].strip() \
             and listed(i - 1) is not None else i
-        cut = next((k for k in range(s, e) if (h := HEADING.match(b[k])) and not listed(li, len(h.group(1)))), e)
+        # the lines of the list end at a heading it does not hold, or at a label that opens a new unit after the block a
+        # label opens; from there on, lines that open a unit of the layer are judged as a new unit
+        opening = {u.start for u in new.units} if old.layer_at(i) is not None else set()
+        own = listed(li) is not None and listed(li)[4]
+        cut = next((k for k in range(s, e) if (h := HEADING.match(b[k])) and not listed(li, len(h.group(1)))
+                    or own and k in opening), e)
         if cut > s and listed(li) is not None:
             added += [(k, b[k]) for k in range(s, cut)]
             out.listed += sum(bool(b[k].strip()) for k in range(s, cut))
@@ -1750,10 +1764,12 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
                                                        or b[s].lstrip().startswith("|")):
                 out.problems.append(f"{where} line {s + 1}: added under an old entry that states a contract "
                                     f"(`{_clip(a[i - 1], 50)}`): an old contract entry is not extended")
-            if cut < e:
+            if cut < e and cut not in opening:
                 out.problems.append(f"{where} line {cut + 1}: `{_clip(b[cut])}` added after the lines of a list of the "
                                     f"supplier ({ADDITION_RULE}); this line is neither")
-            continue
+            if cut == e or cut not in opening:
+                continue
+            s = cut                             # the new unit after the list's lines, judged as one
         if e - s == 1 and LIST_ITEM.match(b[s]) and not _opens_item(b[s]) and any(h < i <= end for h, end in contents):
             out.contents += 1
             added.append((s, b[s]))

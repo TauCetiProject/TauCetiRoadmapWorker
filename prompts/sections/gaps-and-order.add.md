@@ -103,8 +103,11 @@ decides. The statements the design planned for suppliers: __GAPS__
    an id of the supplier's own numbering, `### 8.1 ...`; in a subsection named for a roadmap, `###
    From <Roadmap>`, only such a heading of its own), the hypotheses it carries, or notes and
    corrections on its sources, is closed: add nothing to it, and put the entry before it, at the end
-   of the list's lines above it, or in a new subsection after its section, at its level or above.
-   There you add, in the list's own form:
+   of the list's lines above it, or in a new subsection after its section, at its level or above it
+   while below the list's own heading and not above the list's highest subsections, never at the
+   list's own level (a closed `###` under a `## Exact supplier contracts` takes a `###` subsection
+   after it; a closed `####` under a `###` there, a `###` or a `####` one). The refusal names the
+   levels that place takes. There you add, in the list's own form:
    - in the downstream consumers, an entry or a sentence for this roadmap (a second one only for
      another consumer the same change serves), naming the sections it uses;
    - in the references, an entry for each source the new unit cites that the list lacks;

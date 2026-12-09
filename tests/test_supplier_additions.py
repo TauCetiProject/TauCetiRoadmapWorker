@@ -3767,7 +3767,7 @@ def test_a_page_locator_ends_a_list_of_ids_only_right_after_it():
 
 
 def test_every_separator_of_a_quoted_row_is_escaped():
-    row = prreview_lane.addition_row(3, "", "a\x1cb\x1dc\x1ed\x85e f g", 0)
+    row = prreview_lane.addition_row(3, "", "a\x1cb\x1dc\x1ed\x85e\u2028f\u2029g", 0)
     assert row == "3: a\\u001cb\\u001dc\\u001ed\\u0085e\\u2028f\\u2029g"
 
 
@@ -3847,6 +3847,97 @@ def test_the_writers_brief_states_the_lists_the_closed_subsections_and_the_readi
                  "add no line of `=` or `-` signs under old text, at the margin or indented under a list item",
                  "above an old numbered item that is not numbered 1", "close every `<details>` in the lines you add with it",
                  ("is closed: add nothing to it, and put the entry before it, at the end of the list's lines above it, "
-                  "or in a new subsection after its section, at its level or above"),
+                  "or in a new subsection after its section, at its level or above it while below the list's own "
+                  "heading and not above the list's highest subsections, never at the list's own level"),
+                 "The refusal names the levels that place takes.",
                  '"added outside the layers and the lists of the supplier"', '"changes how old line N reads"'):
         assert said in brief, said
+
+
+# --- the levels of a subsection after a closed one, the new unit after a list's lines, a quote above a table ---
+
+def test_the_refusal_under_a_closed_subsection_names_the_levels_a_subsection_after_it_takes():
+    entry = "- Gears §3.1 gives a pawl.\n"
+    # a closed `###` directly under a `##` list: a `###` subsection after it, never a `##` one
+    old = SUPPLIED + "\n### Notes on the sources\n\n- A misprint.\n"
+    found = checked(old, with_cog(old) + entry)
+    assert any(p.endswith("or in a new subsection after its section, a `###` heading") for p in found), found
+    assert not checked(old, with_cog(old) + f"\n### From Gears\n\n{entry}")
+    assert checked(old, with_cog(old) + f"\n## From Gears\n\n{entry}")
+    # a closed `####` under a `###` subsection of a `##` list: a `###` or a `####` one
+    old = SUPPLIED + "\n#### Notes on the sources\n\n- A misprint.\n"
+    found = checked(old, with_cog(old) + entry)
+    assert any(p.endswith("or in a new subsection after its section, a `###` or `####` heading") for p in found), found
+    for level in ("###", "####"):
+        assert not checked(old, with_cog(old) + f"\n{level} From Gears\n\n{entry}"), level
+    for level in ("##", "#####"):
+        assert checked(old, with_cog(old) + f"\n{level} From Gears\n\n{entry}"), level
+    # a closed `####` under a `###` list: a `####` one
+    old = WIDGETS.replace("Mathlib only.\n", "Mathlib only.\n\n#### Notes on the sources\n\nA misprint.\n")
+    found = checked(old, with_cog(old).replace("A misprint.\n", "A misprint.\n\nGears §3.1.\n"))
+    assert any(p.endswith("or in a new subsection after its section, a `####` heading") for p in found), found
+    assert not checked(old, with_cog(old).replace("A misprint.\n", f"A misprint.\n\n#### From Gears\n\n{entry}"))
+
+
+WHEELS = """# Roadmap: wheels
+
+## Layer F: Wheels
+
+### F.0.1 Rims
+
+A rim is a circle.
+
+*Needs:* none.
+
+#### F.0 Dependencies
+
+Mathlib `Metric.sphere`.
+
+### F.1.1 Spokes
+
+A spoke joins a rim to a hub.
+
+*Needs:* §F.0.1.
+
+#### F.1 Dependencies
+
+§F.0.1; Gears Layer 2.
+"""
+HUB = "### F.0.2 Hubs\n\nA hub holds the spokes.\n\n*Needs:* §F.0.1.\n\n"
+
+
+def test_list_lines_directly_followed_by_the_new_unit_are_judged_in_two_parts():
+    def added(lines: str, unit: str = HUB, old: str = WHEELS) -> additions.Addition:
+        return additions.supplier_addition("Clocks", old, old.replace("`Metric.sphere`.\n\n",
+                                                                     f"`Metric.sphere`.\n{lines}\n{unit}"))
+    for lines in ("Section F.0.2 uses Gears §3.1.\n", "\nSection F.0.2 uses Gears §3.1.\n"):
+        found = added(lines)
+        assert found.ok and found.ids == ["F.0.2"] and found.listed == 1, (lines, found.problems)
+    # each part refused by its own rule: the list's lines, then the unit
+    for lines, said in (("Gears must provide a pawl.\n", "the added text holds a gap"),
+                        ("===\n", "an added line of `=` or `-` signs stands directly under old line")):
+        assert any(said in p for p in added(lines).problems), lines
+    for unit, said in ((HUB.replace("F.0.2", "F.0.1"), "are numbered F.0.1, not F.0.2"),
+                       (HUB.replace("*Needs:* §F.0.1.\n\n", ""), "the added unit F.0.2 has no `*Needs:*` line")):
+        found = added("Section F.0.2 uses Gears §3.1.\n", unit)
+        assert any(said in p for p in found.problems), found.problems
+    assert any("line 13 changed" in p for p in additions.supplier_addition("Clocks", WHEELS, WHEELS.replace(
+        "`Metric.sphere`.\n\n", f"`Metric.sphere`, and more.\nSection F.0.2 uses Gears §3.1.\n\n{HUB}")).problems)
+    # a label unit after the paragraph a `**Dependencies:**` label opens
+    old = ("## Layer 3: Cogs\n\n**3.1 Cogs.** A cog turns.\n\n*Needs:* none.\n\n**Dependencies:** Mathlib.\n\n"
+           "## Layer 4: Pawls\n\n**4.1 Pawls.** A pawl stops.\n\n*Needs:* none.\n")
+    unit = "**3.2 Ratchets.** A ratchet holds.\n\n*Needs:* §3.1.\n\n"
+    for lines in ("", "Section 3.2 uses Gears §3.1.\n"):
+        found = additions.supplier_addition("Clocks", old, old.replace("Mathlib.\n\n", f"Mathlib.\n{lines}\n{unit}"))
+        assert found.ok and found.ids == ["3.2"], (lines, found.problems)
+    found = additions.supplier_addition("Clocks", old, old.replace("Mathlib.\n\n", "Mathlib.\nSection 3.2 uses Gears "
+                                                                   f"§3.1.\n\n{unit.replace('3.2', '3.1')}"))
+    assert any("are numbered 3.1, not 3.2" in p for p in found.problems), found.problems
+
+
+def test_a_block_quote_line_right_above_an_old_table_makes_it_quote_text():
+    old = SUPPLIED.replace("- **Springs**: §2.1.\n", "- **Springs**: §2.1.\n\n  | Gears | §3.1 |\n  |---|---|\n"
+                           "  | Levers | §4.1 |\n")
+    found = checked(old, with_cog(old).replace("  | Gears |", "  > A further remark.\n  | Gears |"))
+    assert any("changes how old line" in p and "a table row" in p and "a block quote" in p for p in found), found
+    assert not checked(old, with_cog(old).replace("  | Gears |", "  > A further remark.\n\n  | Gears |"))

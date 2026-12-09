@@ -600,7 +600,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     line changes how old line N reads: it was …, and is now …"): an underline (`===`, `---`) indented
     under an old list item's line makes it a heading; a plain line directly above an old `---` makes
     that a heading's underline, and above an old item numbered 2 makes it a line of a paragraph (a list
-    item interrupts a paragraph only when it is numbered 1). Every old heading and bold label is read
+    item interrupts a paragraph only when it is numbered 1); a block quote line directly above an old
+    table makes its rows lazy lines of the quote. Every old heading and bold label is read
     again as it stands, and no old line becomes one (an added line that runs into an old label, "is no
     longer a heading or a label of its own"). An added line of `=` or `-` signs directly under an old
     non-blank line at the margin is refused too, where CommonMark would read a thematic break after a
@@ -675,9 +676,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     paragraph a `**Dependencies:**` label opens (up to a blank line or a heading, the label's own line
     one of its lines and a paragraph added after it one of its own); and the block of entries a label
     of `additions.LIST_LABELS` opens, where the census of main found a list under it: `**Owned
-    elsewhere and consumed here.**` (38 READMEs) and `**Owned elsewhere.**` (19) over what the roadmap
-    takes from others, `**Owned elsewhere and applying this roadmap.**` (1) over the roadmaps that use
-    it, `**Dependency order.**` (1) over its Dependencies. Such a block runs from the label's line, one
+    elsewhere and consumed here.**` and `**Owned elsewhere.**` over what the roadmap
+    takes from others, `**Owned elsewhere and applying this roadmap.**` over the roadmaps that use
+    it, `**Dependency order.**` over its Dependencies. Such a block runs from the label's line, one
     of its lines, to the first blank line after which a heading or another bold label opens a block (or
     the end of the README), or to a heading; no heading goes in it. The headings come from a
     census of every heading outside the layers on main (of level 2, and those directly under a level-2
@@ -691,7 +692,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
       Mathlib already has (consume)`, `What Mathlib supplies`, `What Tau Ceti supplies`, `Already in
       Mathlib or Tau Ceti`, `Prerequisites`, `Consumed, not redefined`, `Imported interfaces`, `From
       other roadmaps`, `Cross-roadmap dependencies`, `Shared objects and their owners`, `Owned
-      elsewhere`, `Not owned here` (42 READMEs, a list of what the roadmap takes from others in each),
+      elsewhere`, `Not owned here` (a list of what the roadmap takes from others),
       `Library boundary`, `Supplier abbreviations` and the other heads of the list; tail "and
       boundaries".
     - *Consumers* (which roadmaps use this one): `Downstream consumers`, `Consumers`, `Downstream reuse
@@ -721,12 +722,15 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     or `From <Name>` (`### From TauCetiRoadmap.Gears`, `### GearTrains: pawls`) holds that roadmap's
     contracts, whose needs lines, Checks and ids are the list's own form there, so only a numbered
     heading of its own closes it; a heading of the lists' vocabulary (`### From other roadmaps`) is a
-    list. On main this closes 78 subsections in 25 READMEs that the titles do not: subsections of
+    list. This closes subsections the titles do not: subsections of
     contracts with Checks under a title that names no roadmap (`### Supplier: …`, `#### Interfaces
     consumed in §…`), statements under `## Downstream consumers` (`### 8.1 …`), and a numbered statement
     inside a supplier subsection (`#### 1.1 …`). The refusal under a closed subsection names it and says
     where the entry goes instead: before it, at the end of the list's lines above it, or in a new
-    subsection after its section, at its level or above.
+    subsection after its section, at a level from the closed subsection's own up to that of the list's
+    highest subsections, below the list's own heading and never at its level; it names those levels (a
+    `###` heading after a closed `###` under a `##` list; a `###` or `####` heading after a closed `####`
+    under a `###` subsection of a `##` list).
 
     A few sections are read as lists and hold prose or statements beside the list; their added lines
     and growths are accepted, and only the review reads them (it is given every one, below): the
@@ -736,16 +740,23 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     ownership`, `## Design evidence and existing interfaces`, `### Imported interfaces`, `### Imported
     log …`, `### The canonical carrier`, `### The exported interface`, `### Supplied to later
     roadmaps`, `## Downstream consumers and boundaries`, `### Existing distribution and Frobenius
-    implementation`, `### Existing interfaces`, each in one or two READMEs); a subsection of contracts
+    implementation`, `### Existing interfaces`); a subsection of contracts
     whose entries are closed but whose last paragraph is prose (`### Supplier reductive-git`); a
-    subsection of comparisons in prose (`#### Comparisons constructed in this roadmap`); and the opening
-    paragraph of a subsection whose own subsections are closed (`### Expanded supplier contracts`).
+    subsection of comparisons in prose (`#### Comparisons constructed in this roadmap`); the opening
+    paragraph of a subsection whose own subsections are closed (`### Expanded supplier contracts`); and
+    the block a label of `additions.LIST_LABELS` opens where it holds prose: owners named in paragraphs
+    instead of entries, or paragraphs after its last entry, up to the block's end.
     Inside a list, any line may be added anywhere: a paragraph, a list
     item, a table row, a line under an old one, a heading below the list's own heading and not above the
     list's own highest subsections; and an old line other than a heading may grow at its end. Nothing
     about an entry is checked: its form, the roadmap it names, whether a new unit needs or cites it,
     where it stands. A heading at the list's own level or above, a new `##` section, is no line of the
-    list. What the lines say is the review's to read (below), and the check hands them to it:
+    list. Added lines that run on from a list into a heading it does not hold, or into a label after the
+    block a label opens, are judged in two parts: the lines up to it as lines of the list, and the lines
+    from it on as a new unit when they open one (a sentence under the last line of `#### F.1
+    Dependencies`, then the group's new unit `### F.1.11`), each accepted or refused by its own rule;
+    when they open none, they are refused ("added after the lines of a list of the supplier"). What the
+    lines say is the review's to read (below), and the check hands them to it:
     `Addition.lines` holds each line it added to a list, each old line it grew there (whole, with the
     number of characters it appends), and each contents line, with its line number and the list it
     stands in.
@@ -772,7 +783,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     (`additions.CONTRACT_HEADING_WORDS`, whatever stands before or after the words: `### What Gears must
     provide`, `### 2. Supplier gaps and open questions`), nothing is added: no line grows, and no line,
     paragraph, list item, table row or deeper heading goes in ("the contracts of … are not extended"); a
-    subsection after it, at its level or above, is one of its own. A list of suppliers whose own heading
+    subsection after it, at a level from its own up to that of the list's highest subsections (below the
+    list's own heading), is one of its own. A list of suppliers whose own heading
     holds those words (`## Exact supplier contracts and gaps`) is closed as a whole.
 
   An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
