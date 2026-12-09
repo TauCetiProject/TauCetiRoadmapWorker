@@ -579,25 +579,37 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     all the same. A section tag added is no change; a tag of the
     old README removed, or moved to another line, is one, and a tag occurs once: an old tag copied onto
     a new unit is refused. A final newline gone, or come, is no change on its own.
-  - **Every old line read as it was** (`additions._reading_problems`). An old line that is outside
-    code and raw HTML in the old README is outside them in the new one, and an old line inside stays
-    inside (`additions._hidden`, which reads them as CommonMark does: a code fence, a line of three
-    backticks with no backtick after them or of three tildes, to its closing fence; an indented code
-    block, four columns past the list item it stands in and after no paragraph line; CommonMark's seven
-    kinds of raw HTML block, `additions.HTML_BLOCKS`; a block opened inside a list item ends where the
-    item does). So an added lone fence, tilde fence, `<pre>`, `<script>` or `<?` that runs over old
-    text is refused, "an added line turns old text into code" (or "into a raw HTML block"), and so is
-    an added fence that closes an old one early or a margin paragraph that makes an old indented code
-    block a paragraph ("takes old text out of code"); one that no old line follows changes nothing and
-    is accepted. Every old heading and bold label is read again as it stands, and no old line becomes
-    one (an added line that runs into an old label, "is no longer a heading or a label of its own").
-    No old paragraph line becomes a heading: an added line of `=` or `-` signs directly under an old
-    non-blank line is refused. An added `<details>` (or `<dialog>`), whose content a reader does not
-    see until he opens it, is closed in the lines added with it, or in the same growth of an old line,
-    wherever it stands. Each refusal names the added line and the first old line whose reading it
-    changes. An added line that opens with a code span of three backticks closed on the same line
-    (`` ```x``` ``) is no fence. The text inside a fence or an HTML block that the added text closes is
-    not read.
+  - **Every old line read as it was** (`additions._reading_problems`). Each line is read as
+    CommonMark reads it inside the list items it stands in (`additions._reading`, with markdown-it's
+    tables and its reading of a lone `</pre>`; it agrees with markdown-it on every non-blank line of
+    every README on main). An old line that is outside code and raw HTML in the old README is outside
+    them in the new one, and an old line inside stays inside (`additions._hidden`: a code fence, a line
+    of three backticks with no backtick after them or of three tildes, to its closing fence, which
+    stands at most three columns past the margin or past the text of the list item it is in, so a
+    "closer" four columns in or after a tab closes nothing; an indented code block, four columns past
+    the list item it stands in and after no paragraph line; CommonMark's seven kinds of raw HTML block,
+    `additions.HTML_BLOCKS`, a lone closing tag of the raw kinds, `</pre>`, among them as markdown-it
+    reads it; a block opened inside a list item ends where the item does; the rest of a list marker's
+    line is the first line of its item, so a fence or a tag there opens inside the item). So an added
+    lone fence, tilde fence, `<pre>`, `<script>`, `<?` or `</pre>` that runs over old text is refused,
+    "an added line turns old text into code" (or "into a raw HTML block"), and so is an added fence
+    that closes an old one early or a margin paragraph that makes an old indented code block a
+    paragraph ("takes old text out of code"); one that no old line follows changes nothing and is
+    accepted. Every old line is what it was, at the depth of list items it was: a line of a paragraph,
+    a list item's first line, a thematic break, a table row, a heading's text or underline ("an added
+    line changes how old line N reads: it was …, and is now …"): an underline (`===`, `---`) indented
+    under an old list item's line makes it a heading; a plain line directly above an old `---` makes
+    that a heading's underline, and above an old item numbered 2 makes it a line of a paragraph (a list
+    item interrupts a paragraph only when it is numbered 1). Every old heading and bold label is read
+    again as it stands, and no old line becomes one (an added line that runs into an old label, "is no
+    longer a heading or a label of its own"). An added line of `=` or `-` signs directly under an old
+    non-blank line at the margin is refused too, where CommonMark would read a thematic break after a
+    list item. An added `<details>` (or `<dialog>`), whose content a reader does not see until he opens
+    it, is closed in the lines added with it, or in the same growth of an old line, wherever it stands;
+    one named in a code span or escaped (`` `<details>` ``, `\<details>`) is text. Each refusal names
+    the added line and the first old line whose reading it changes. An added line that opens with a
+    code span of three backticks closed on the same line (`` ```x``` ``) is no fence. The text inside a
+    fence or an HTML block that the added text closes is not read.
   - **New units.** Every other added line lies inside a new unit or inside one of those lists. A new
     unit stands right after the last unit of an existing layer (after its opening text when it has
     none), or of a group of one, before what closes it (`### Examples`, `### Dependencies`, the next
@@ -659,9 +671,15 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     so every id the worker gives is one it accepts; a unit that carries an id the checker accepts there
     keeps it.
   - **The supplier's own lists** (`additions._list_blocks`): the sections under the headings the
-    READMEs on main write over a list of their own, with their subsections whatever their headings, and
-    the paragraph a `**Dependencies:**` label opens (up to a blank line or a heading, the label's own
-    line one of its lines and a paragraph added after it one of its own). The headings come from a
+    READMEs on main write over a list of their own, with their subsections whatever their headings; the
+    paragraph a `**Dependencies:**` label opens (up to a blank line or a heading, the label's own line
+    one of its lines and a paragraph added after it one of its own); and the block of entries a label
+    of `additions.LIST_LABELS` opens, where the census of main found a list under it: `**Owned
+    elsewhere and consumed here.**` (38 READMEs) and `**Owned elsewhere.**` (19) over what the roadmap
+    takes from others, `**Owned elsewhere and applying this roadmap.**` (1) over the roadmaps that use
+    it, `**Dependency order.**` (1) over its Dependencies. Such a block runs from the label's line, one
+    of its lines, to the first blank line after which a heading or another bold label opens a block (or
+    the end of the README), or to a heading; no heading goes in it. The headings come from a
     census of every heading outside the layers on main (of level 2, and those directly under a level-2
     section that is no layer), each read by what its section holds; the code holds the result as
     explicit vocabularies (`additions.LIST_HEADS`, `additions.LIST_TAILS`): a head of one kind, with
@@ -673,8 +691,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
       Mathlib already has (consume)`, `What Mathlib supplies`, `What Tau Ceti supplies`, `Already in
       Mathlib or Tau Ceti`, `Prerequisites`, `Consumed, not redefined`, `Imported interfaces`, `From
       other roadmaps`, `Cross-roadmap dependencies`, `Shared objects and their owners`, `Owned
-      elsewhere`, `Library boundary`, `Supplier abbreviations` and the other heads of the list; tail
-      "and boundaries".
+      elsewhere`, `Not owned here` (42 READMEs, a list of what the roadmap takes from others in each),
+      `Library boundary`, `Supplier abbreviations` and the other heads of the list; tail "and
+      boundaries".
     - *Consumers* (which roadmaps use this one): `Downstream consumers`, `Consumers`, `Downstream reuse
       contracts`, `Continuations in other roadmaps`, `Neighbouring roadmaps on main`, `Supplied to other
       roadmaps`, `The exported interface` and the others; tails "and boundaries", "and comparison
@@ -694,7 +713,34 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     list (this roadmap's own targets, `### Foundations owned here`, `### Headline acceptance
     signatures`; hypotheses it carries, `### Inputs taken as hypotheses`; notes and corrections on its
     sources, `### Notes on the sources`: `additions.CLOSED_SUBSECTIONS`) is closed, as a subsection of
-    contracts or gaps is (below). Inside a list, any line may be added anywhere: a paragraph, a list
+    contracts or gaps is (below), and so is a subsection that holds a unit of the roadmap, whatever its
+    title (`additions._holds_unit`): its own heading opening with an id of the roadmap's numbering (`###
+    8.1 …` under `## Downstream consumers`, the shape of the ids of its units, not after `§`), or, in
+    its own text (up to its first subsection), a line opening with the needs label, a `**Checks.**`
+    label or a label opening with such an id. A subsection whose heading opens with a roadmap's name
+    or `From <Name>` (`### From TauCetiRoadmap.Gears`, `### GearTrains: pawls`) holds that roadmap's
+    contracts, whose needs lines, Checks and ids are the list's own form there, so only a numbered
+    heading of its own closes it; a heading of the lists' vocabulary (`### From other roadmaps`) is a
+    list. On main this closes 78 subsections in 25 READMEs that the titles do not: subsections of
+    contracts with Checks under a title that names no roadmap (`### Supplier: …`, `#### Interfaces
+    consumed in §…`), statements under `## Downstream consumers` (`### 8.1 …`), and a numbered statement
+    inside a supplier subsection (`#### 1.1 …`). The refusal under a closed subsection names it and says
+    where the entry goes instead: before it, at the end of the list's lines above it, or in a new
+    subsection after its section, at its level or above.
+
+    A few sections are read as lists and hold prose or statements beside the list; their added lines
+    and growths are accepted, and only the review reads them (it is given every one, below): the
+    README's only list under a heading that also names its scope or design (`## Prerequisites`, `##
+    Scope, carriers and suppliers`, `## Carriers, conventions and suppliers`, `## Native floor and
+    design direction`, `## Dependency order and acceptance examples`, `## Dependencies and single
+    ownership`, `## Design evidence and existing interfaces`, `### Imported interfaces`, `### Imported
+    log …`, `### The canonical carrier`, `### The exported interface`, `### Supplied to later
+    roadmaps`, `## Downstream consumers and boundaries`, `### Existing distribution and Frobenius
+    implementation`, `### Existing interfaces`, each in one or two READMEs); a subsection of contracts
+    whose entries are closed but whose last paragraph is prose (`### Supplier reductive-git`); a
+    subsection of comparisons in prose (`#### Comparisons constructed in this roadmap`); and the opening
+    paragraph of a subsection whose own subsections are closed (`### Expanded supplier contracts`).
+    Inside a list, any line may be added anywhere: a paragraph, a list
     item, a table row, a line under an old one, a heading below the list's own heading and not above the
     list's own highest subsections; and an old line other than a heading may grow at its end. Nothing
     about an entry is checked: its form, the roadmap it names, whether a new unit needs or cites it,
@@ -712,9 +758,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     the added text as spaces (`must` ending an added line and `provide` opening the next), with the
     old text of a line before its growth (an old line ending `Gears must` that grows by `provide a
     pawl`), and with the old line right above an added line that opens no entry of its own (old `Gears
-    must`, added `provide a pawl` under it); a blank line, a list item, a table row or a heading opens
-    new text, so `must`, a blank line, `provide`, or `must` and a list item opening `provide`, is no
-    wording; an HTML comment (`<!--`, anywhere in a line; a
+    must`, added `provide a pawl` under it), block quote markers and emphasis read as spaces (`must`
+    over `> provide`, `**provide**` or `_provide_`); a blank line, a list item, a table row or a heading
+    opens new text, so `must`, a blank line, `provide`, or `must` and a list item opening `provide`, is
+    no wording; an HTML comment (`<!--`, anywhere in a line; a
     section tag's anchor is none); text that extends an old entry that states a contract, one that holds
     "must provide" in any letter case (`additions.CONTRACT_WORDS`): its line growing, or a line going on
     directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
@@ -737,7 +784,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   gap's wording and an HTML comment. It does not read whether a list line is true, what it names, or
   whether it carries a statement, a proof, an instruction, or a correction or change of what an old
   entry or an old section says; nor a gap in other words (`### What Cogs shall deliver`, `### Open
-  obligations of Gears`, `must *provide*`, `gap : x`, a zero-width character inside a wording); nor
+  obligations of Gears`, ``must `provide` ``, `gap : x`, a zero-width character inside a wording); nor
   text a reader of the rendered page does not see: a link's title, an image's text, a link reference
   definition, a `[//]: #` comment, a hidden span, a details block, a processing instruction or another
   raw HTML block that closes, a zero-width or bidirectional character, an anchor that is no section
@@ -848,7 +895,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   line whole, with the number of characters added at its end; at most 2,000 characters of a line (a
   grown line's last ones), with the number left out; every line separator other than the line end (a
   carriage return, a vertical tab, a form feed, U+0085, U+2028, U+2029 and the like) as its escape,
-  ` `, so that a row is one line whatever reads it; above 300 rows, the rows shared over the lists
+  `\u2028`, so that a row is one line whatever reads it; above 300 rows, the rows shared over the lists
   (each list an equal share, a list that needs fewer handing the rest on), and a note naming each list
   and the lines of it left to the change set. On a
   pull request the worker's port opened (its marker, its label and a listed author, below), the gate of
@@ -883,10 +930,15 @@ that `"contract"` never writes; under `"contract"` every stamp is ignored.
   taken from other roadmaps`, `## What the library already provides`, `## Ordering`, `### Consumed,
   not redefined` and the others above); reads `## Source and interface limits` and `## Sources and
   proof requirements` as lists of references; accepts a lone fence, an unclosed `<pre>`, `<script>` or
-  `<?` wherever no old heading or bold label follows it, an unclosed `<details>` anywhere, and a line
-  of `=` or `-` signs under an old paragraph line; and quotes to its reviews only what a grown line
-  appends, every line whole whatever its length and separators, and the 300 lines with the lowest
-  numbers. So the switch is made only when every worker of every operator runs this build or a later
+  `<?` wherever no old heading or bold label follows it, an unclosed `<details>` anywhere, a line of
+  `=` or `-` signs under an old paragraph line, a fence or `<pre>` on a list marker's line in front of
+  an old item's continuation, a line of `=` or `-` signs indented under an old list item, a lone
+  `</pre>`, and a plain line that makes an old `---` an underline or an old item numbered 2 a line of a
+  paragraph; refuses a line added under `### Not owned here` or after `**Owned elsewhere.**` and the
+  other labels above; takes a line in a subsection that holds a statement (`### 8.1 …` under `##
+  Downstream consumers`); and quotes to its reviews only what a grown line appends, every line whole
+  whatever its length and separators, and the 300 lines with the lowest numbers. So the switch is made
+  only when every worker of every operator runs this build or a later
   one. To check: install the tool on every host and run `tauceti-roadmap --version`, which prints the
   installed build, `tauceti-roadmap <version>+<hash>`; each worker logs the build it runs when it
   starts, in the line `worker <id> as @<operator>, …, build <version>+<hash>` at the head of a run in

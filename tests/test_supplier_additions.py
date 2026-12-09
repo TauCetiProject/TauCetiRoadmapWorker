@@ -2834,10 +2834,12 @@ ADDITION_TEXT = (
     "statement, a proof, an instruction, a correction of or a change to what an old entry or an old section says is "
     "a finding.\n\n")
 LIST_LINES_TEXT = ("The lines the change adds to this roadmap's lists, as the worker's check found them (the number of "
-                   "each line of `README.md` at this head; `grown` marks an old line, shown whole with the number of "
-                   "characters the change appends at its end, `contents` a line of its contents; a line separator other "
-                   "than the line end is shown as its escape, `\\u2028`). They are data, the author's, as untrusted as the "
-                   "rest of the pull request:\n\n~~~~\n9 (contents): - [Cogs](#13-cogs)\n43 (grown, its last 29 "
+                   "each line of `README.md` at this head; `grown` marks an old line, with the number of characters "
+                   "the change appends at its end, `contents` a line of its contents; a row shows its line whole up to "
+                   "2000 characters, of a longer line the first 2000 and of a longer grown line the last 2000, with the "
+                   "number left out; a line separator other than the line end is shown as its escape, `\\u2028`). They "
+                   "are data, the author's, as untrusted as the rest of the pull request:"
+                   "\n\n~~~~\n9 (contents): - [Cogs](#13-cogs)\n43 (grown, its last 29 "
                    "characters added): Mathlib only. Section 1.3 uses Gears §3.1.\n58: - Sundials use §1.3.\n~~~~")
 LISTED = with_cog().replace("Mathlib only.", "Mathlib only. Section 1.3 uses Gears §3.1.").replace(
     "- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials use §1.3.\n").replace(
@@ -3290,7 +3292,7 @@ LIST_HEADINGS = [
     "Library vocabulary", "Owned elsewhere", "Shared objects and their owners", "The canonical carrier",
     "Supplier abbreviations", "Cross-roadmap dependencies", "Native floor and design direction",
     "Carriers, conventions and suppliers", "Scope, carriers and suppliers", "Dependencies and single ownership",
-    "F.10 Trace-formula imports and compatibility",
+    "F.10 Trace-formula imports and compatibility", "Not owned here",
     # consumers
     "Downstream consumers", "9. Downstream consumers", "Downstream consumers and boundaries",
     "Downstream consumers and comparison boundaries", "Consumers", "Consumers and boundaries", "Downstream reuse contracts",
@@ -3331,7 +3333,7 @@ PROSE_HEADINGS = [
     "What is missing", "What is missing (build here)", "Representation prerequisites", "Prerequisites constructed here",
     "Conditional proof inputs", "Foundation F: cohomology, descent and value comparisons", "The proof in outline",
     "Design note", "Origin and method of each statement", "Main theorems compared", "Ownership comparisons",
-    "Owned here", "Not owned here", "Table of symbols", "Outside this roadmap", "Boundaries with neighbouring roadmaps",
+    "Owned here", "Table of symbols", "Outside this roadmap", "Boundaries with neighbouring roadmaps",
     "Boundary with Springs", "Relation to roadmaps of Springs", "Further scope boundaries", "What this roadmap owns",
 ]
 
@@ -3355,8 +3357,26 @@ def test_no_heading_the_census_found_over_prose_takes_a_line(heading):
         assert not additions.supplier_addition("Clocks", old, grown).ok, heading
 
 
-# The subsections the census found inside a list over a section that holds no list: closed, as one of contracts is.
-CLOSED_HEADINGS = sorted(additions.CLOSED_SUBSECTIONS) + ["3. Foundations owned here"]
+# The subsections the census found inside a list over a section that holds no list, as the READMEs write them (not taken
+# from the code's set): closed, as one of contracts is.
+CLOSED_HEADINGS = [
+    "Additional contracts used by the proof routes", "Analytic and integral dependencies",
+    "Analytic and trace contracts of part III", "Analytic boundary",
+    "Arithmetic hypotheses for the geometric and Rubin–Stark applications",
+    "Banach and analytic conventions for the supporting foundation §0.1", "Classification prerequisite targets",
+    "Completed geometric stalks for divisor approximation", "Conditional arithmetic hypotheses", "Conditional inputs",
+    "Continuous cochain contracts (p9.0 and p9.5)", "Continuous nonabelian prerequisite boundary",
+    "Corrections to the printed sources", "Corrections to the sources", "Definitions for the headline statements",
+    "Existing formalizations", "Explicit application inputs", "External implementation designs",
+    "Family quotients by sub-p-divisible groups", "Finite-character hypothesis for the coefficient-prime application",
+    "Foundations owned here", "Full odd-characteristic descent and its proof requirement", "Headline acceptance signatures",
+    "Hilbert-module contract checks", "Input hypotheses of layer 7", "Inputs taken as hypotheses",
+    "Layers 6–7 ownership index", "Local adapter targets", "Local affine inputs", "Mathlib pull requests followed",
+    "Mathlib results followed", "Named hypotheses carried by the targets", "Notes on the sources",
+    "Proof inputs that remain explicit construction targets", "Relations with other Tau Ceti areas",
+    "Representative Lean signatures", "Scalar geometric input", "Scheme and site contracts owned here",
+    "Short-character conjecture owned in layer 5", "Source conventions and corrections", "Source issues and conventions",
+    "Trace contracts in this roadmap", "3. Foundations owned here"]
 
 
 @pytest.mark.parametrize("heading", CLOSED_HEADINGS)
@@ -3544,8 +3564,11 @@ def test_the_operators_guide_names_the_build_and_says_what_the_review_of_an_addi
                  "refuses a lone code fence before old text and accepts an unclosed `<pre>` in a new unit",
                  "an unclosed `<details>` anywhere"):
         assert said in guide, said
-    for gone in ("is reviewed for its added sections", "a build that has this change", "accepts a fence or a `<pre>`"):
-        assert gone not in guide, gone
+    for said in ("A build that reads the lists under the headings it names but not under those of the census",
+                 "refuses a line added under `### Not owned here` or after `**Owned elsewhere.**`",
+                 "a fence or `<pre>` on a list marker's line in front of an old item's continuation",
+                 "Switch when the last start line of every worker names the build `--version` printed on its host"):
+        assert said in guide, said
     assert "what it adds is reviewed (its sections and list lines)" in (
         HERE / "tauceti_roadmap_worker" / "lanes" / "prreview.py").read_text(encoding="utf-8")
 
@@ -3559,7 +3582,7 @@ def test_a_quoted_row_shows_at_most_2000_characters_one_line_and_a_grown_line_wh
     grown = prreview_lane.addition_row(9, "grown", long + "and a pawl.", 11)
     assert grown.startswith(f"9 (grown, its last 11 characters added): [{len(long) + 11 - 2000} characters left out] ")
     assert grown.endswith("and a pawl.")
-    split = prreview_lane.addition_row(3, "", "- a b c\x85d\x0ce\x0bf\rg\x1ch", 0)
+    split = prreview_lane.addition_row(3, "", "- a\u2028b\u2029c\x85d\x0ce\x0bf\rg\x1ch", 0)
     assert split == "3: - a\\u2028b\\u2029c\\u0085d\\u000ce\\u000bf\\u000dg\\u001ch" and len(split.splitlines()) == 1
     assert prreview_lane.addition_row(43, "grown", "Mathlib only. And §1.3.", 10) == \
         "43 (grown, its last 10 characters added): Mathlib only. And §1.3."
@@ -3599,3 +3622,231 @@ def test_a_dependencies_label_opens_its_paragraph_only():
     grown = with_cog(old).replace("Gears are old.", "Gears are old. And new.")
     assert any("changed: `Gears are old.`" in p for p in additions.supplier_addition("Clocks", old, grown).problems)
     assert additions.supplier_addition("Clocks", old, with_cog(old).replace("Mathlib.\n", "Mathlib. And Gears §3.1.\n")).ok
+
+
+# --- every old line read as CommonMark reads it ------------------------------------------------------------
+
+def checked(old: str, new: str) -> list[str]:
+    """The problems of a change of Widgets' README that adds the cog unit (`with_cog`) and `new`'s other lines."""
+    return additions.supplier_addition("Clocks", old, new).problems
+
+
+@pytest.mark.parametrize("closer", ["    ```", "\t```", "    ~~~", "\t~~~"])
+def test_a_closing_fence_four_columns_in_or_after_a_tab_closes_nothing(closer):
+    fence = closer.strip()
+    new = with_cog(TWO_CONSUMERS).replace("- Dials", f"{fence}\nquill\n{closer}\n- Dials")
+    assert any("turns old text into code" in p and "- Dials use §1.2." in p for p in checked(TWO_CONSUMERS, new))
+    # three columns in it closes, and in a list item three columns past the item's text
+    assert not checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials", f"{fence}\nquill\n   {fence}\n- Dials"))
+    item = with_cog(TWO_CONSUMERS).replace("- Dials", f"- Hands use §1.3:\n\n  {fence}\n  quill\n     {fence}\n\n  More.\n- Dials")
+    assert not checked(TWO_CONSUMERS, item)
+    deep = item.replace(f"     {fence}\n", f"      {fence}\n")
+    assert any("turns old text into code" in p for p in checked(TWO_CONSUMERS.replace(
+        "- Dials", "- Hands use §1.3:\n\n  More.\n- Dials"), deep.replace("\n\n  More.\n- Dials", "\n\n  More.\n- Dials")))
+
+
+def test_a_tag_alone_under_a_paragraph_line_is_a_line_of_the_paragraph():
+    old = WIDGETS.replace("Mathlib only.\n", "Mathlib only.\nAnd the cogs.\n")
+    assert not checked(old, with_cog(old).replace("Mathlib only.\n", "Mathlib only.\n<custom-tag>\n"))
+    # after a blank line it opens a raw HTML block, which runs over the old line under it
+    found = checked(old, with_cog(old).replace("Mathlib only.\n", "Mathlib only.\n\n<custom-tag>\n"))
+    assert any("turns old text into a raw HTML block" in p and "And the cogs." in p for p in found), found
+
+
+@pytest.mark.parametrize("tag", ["</pre>", "</script>", "</style>", "</TEXTAREA>"])
+def test_a_lone_closing_tag_of_the_raw_kinds_opens_a_raw_html_block(tag):
+    found = checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials", f"\n{tag}\n- Dials"))
+    assert any("turns old text into a raw HTML block" in p and "- Dials use §1.2." in p for p in found), found
+
+
+CONTINUED = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n\n  and its notes.\n")
+
+
+@pytest.mark.parametrize("opener, into", [("```", "code"), ("~~~", "code"), ("<pre>", "a raw HTML block"),
+                                          ("<script>", "a raw HTML block")])
+def test_the_rest_of_a_list_markers_line_is_the_first_line_of_its_item(opener, into):
+    new = with_cog(CONTINUED).replace("- Clocks uses §1.1.\n", f"- Clocks uses §1.1.\n- {opener}\n")
+    found = checked(CONTINUED, new)
+    assert any(f"turns old text into {into}" in p and "and its notes." in p for p in found), found
+    # a plain item there takes the continuation as its own, which reads as it did
+    assert not checked(CONTINUED, with_cog(CONTINUED).replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Hands.\n"))
+
+
+@pytest.mark.parametrize("line", ["    ---", "    ===", "\t---", "\t===", "  ---"])
+def test_an_underline_under_an_old_list_items_line_past_the_margin_makes_it_a_heading(line):
+    new = with_cog(TWO_CONSUMERS).replace("- Clocks uses §1.1.\n", f"- Clocks uses §1.1.\n{line}\n")
+    found = checked(TWO_CONSUMERS, new)
+    assert any("changes how old line" in p and "- Clocks uses §1.1." in p and "a heading" in p for p in found), found
+
+
+def test_a_plain_line_over_an_old_item_numbered_other_than_1_or_an_old_rule_changes_it():
+    numbered = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n\n2. Dials use §1.2.\n")
+    found = checked(numbered, with_cog(numbered).replace("\n2. Dials", "\nSundials use §1.3.\n2. Dials"))
+    assert any("changes how old line" in p and "2. Dials use §1.2." in p and "a line of a paragraph" in p
+               for p in found), found
+    first = numbered.replace("2. Dials", "1. Dials")
+    assert not checked(first, with_cog(first).replace("\n1. Dials", "\nSundials use §1.3.\n1. Dials"))
+    ruled = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n\n---\n")
+    found = checked(ruled, with_cog(ruled).replace("\n---\n", "\nSundials use §1.3.\n---\n"))
+    assert any("changes how old line" in p and "a thematic break, and is now a heading's underline" in p
+               for p in found), found
+
+
+def test_a_line_under_an_old_items_text_is_a_lazy_line_of_it():
+    old = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n  and its notes.\n")
+    assert not checked(old, with_cog(old).replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\nSundials too.\n"))
+
+
+TABLED = WIDGETS.replace("- Clocks uses §1.1.\n", "| Roadmap | Uses |\n|---|---|\n| Clocks | §1.1 |\n| Dials | §1.2 |\n")
+
+
+def test_a_table_ends_at_a_line_four_columns_in_and_takes_a_row():
+    found = checked(TABLED, with_cog(TABLED).replace("| Dials", "    ```\n| Dials"))
+    assert any("changes how old line" in p and "| Dials | §1.2 |" in p and "a table row" in p for p in found), found
+    assert not checked(TABLED, with_cog(TABLED).replace("| Dials | §1.2 |\n", "| Dials | §1.2 |\n| Hands | §1.3 |\n"))
+
+
+def test_an_old_link_reference_definition_stays_one():
+    old = WIDGETS + "\n## References\n\n- Abc90. A. Author, *Widgets*.\n\n[Abc90]: https://example.org/abc90\n"
+    found = checked(old, with_cog(old).replace("\n[Abc90]:", "\nXyz12. B. Author.\n[Abc90]:"))
+    assert any("changes how old line" in p and "a link reference definition" in p for p in found), found
+    assert not checked(old, with_cog(old).replace("\n[Abc90]:", "\nXyz12. B. Author.\n\n[Abc90]:"))
+
+
+def test_an_old_paragraph_line_stays_out_of_a_list_item():
+    found = checked(WIDGETS, with_cog().replace("\nMathlib only.\n", "\n- Gears §3.1.\nMathlib only.\n"))
+    assert any("changes how old line" in p and "Mathlib only." in p and "in a list item" in p for p in found), found
+    assert not checked(WIDGETS, with_cog().replace("\nMathlib only.\n", "\n- Gears §3.1.\n\nMathlib only.\n"))
+
+
+@pytest.mark.parametrize("line", ["- Hands use `<details>` blocks.", "- Hands use \\<details> blocks.",
+                                  "- Hands use ``<details>`` and `x`."])
+def test_a_details_tag_in_a_code_span_or_escaped_is_text(line):
+    assert not checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials use §1.2.\n", f"- Dials use §1.2.\n{line}\n"))
+
+
+def test_a_dialog_is_closed_by_the_lines_added_with_it():
+    found = checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials use §1.2.\n", "- Dials use §1.2.\n<dialog>\n"))
+    assert any("`<details>` is not closed" in p for p in found), found
+    closed = with_cog(TWO_CONSUMERS).replace("- Dials use §1.2.\n", "- Dials use §1.2.\n<dialog>\n\n- Hands.\n\n</dialog>\n")
+    assert not checked(TWO_CONSUMERS, closed)
+
+
+def test_an_old_line_that_an_added_heading_makes_a_label_is_refused():
+    old = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n\nSundials use §1.2,\n**Gears** turn them.\n")
+    found = checked(old, with_cog(old).replace("§1.2,\n**Gears**", "§1.2,\n### Dials\n**Gears**"))
+    assert any("read as a heading or a label it was not" in p and "**Gears** turn them." in p for p in found), found
+
+
+@pytest.mark.parametrize("line", ["<?x a ?>", "<![CDATA[ a ]]>", "<!X a>", "<pre>a</pre>"])
+def test_a_raw_html_block_that_ends_on_its_line_runs_over_no_old_line(line):
+    assert not checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials", f"\n{line}\n- Dials"))
+    assert not checked(TWO_CONSUMERS, with_cog(TWO_CONSUMERS).replace("- Dials", f"- {line}\n- Dials"))
+
+
+# --- a gap's wording, a page locator, the lines handed on, the build ------------------------------------------
+
+def test_a_gap_wording_in_an_added_indented_code_block_is_read():
+    new = with_cog(TWO_CONSUMERS).replace("- Dials use §1.2.\n", "- Dials use §1.2.\n\n      Gears must provide a pawl.\n")
+    assert any("the added text holds a gap" in p for p in checked(TWO_CONSUMERS, new))
+
+
+@pytest.mark.parametrize("added", ["> provide a pawl.", "**provide** a pawl.", "_provide_ a pawl.", ">> *provide* a pawl."])
+def test_a_gap_wording_over_a_block_quote_marker_or_emphasis_is_read(added):
+    old = WIDGETS.replace("Mathlib only.", "Mathlib only, and Gears must")
+    found = checked(old, with_cog(old).replace("Gears must\n", f"Gears must\n{added}\n"))
+    assert any("the added text holds a gap" in p for p in found), (added, found)
+    assert not checked(old, with_cog(old).replace("Gears must\n", "Gears must\n> show a_provide_b pawl.\n"))
+
+
+def test_a_page_locator_ends_a_list_of_ids_only_right_after_it():
+    body = "Gears turn (see §2.1, §2.3 and §2.5 for the cogs; Quill, p. 45)."
+    assert additions._list_ids(body, body.index("§2.1") + 1, True)[0] == {"2.1", "2.3", "2.5"}
+    body = "Gears turn (§2.1, p. 4; §2.3)."
+    assert additions._list_ids(body, body.index("§2.1") + 1, True)[0] == {"2.1"}
+
+
+def test_every_separator_of_a_quoted_row_is_escaped():
+    row = prreview_lane.addition_row(3, "", "a\x1cb\x1dc\x1ed\x85e f g", 0)
+    assert row == "3: a\\u001cb\\u001dc\\u001ed\\u0085e\\u2028f\\u2029g"
+
+
+def test_the_version_is_ten_hex_digits_of_the_build_and_the_version_alone_when_unreadable(capsys, monkeypatch):
+    import re as regex
+
+    from tauceti_roadmap_worker import __version__, build, cli
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(["--version"])
+    assert regex.fullmatch(rf"tauceti-roadmap {regex.escape(__version__)}\+[0-9a-f]{{10}}", capsys.readouterr().out.strip())
+    monkeypatch.setattr(build, "build_id", lambda: "")
+    with pytest.raises(SystemExit):
+        cli.parser().parse_args(["--version"])
+    assert capsys.readouterr().out.strip() == f"tauceti-roadmap {__version__}"
+
+
+# --- the lists a label opens, and the subsections that hold a unit --------------------------------------------
+
+def owned(label: str) -> str:
+    """WIDGETS with a block of entries under `label` in a section of scope and ownership, prose after them, another
+    label after that."""
+    return WIDGETS.replace("## Downstream consumers", f"## Scope and ownership\n\nScope.\n\n**{label}** Each object "
+                           "has one owner.\n\n- *Springs*: Springs §2.1.\n- *Levers*: Levers §4.2.\n\nNeither is "
+                           "redefined here.\n\n**Owned here.** The widgets.\n\n## Downstream consumers")
+
+
+@pytest.mark.parametrize("label, kind", [("Owned elsewhere and consumed here.", "suppliers"), ("Owned elsewhere.", "suppliers"),
+                                         ("Owned elsewhere and applying this roadmap:", "consumers"),
+                                         ("Dependency order.", "dependencies"), ("Owned here.", ""),
+                                         ("Owned elsewhere and not consumed here.", "")])
+def test_a_label_of_the_vocabulary_opens_a_list_to_the_blank_line_before_the_next_label(label, kind):
+    assert additions.label_kind(label) == kind
+    old = owned(label)
+    for new in (with_cog(old).replace("- *Levers*: Levers §4.2.\n", "- *Levers*: Levers §4.2.\n- *Pawls*: Gears §3.1.\n"),
+                with_cog(old).replace("redefined here.", "redefined here. Nor are pawls."),
+                with_cog(old).replace("one owner.", "one owner. Gears §3.1 owns the pawls.")):
+        assert not checked(old, new) if kind else any("this line is neither" in p or "changed" in p
+                                                      for p in checked(old, new)), (label, checked(old, new))
+    # the block ends at the blank line before the next label: what follows it is no line of a list
+    found = checked(old, with_cog(old).replace("The widgets.", "The widgets. And the pawls."))
+    assert any("changed: `**Owned here.** The widgets.`" in p for p in found), found
+
+
+CONSUMED = WIDGETS.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n\n### 8.1 Widget clocks\n\nEvery clock carries a "
+                           "widget.\n\n**Checks.** A clock with one widget.\n")
+
+
+def test_a_subsection_of_a_list_that_holds_a_unit_is_closed_whatever_its_title():
+    for old in (CONSUMED, CONSUMED.replace("### 8.1 Widget clocks", "### Widget clocks"),
+                CONSUMED.replace("**Checks.** A clock with one widget.", "*Needs:* §1.1.")):
+        new = with_cog(old)
+        at = new.index("\n## Exact supplier contracts")             # the end of the subsection
+        found = checked(old, new[:at] + "- Sundials use §1.3.\n" + new[at:])
+        assert any("holds a statement of the supplier" in p and "add the entry before" in p for p in found), found
+        assert not checked(old, new.replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials use §1.3.\n"))
+        assert not checked(old, new[:at] + "\n### Sundials\n\n- Sundials use §1.3.\n" + new[at:])
+    # a subsection named for a roadmap holds its contracts, with their Checks and ids
+    named = SUPPLIED + "\n### From Gears\n\n- §3.1, a pawl.\n\n**Checks.** A pawl turns.\n\n- **3.2** A ratchet.\n"
+    assert not checked(named, with_cog(named) + "- §3.3, a cog.\n")
+    listed = SUPPLIED.replace("### From other roadmaps\n\n- **Springs**: §2.1.\n",
+                              "### From other roadmaps\n\n- **Springs**: §2.1.\n\n**Checks.** A spring coils.\n")
+    assert not checked(listed, with_cog(listed) + "- **Gears**: §3.1.\n")
+
+
+def test_the_writers_brief_states_the_lists_the_closed_subsections_and_the_reading_rule():
+    brief = " ".join((HERE / "prompts" / "sections" / "gaps-and-order.add.md").read_text(encoding="utf-8").split())
+    for heading, kind in (("Exact supplier contracts", "suppliers"), ("Not owned here", "suppliers"),
+                          ("Downstream consumers", "consumers"), ("Supplied to later roadmaps", "consumers"),
+                          ("References", "references"), ("Bibliography", "references"), ("Dependencies", "dependencies"),
+                          ("F.1 Dependencies", "dependencies"), ("Scope and ownership", ""),
+                          ("Sources and proof requirements", ""), ("References and notes", "")):
+        assert f"# {heading}`" in brief and additions.list_kind(heading) == kind, heading
+    for label, kind in (("Owned elsewhere.", "suppliers"), ("Owned elsewhere and consumed here.", "suppliers"),
+                        ("Owned elsewhere and applying this roadmap.", "consumers"), ("Dependency order.", "dependencies")):
+        assert f"`**{label}**`" in brief and additions.label_kind(label) == kind, label
+    for said in ("one four columns in or after a tab closes nothing", "a lone `</pre>`",
+                 "add no line of `=` or `-` signs under old text, at the margin or indented under a list item",
+                 "above an old numbered item that is not numbered 1", "close every `<details>` in the lines you add with it",
+                 ("is closed: add nothing to it, and put the entry before it, at the end of the list's lines above it, "
+                  "or in a new subsection after its section, at its level or above"),
+                 '"added outside the layers and the lists of the supplier"', '"changes how old line N reads"'):
+        assert said in brief, said

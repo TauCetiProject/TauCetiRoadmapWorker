@@ -69,14 +69,42 @@ decides. The statements the design planned for suppliers: __GAPS__
    blank line between its old lines: its old text stays line for line, in order, and an old line changes
    only by a sentence appended at its very end, inside the supplier's own lists below (never a heading,
    which stays as it is, and never a section tag copied: a tag occurs once). Every other line you add
-   lies inside the new unit, which ends where the old text resumes, or inside those lists, and closes
-   every code fence and raw HTML block it opens: no old heading or label may turn into code or HTML.
-   The supplier's own lists are its list of suppliers (`## Exact supplier contracts` with its
-   subsections, a `### From other roadmaps` subsection), the layer's Dependencies (`### Dependencies`,
-   `#### F.1 Dependencies`, or the paragraph a `**Dependencies:**` label opens), its downstream
-   consumers and its references, a number before such a heading or an "and …" after it aside
-   (`## 3. Exact supplier contracts`, `## Downstream consumers and boundaries`, `## References and
-   source versions`); there you add, in the list's own form:
+   lies inside the new unit, which ends where the old text resumes, or inside those lists. No line you
+   add may change how an old line reads: close every code fence where you open it (a closing fence
+   stands at most three columns past the margin, or past the text of the list item it is in; one four
+   columns in or after a tab closes nothing) and every raw HTML block (`<pre>`, `<div>`, a tag alone on
+   its line, a lone `</pre>`) before old text follows it; put no fence or HTML tag on a list marker's
+   line in front of an old item's continuation; add no line of `=` or `-` signs under old text, at the
+   margin or indented under a list item; add no plain line directly above an old thematic break
+   (`---`) or above an old numbered item that is not numbered 1, and no list item directly above an
+   old line of a paragraph (the item would take it in); close every `<details>` in the lines you add
+   with it. The supplier's own lists are opened by these headings (a number before one, `## 3.
+   References`, aside) and labels, and no others:
+   - its suppliers: a heading that names what it takes from other roadmaps or the library, the
+     supplier contracts, results taken from other roadmaps, what the library provides, interfaces
+     it imports or consumes, what it does not own (`## Exact supplier contracts`, `### Not owned
+     here`), with "and boundaries" after it or nothing; the bold labels `**Owned elsewhere.**` and
+     `**Owned elsewhere and consumed here.**`;
+   - its consumers: a heading that names the roadmaps that use it or continue it (`## Downstream
+     consumers`, `### Supplied to later roadmaps`), with "and boundaries" or "and comparison
+     boundaries" after it or nothing; the bold label `**Owned elsewhere and applying this roadmap.**`;
+   - its references: a heading of references, a bibliography or sources (`## References`, `##
+     Bibliography`), with "and numbering", "and source versions" or "and locators" after it or
+     nothing;
+   - the Dependencies: a heading of dependencies or their order (`### Dependencies`, `#### F.1
+     Dependencies`, with an id before it), with "and order", "and parallelism" or the like after it
+     or nothing; the paragraph a `**Dependencies:**` label opens (to its blank line) and the block a
+     `**Dependency order.**` label opens.
+   A list under a heading runs to the next heading of its level or above, with its subsections; the
+   block a label opens runs from its line to the first blank line before a heading or another bold
+   label. Any other heading opens no list, whatever its words (`## Scope and ownership`, `## Sources
+   and proof requirements`, `## References and notes`). Inside a list, a subsection that holds this
+   roadmap's own statements or targets (a needs line, a Checks label, a heading or label opening with
+   an id of the supplier's own numbering, `### 8.1 ...`; in a subsection named for a roadmap, `###
+   From <Roadmap>`, only such a heading of its own), the hypotheses it carries, or notes and
+   corrections on its sources, is closed: add nothing to it, and put the entry before it, at the end
+   of the list's lines above it, or in a new subsection after its section, at its level or above.
+   There you add, in the list's own form:
    - in the downstream consumers, an entry or a sentence for this roadmap (a second one only for
      another consumer the same change serves), naming the sections it uses;
    - in the references, an entry for each source the new unit cites that the list lacks;
@@ -89,7 +117,8 @@ decides. The statements the design planned for suppliers: __GAPS__
    them: each is true, names only what the new unit needs or cites or which roadmap uses it, and
    carries no statement, proof or instruction. In no text you add (a unit, a line of a list, a sentence
    appended to an old line): a gap (`gap:<slug>`, or the words "must provide", "to be provided", "is
-   requested from", "requested of", in any letter case, also over a line end), an HTML comment
+   requested from", "requested of", in any letter case, also over a line end, a block quote marker or
+   emphasis: `must` and a line `> provide` or `**provide**` under it), an HTML comment
    (`<!--`), or anything that extends an old entry that states a contract, one that holds "must
    provide" (its line, or a line going on directly under it; a new list item, table row, heading, or
    paragraph after a blank line is an entry of its own). An old line that only names a `gap:<slug>`
@@ -98,6 +127,15 @@ decides. The statements the design planned for suppliers: __GAPS__
    provided", whatever stands around them: `### What Gears must provide`, `### 2. Supplier gaps`; or
    under such a list's own heading, `## Exact supplier contracts and gaps`) add nothing at all; a new
    subsection after it, at its level, is one of its own.
+   The check's refusals say which rule a line breaks, with its line number: "added outside the layers
+   and the lists of the supplier" (under a heading that opens no list); "`<heading>` holds no list of
+   the supplier" or "holds a statement of the supplier", "and nothing is added to it", followed by
+   where the entry goes instead (a closed subsection); "the contracts of `<heading>` are not extended"
+   (contracts or gaps); "line N changed" or "removed" (an old line altered, other than by a sentence
+   at its end inside a list); "an added line turns old text into code" (or "into a raw HTML block"),
+   "takes old text out of code", "changes how old line N reads", "old line N … is no longer a heading
+   or a label of its own"; "an added line of `=` or `-` signs stands directly under old line N";
+   "an added `<details>` is not closed by the lines added with it"; "the added text holds a gap".
    No other file of its folder changes (`metadata.toml` and every file but `README.md` and
    `Suggested.lean` stay as they are).
 4. Write it in the supplier's own style and generality, so that it reads as part of the supplier:
