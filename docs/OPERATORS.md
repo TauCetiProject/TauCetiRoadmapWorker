@@ -1174,9 +1174,9 @@ created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-found-no-errors added (...
 (`carry_unchanged`, below). The `superseded` label goes on with `state:done`, in one write; a round
 whose issue could then not be closed is said so (`#N: PRREVIEW-<Leaf>~1 set done, not closed (...)`), and
 the next run reads its issue by number and closes it while it is open, `state:done` and `superseded`
-(`#N: PRREVIEW-<Leaf>~1 closed (set done as superseded by an earlier run)`); an issue closed since is left
-as it is, with no second comment. A round of a closed pull request that cannot be read or closed holds up
-no other round, nor the slices.
+(`#N: PRREVIEW-<Leaf>~1 closed (set done as superseded by an earlier run)`); an issue that reads closed is
+left as it is, with no second comment. A round of a closed pull request that cannot be read or closed holds
+up no other round, nor the slices.
 
 A head already reviewed gets a further round in four cases only. The first two are read from the
 answered record of the reply on the pull request. A review that did not accept and was answered without moving the
@@ -2376,11 +2376,11 @@ creates is held in each of those listings, the whole namespace's and its kind's 
 read before, at its first read in one read after), and moves that point in neither: it is newer than
 changes the listings have not read yet, and a creation can wait long for a write slot. A listing that
 has not yet returned any issue is read whole each time, and an issue the run created that it does not
-show yet is kept as last read, and read by its number again at most once a minute. So a pass that answers runs for one
-pull request outside a full sync reads the board's rounds and the open gate rounds whole once. An issue
-whose kind or namespace label someone takes off during a run stays in that run's listings until the run
-ends (no listing filtered by that label returns it again; the board's own code takes off neither
-label); the next run reads the board whole.
+show yet is kept as last read, and read by its number again at most once a minute. So a pass that
+answers runs for one pull request outside a full sync reads the board's rounds and the open gate rounds
+whole once. An issue whose kind or namespace label someone takes off during a run stays in that run's
+listings until the run ends (no listing filtered by that label returns it again; the board's own code
+takes off neither label); the next run reads the board whole.
 
 So the run waits, in the worst case, for the full pass to read its listing, the board and the
 verdicts, or to finish the slice it is in and wait out the minute between two looks, and then for the

@@ -2669,6 +2669,34 @@ def test_a_reviewing_comment_that_waited_longer_than_its_claim_lives_claims_noth
 
 
 @needs_git
+def test_a_reviewing_comment_already_older_than_its_claim_when_it_meets_a_lease_it_cannot_read_claims_nothing(
+        tmp_path, monkeypatch):
+    dead = dead_lease(tmp_path, monkeypatch)
+    now, allowed = [1_800_000_000.0], [False]
+    job, scan, _shared = comment_scan(tmp_path, monkeypatch, now, allowed)
+    assert scan(reviewing(now[0] - 5 * 3600)) == [LATE] and job.inputs["handled"] == [5]    # written five hours ago
+    assert dead.read(claims.job_key(PROJECT, "REV-PKG-Foo"))["owner"] == "operator-two/w9"
+
+
+@needs_git
+def test_a_reviewing_comment_waits_out_a_first_sight_the_board_host_keeps_in_memory(tmp_path, monkeypatch):
+    dead_lease(tmp_path, monkeypatch)
+    now, allowed = [1_800_000_000.0], [False]
+    job, scan, shared = comment_scan(tmp_path, monkeypatch, now, allowed)
+
+    def full(fd, text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(claims, "_write_sights", full)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert shared.acquire(key, 3600, longest=boardpr.COMMENT_CLAIM_TTL) == claims.HELD     # seen first, in memory
+    now[0] += 3 * 3600
+    comments = reviewing(now[0])
+    assert scan(comments) == [WAITS]
+    now[0] += 3600 + 1
+    assert scan(comments) == ["REV-PKG-Foo claimed by reviewer-one"] and job.state == "claimed"
+
+
+@needs_git
 def test_a_reviewing_comment_younger_than_its_claim_claims_once_the_lease_it_waited_for_frees(tmp_path, monkeypatch):
     dead_lease(tmp_path, monkeypatch)
     now, allowed = [1_800_000_000.0], [False]
