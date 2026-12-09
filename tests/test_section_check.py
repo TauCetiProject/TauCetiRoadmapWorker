@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from tauceti_roadmap_worker import cli, gates, sections
+from tauceti_roadmap_worker import cli, gates, prompts, sections
 from tauceti_roadmap_worker.board import new_job
 from tauceti_roadmap_worker.gates import GateOptions
 from tauceti_roadmap_worker.lanes import Context, lane_for
@@ -356,3 +356,15 @@ def test_the_brief_names_the_command_or_says_the_check_is_unavailable(ctx, monke
     monkeypatch.setattr(sections, "available", lambda root: True)
     text = brief(ctx, "GATE-Foo~1", {"pr": 905, "operator": "alice"})
     assert "/TauCetiRoadmap/Foo/README.md --name Foo --content " in text and " --base origin/main\n" in text
+
+
+def test_with_the_check_turned_off_no_brief_offers_it_or_says_the_worker_ran_it(ctx, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(sections, "available", lambda root: True)
+    ctx.cfg.gates.require_section_check = False
+    for job_id, inputs in (("PKG-Foo", {}), ("GATE-Foo~1", {"pr": 905, "operator": "alice"}),
+                           ("PRREVIEW-Foo~1", {"pr": 905, "head": "a" * 40, "owner": "carol", "name": "Foo"})):
+        text = brief(ctx, job_id, inputs)
+        assert "gate --sections" not in text and sections.OFF in text
+        assert "the check is unavailable in this checkout or turned off" in text
+    review = " ".join(prompts.template("prreview").split())
+    assert "the section check when this brief gives its command" in review

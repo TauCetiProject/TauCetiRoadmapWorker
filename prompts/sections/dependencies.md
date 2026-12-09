@@ -97,5 +97,5 @@ Check the needs of the sections (the rules under "Needs and sections") after you
 
 A `CYCLE:`, `UNRESOLVED:` or `HELD:` line is a defect of the README, and so is a `NO-NEEDS:` or
 `UNSECTIONED:` line when the roadmap is new to main; include the output in your report. When it says
-the check is unavailable in this checkout, or that the check itself failed, say that in your report
-instead: do not write a check of your own, and change nothing in the roadmap for it.
+the check is unavailable in this checkout or turned off, or that the check itself failed, say that in
+your report instead: do not write a check of your own, and change nothing in the roadmap for it.

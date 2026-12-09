@@ -805,7 +805,7 @@ result a repair keeps at its repaired head before its push: an attempt that resu
 the gate again there, and pushes nothing if it fails. The briefs give the agents the same check as
 `tauceti-roadmap gate --sections <README.md> --name <Name> --content <checkout> [--base REF]`, or
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
-it off in every gate.
+it off in every gate, and the briefs then say that it is off instead of giving the command.
 
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another

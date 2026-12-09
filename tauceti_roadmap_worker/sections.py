@@ -31,6 +31,7 @@ NEW_ROADMAP = ("NO-NEEDS", "UNSECTIONED")      # blocking only for a roadmap tha
 LINE = re.compile(r"^(?P<kind>CYCLE|UNRESOLVED|HELD|NO-NEEDS|UNSECTIONED):")
 TRACEBACK = "Traceback (most recent call last)"
 UNAVAILABLE = f"the section check is unavailable in this checkout (it has no `{SCRIPT}`)"
+OFF = "the section check is turned off on this worker (`[gates] require_section_check = false`)"
 
 
 @dataclass

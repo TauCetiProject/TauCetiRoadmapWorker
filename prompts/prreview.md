@@ -53,7 +53,7 @@ sentence that is wrong and says what the head shows instead; the parts between `
 finding unless this brief names that folder as the pull request's own).
 
 The worker ran its automatic checks on this head (text scanners, the dependency check, the section
-check, the targeted build `__BUILD__`); `__GATE_REPORT__` lists each check that failed, with what it protects in plain
+check when this brief gives its command below, the targeted build `__BUILD__`); `__GATE_REPORT__` lists each check that failed, with what it protects in plain
 words and whether it is about substance or about form. A failed check is evidence, not a finding:
 look at what it flagged and decide. A false positive is dropped (for instance a process word that
 describes someone else's file, not this roadmap); if you drop any, write one plain line in your

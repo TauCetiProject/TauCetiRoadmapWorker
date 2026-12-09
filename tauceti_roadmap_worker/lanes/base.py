@@ -1109,7 +1109,10 @@ class Lane:
     def sectioncheck_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The content repository's section check an agent runs on the README it works on: in place in
         a pull request's worktree (against the branch it merges into), else over the content checkout
-        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script."""
+        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script,
+        or that it is off with `[gates] require_section_check = false` (the gates do not run it then)."""
+        if not ctx.cfg.gates.require_section_check:
+            return sections.OFF
         readme = Path(ws.extra.get("readme") or ws.package(ctx.cfg, job.name) / "README.md")
         in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
         if not sections.available(ws.workdir if in_tree else ws.content):
