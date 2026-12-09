@@ -2035,8 +2035,10 @@ write it attempts (or its submission, which checks before its first push) ends t
 push failed is (the next attempt on this worker pushes it without the agent), and the job is
 released only while it is still this worker's claim. A lease whose commit cannot be read (its fetch
 fails, or it holds no lease) counts as another owner's live lease, never as a free one: a worker
-skips the job (`another worker holds it`) until it has seen that same lease unread for longer than a
-lease lives, by its own clock.
+skips the job (`another worker holds it`) until it has seen that same lease unread for longer than the
+longest lease a holder of a job takes (a worker's, or the four hours of a `reviewing` comment's claim),
+by its own clock. A lease commit git cannot write (a full disk) is an error: nothing is pushed, and the
+ref keeps the lease it held.
 
 A worker id runs one process at a time (`workers/<id>/worker.lock`): at its start a worker releases
 any lease its previous process left behind (killed before it could release, or crashed), and any
@@ -2210,7 +2212,12 @@ running (...); left to that run`. A lock whose lease cannot be read (its commit 
 or holds no lease) is held, not free: `pull-request reviews already running (its lease could not be
 read)`, and the run waits or leaves the step as for any held lock. A run that has seen the same lease
 unread for longer than a full pass's lease lives (15 minutes), by its own clock, takes it: a live
-holder renews its lease every few minutes, which starts that wait again. `board sync --reviews-only
+holder renews its lease every few minutes, which starts that wait again. Only a run that keeps trying
+that long gets there (a run for one pull request, below); a host on which that line comes back run
+after run cannot fetch the lease's commit (its network, or its credentials for the board repository),
+and its passes leave the step every time. Between runs the ref holds an expired lease that carries the
+record of the last rounds filed (below): the lock is free. Leave it: a run that finds it deleted has no
+record to read. `board sync --reviews-only
 --yes` is that step and nothing else, and never takes the board lock: use it in a schedule that runs
 beside the hosted board run, where a plain sync landing between two hosted runs would take the board
 from the next one. Give that schedule's run `--wait-lock 600` as well: the hosted workflow's token
@@ -2286,9 +2293,14 @@ moment it ran out, can still have a round filed twice; the intake keeps one of t
 closes the other as a duplicate (`repair_duplicates`). The record lists names and seconds only; the
 times are measured on each run's own clock, never compared between hosts.
 
-A pass that answers runs outside a full sync reads the board's rounds whole once; each later read of
-them, for a run it answers or before a round is filed, asks only for those changed since (the open gate
-rounds likewise).
+Every `board` command reads the board incrementally (`cli.board_cmd` sets it for all of them): the
+whole namespace, or the issues of one kind (open ones, or all), once in a run, and afterwards only the
+issues changed since the newest change a listing of them returned, less five minutes. An issue the run
+creates is held at once, and does not move that point. So a pass that answers runs for one pull request
+outside a full sync reads the board's rounds and the open gate rounds whole once. An issue whose kind
+or namespace label someone takes off during a run stays in that run's listings until the run ends (no
+listing filtered by that label returns it again; the board's own code takes off neither label); the
+next run reads the board whole.
 
 So the run waits, in the worst case, for the full pass to read its listing, the board and the
 verdicts, or to finish the slice it is in and wait out the minute between two looks, and then for the
@@ -2302,9 +2314,11 @@ sync go on. Whatever stops a pass, the lines of the slices it finished are print
 N` without `--reviews-only` is a full sync, the option being the intake's.
 
 A run that cannot
-take the board lock (no push access to the board repository, no network) prints `board lock not
-taken (the lock ref could not be written); nothing done` and exits 1. A run whose lock is lost (a
-renewal finds another owner, or every renewal fails until the 15 minutes run out) stops at its next
+take the board lock (no push access to the board repository, no network, a lease commit git cannot
+write) prints `board lock not taken (the lock ref could not be written); nothing done` and exits 1. A
+run whose lock is lost (a renewal finds another owner, or every renewal fails until the 15 minutes run
+out: they are measured on the host's steady clock as well as on its wall clock, so a wall clock set
+back does not lengthen them) stops at its next
 write with `stopped: the lease ... was lost: <why>; the next run carries on` and exits 1. Every job
 creation re-reads the live board first and skips a job whose issue exists (logged `already on the
 board as #n`), and each intake closes an open job issue that duplicates another open one (`Duplicate

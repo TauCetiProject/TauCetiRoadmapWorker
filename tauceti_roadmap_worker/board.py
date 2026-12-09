@@ -1073,6 +1073,7 @@ class Board:
         self.incremental = False            # a batch run (`board intake`, `board sync`) sets it: see `_issues`
         self._seen: dict[int, dict] | None = None    # issue number -> issue, once an incremental run has read them all
         self._kinds: dict[tuple[str, str], dict[int, dict]] = {}  # (kind, state) -> number -> issue (`_kind_issues`)
+        self._kind_since: dict[tuple[str, str], str] = {}         # ... -> the newest `updated_at` a listing of it gave
 
     def _write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
         """One of the board's own writes to a job issue: under `writer` when the host has one, else (and
@@ -1149,24 +1150,32 @@ class Board:
         whole listing of the namespace reads that listing by label once, and then only the issues of the
         kind updated since, as `_issues` does (open and closed alike, so that an issue closed since leaves
         a listing of the open ones): a step that reads one kind again and again (the pull-request reviews,
-        once per run that asked for a turn) reads it whole once."""
+        once per run that asked for a turn) reads it whole once. The `since` of a listing held counts from
+        the newest change a listing of it returned (`_kind_since`), never from an issue this run created
+        and holds at once (`create`): that issue is newer than changes the listing has not read yet.
+        Every `board` command sets `incremental` (`cli.board_cmd`). An issue whose kind or namespace label is
+        taken off during the run is not returned by a listing filtered by that label, and stays held until
+        the run ends."""
         if self._seen is not None and issue_state == "all":
             return [i for i in self._issues() if f"kind:{kind}" in {label["name"] for label in i.get("labels", [])}]
         path = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state={issue_state}&per_page=100"
         if not self.incremental:
             return self.gh.api(path, paginate=True) or []
         held = self._kinds.get((kind, issue_state))
-        since = since_before(max((i.get("updated_at") or "" for i in (held or {}).values()), default=""))
+        since = since_before(self._kind_since.get((kind, issue_state), ""))
         if held is None or not since:
-            held = {int(i["number"]): i for i in self.gh.api(path, paginate=True) or []}
-            self._kinds[(kind, issue_state)] = held
+            listed = self.gh.api(path, paginate=True) or []
+            held = self._kinds[(kind, issue_state)] = {int(i["number"]): i for i in listed}
         else:
             changed = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state=all&per_page=100&since={since}"
-            for issue in self.gh.api(changed, paginate=True) or []:
+            listed = self.gh.api(changed, paginate=True) or []
+            for issue in listed:
                 if issue_state in ("all", issue.get("state")):
                     held[int(issue["number"])] = issue
                 else:
                     held.pop(int(issue["number"]), None)
+        newest = max((i.get("updated_at") or "" for i in listed), default="")
+        self._kind_since[(kind, issue_state)] = max(newest, self._kind_since.get((kind, issue_state), ""))
         return [held[n] for n in sorted(held, reverse=True)]
 
     def all_jobs(self) -> list[Job]:

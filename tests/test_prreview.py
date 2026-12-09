@@ -2136,8 +2136,8 @@ def test_a_review_nobody_took_is_superseded_when_the_head_moves_or_the_pull_requ
     # (the rounds of a pull request the listing does not show are closed ahead of those of the listed ones)
     assert out == ["#13: PRREVIEW-Bar~1 superseded", "#12: PRREVIEW-Foo~1 superseded", "#12: PRREVIEW-Foo~2 created"]
     assert fake.states == [("PRREVIEW-Bar~1", "done"), ("PRREVIEW-Foo~1", "done")]
-    assert fake.posted[1] == (41, f"Superseded: #12 is at {H2[:7]}. This review is no longer needed; closed by the "
-                                  "board.")
+    assert fake.posted[1] == (41, (f"Superseded: #12 is at {H2[:7]}. This review is no longer needed; closed by "
+                                   "the board."))
     assert fake.posted[0][1].startswith("Closed: #13 is closed.")
     assert fake.labels == [("PRREVIEW-Bar~1", board.SUPERSEDED_LABEL), ("PRREVIEW-Foo~1", board.SUPERSEDED_LABEL)]
     # A claimed review of the old head is left to finish, and holds back the next one.

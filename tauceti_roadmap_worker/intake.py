@@ -1476,14 +1476,16 @@ def take_reviews_lock(lock, project: str, ttl: int = LOCK_TTL) -> tuple[int, str
 
 
 @contextmanager
-def holding(lock, key: str, ttl: int, every: float, gh=None, log=None, since: float | None = None):
+def holding(lock, key: str, ttl: int, every: float, gh=None, log=None, since: float | None = None,
+            steady_since: float | None = None):
     """The lease `key`, which this run holds, renewed for the length of the block (`claims.Heartbeat`).
     Its fence is added to the one `gh` has (in a full `board sync`, the board lock's) instead of taking
     its place: once either lease is lost, every write of `gh` raises. `since`: the time (`time.time`,
     whole seconds) read ahead of the push that took the lease, from which its first lifetime counts;
-    each renewal's counts from the whole second read ahead of it (`claims.Heartbeat`). So the fence
-    never outlives the lease by this host's clock."""
-    beat = claims.Heartbeat(lock, key, ttl, every, log=log, since=since)
+    each renewal's counts from the whole second read ahead of it (`claims.Heartbeat`). `steady_since`: that
+    moment on the steady clock (`claims.lease_start`), on which the lifetime is measured as well. So the
+    fence never outlives the lease by this host's clocks, whether or not its wall clock is set back."""
+    beat = claims.Heartbeat(lock, key, ttl, every, log=log, since=since, steady_since=steady_since)
     outer = getattr(gh, "fence", None)
 
     def fence() -> None:
@@ -1513,7 +1515,7 @@ def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list
     project = ctx.cfg.project.name
     start, waited = clock(), False
     while True:
-        since = int(time.time())
+        since, steady = claims.lease_start()
         status, line = take_reviews_lock(lock, project)
         if status != claims.HELD or not single_pr_holder(lock, project) or clock() - start >= SINGLE_HOLD:
             break
@@ -1525,7 +1527,8 @@ def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list
     beat = None
     record, taken, filed = handed_over(lock, project), time.monotonic(), {}
     try:
-        with holding(lock, reviews_key(project), LOCK_TTL, LOCK_RENEW, gh=ctx.gh, log=print, since=since) as beat:
+        with holding(lock, reviews_key(project), LOCK_TTL, LOCK_RENEW, gh=ctx.gh, log=print, since=since,
+                     steady_since=steady) as beat:
             sync_pr_reviews(ctx, lock=lock, out=out, settle=settle_for(record, waited), last_filed=filed)
     except claims.LeaseLost as exc:
         if beat is None or not beat.lost:
@@ -3650,8 +3653,7 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                     now = int(time.time())
                     for key, oid in sorted(pending):
                         lease = lock.read(key)
-                        if lease and not claims.lease_live(lease, now):
-                            lock.release(key, force=True, expect=oid)
+                        if lease and not claims.lease_live(lease, now) and lock.release(key, force=True, expect=oid):
                             out.append(f"#{number}: the request of a run that has stopped waiting deleted (it expired)")
             for key, oid in sorted(listed_now & answered):
                 lock.release(key, force=True, expect=oid)
@@ -4296,7 +4298,12 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             note = f"Superseded: #{number} is at {head[:7]}"
         else:
             continue
-        if supersede(ctx, job, note):
+        try:
+            closed = supersede(ctx, job, note)
+        except GHError as exc:              # (one round that cannot be closed holds up no other, nor the slices)
+            out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
+            continue
+        if closed:
             out.append(f"#{number}: {job.id} superseded")
 
     # The slices of the pass, the pull requests whose rounds are due first (`pass_order`).

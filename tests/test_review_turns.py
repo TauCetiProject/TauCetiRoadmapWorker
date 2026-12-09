@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from tauceti_roadmap_worker import board as boardmod
-from tauceti_roadmap_worker import claims, cli, intake, layoutask, openroadmaps, prbatch
+from tauceti_roadmap_worker import boardpr, claims, cli, intake, layoutask, openroadmaps, prbatch, worker
 from tauceti_roadmap_worker.gh import GHError, GHHalt, GHRateLimited, check_fence
 
 from .fakes import FakeBoard, FakeGH, FakeIssuesGH, bot_context, example_config
@@ -50,10 +50,10 @@ def context(gh, board=None, batch=None, state=None, **over):
                            dry_run=False, **({"state": state} if state is not None else {}))
 
 
-def run(gh, board=None, only=0, lock=None, batch=None, **over):
+def run(gh, board=None, only=0, lock=None, batch=None, last_filed=None, **over):
     """One pass of the step (`only`: for that pull request alone; `lock`: the lock a full pass holds)."""
     ctx = context(gh, board, batch, **over)
-    return intake.sync_pr_reviews(ctx, only=only, lock=lock), ctx.board
+    return intake.sync_pr_reviews(ctx, only=only, lock=lock, last_filed=last_filed), ctx.board
 
 
 def created(board) -> list[tuple[str, int]]:
@@ -137,12 +137,14 @@ class Leases:
         self.log.append(("release", key))
         held = self.leases.get(key)
         if expect is not None and (held is None or self.oid(key) != expect):
-            return
+            return False
         if held and (force or held["owner"] == self.owner) and key not in self.refused:
             if record is None:
                 del self.leases[key]
             else:
                 self.leases[key] = {**held, "expires_at": 0, "handed_over": record}
+            return True
+        return False
 
 
 class Logged(FakeBoard):
@@ -1563,8 +1565,8 @@ def test_a_request_whose_step_left_its_pull_request_to_the_next_run_stays_for_it
     leases = Leases("intake:run-3", {key: lease("intake:host-1 for #12")}, log=log)
     out, board = run(gh, FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")]), lock=leases, batch=1)
     assert out[:2] == [f"#12: left to the next run (its head moved to {H3[:7]} since this run listed it)",
-                       "#12: not done for the run that asked for it (the step left it to the next run); "
-                       "left to that run"]
+                       ("#12: not done for the run that asked for it (the step left it to the next run); "
+                        "left to that run")]
     assert "#12: done for the run that asked for it" not in out
     assert key in leases.leases and ("release", key) not in log and intake.request_standing(leases, key) is True
     # The pass leaves #12 alone, and goes on with #7.
@@ -1672,7 +1674,7 @@ class ManyLabels(ContentGH):
 
     def __init__(self, nodes, **kw):
         super().__init__(nodes, rest_pulls=True, **kw)
-        self.label_reads = 0
+        self.label_reads, self.fail_labels = 0, False
 
     def graphql(self, query, **variables):
         answer = copy.deepcopy(super().graphql(query, **variables))
@@ -1690,7 +1692,10 @@ class ManyLabels(ContentGH):
         m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/labels\?per_page=100", path)
         if m:
             self.label_reads += 1
-            return [dict(x) for x in next(n for n in self.nodes if n["number"] == int(m.group(1)))["labels"]["nodes"]]
+            if self.fail_labels:
+                raise GHError(f"GET {path}: HTTP 502")
+            every = next(n for n in self.nodes if n["number"] == int(m.group(1)))["labels"]["nodes"]
+            return [dict(x) for x in (every if paginate else every[:100])]       # (one page unless paginated)
         return super().api(path, paginate)
 
 
@@ -1734,3 +1739,300 @@ def test_a_request_answered_is_deleted_by_its_oid_whatever_its_commit_holds(tmp_
     assert lock.remote_oid(ref) == made
     lock.release(key, force=True, expect=oid)
     assert lock.remote_oid(ref) == ""
+
+
+# --- lease commits that cannot be written, leases that cannot be read ------------------------------------------------
+
+def failing(lock, command: str):
+    """`lock`, whose git `command` fails (as on a full disk) while its other git commands work."""
+    real = lock._git
+
+    def git(*args, stdin=None):
+        if args[0] == command:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: unable to write: No space left on device")
+        return real(*args, stdin=stdin)
+    lock._git = git
+    return lock
+
+
+@needs_git
+@pytest.mark.parametrize("command", ["commit-tree", "hash-object"])
+def test_a_lease_that_cannot_be_written_is_an_error_and_leaves_the_ref_as_it_was(tmp_path, command):
+    remote = bare(tmp_path)
+    ref = f"{claims.NS}/{LOCK}"
+    holder = local_claims(tmp_path, remote, "intake:run-3")
+    assert holder.acquire(LOCK, intake.SINGLE_TTL) == claims.ACQUIRED
+    intake.give_up(holder, PROJECT, None, {}, time.monotonic())        # free: a lease that has run out
+    free = holder.remote_oid(ref)
+    taker = failing(local_claims(tmp_path, remote, "intake:host-1 for #12"), command)
+    assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.ERROR and holder.remote_oid(ref) == free
+    # A renewal, and a release with a record, that cannot write their lease: the ref keeps the lease it held.
+    assert holder.acquire(LOCK, intake.SINGLE_TTL) == claims.ACQUIRED
+    held = holder.remote_oid(ref)
+    failing(holder, command)
+    assert holder.renew(LOCK, intake.SINGLE_TTL) == claims.ERROR and holder.remote_oid(ref) == held
+    intake.give_up(holder, PROJECT, None, {}, time.monotonic())
+    assert holder.remote_oid(ref) == held
+
+
+@needs_git
+def test_a_job_lease_a_comment_holds_for_hours_is_not_taken_after_a_worker_s_lifetime_when_it_cannot_be_read(tmp_path):
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "PRREVIEW-Foo~1")
+    commenter = local_claims(tmp_path, remote, "reviewer-one/comment")
+    assert commenter.acquire(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
+    taker = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
+    now = [0.0]
+    taker.clock = lambda: now[0]
+    ttl = example_config().claims.job_ttl_seconds
+    assert worker.take_job_lease(taker, key, ttl) == claims.HELD
+    now[0] = ttl + 1                                    # a worker's lease would have run out by now: this one need not
+    assert worker.take_job_lease(taker, key, ttl) == claims.HELD
+    now[0] = boardpr.COMMENT_CLAIM_TTL
+    assert worker.take_job_lease(taker, key, ttl) == claims.HELD
+    now[0] = boardpr.COMMENT_CLAIM_TTL + 1
+    assert worker.take_job_lease(taker, key, ttl) == claims.ACQUIRED
+
+
+def test_the_fence_closes_on_the_steady_clock_when_the_wall_clock_is_set_back():
+    # Taken at 1000.4 by the wall clock (the lease runs to 1900), 4999.6 + 0.4 by the steady one; the wall clock is
+    # then set back 60 s.
+    wall, steady = [1000.4], [5000.0]
+    beat = claims.Heartbeat(Leases("intake:run-3", {LOCK: lease("intake:run-3")}), LOCK, 900, 180,
+                            clock=lambda: wall[0], steady=lambda: steady[0], since=1000, steady_since=4999.6)
+    steady[0], wall[0] = 5899.5, 1839.5
+    beat.check()
+    steady[0], wall[0] = 5899.7, 1839.7                 # 900 s after the push began, by the steady clock
+    with pytest.raises(claims.LeaseLost):
+        beat.check()
+    # A renewal begun at 1180.9 (5180.9): its lease runs to 2080, and the fence closes 900 s after 1180 by the
+    # steady clock, wherever the wall clock is.
+    wall, steady = [1000.4], [5000.0]
+    beat = claims.Heartbeat(Leases("intake:run-3", {LOCK: lease("intake:run-3")}), LOCK, 900, 180,
+                            clock=lambda: wall[0], steady=lambda: steady[0], since=1000, steady_since=4999.6)
+    wall[0], steady[0] = 1180.9, 5180.9
+    beat.beat()
+    steady[0], wall[0] = 6079.9, 2019.9
+    beat.check()
+    steady[0], wall[0] = 6080.1, 2020.1
+    with pytest.raises(claims.LeaseLost):
+        beat.check()
+
+
+@needs_git
+def test_a_refused_push_after_which_the_namespace_cannot_be_read_is_an_error(tmp_path):
+    remote = bare(tmp_path)
+    holder = local_claims(tmp_path, remote, "intake:run-3")
+    assert holder.acquire(LOCK, intake.SINGLE_TTL) == claims.ACQUIRED
+    intake.give_up(holder, PROJECT, None, {}, time.monotonic())
+    taker = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    real, pushed = taker._git, []
+
+    def git(*args, stdin=None):
+        if args[0] == "push":
+            pushed.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "error: failed to push some refs")
+        if args[0] == "ls-remote" and pushed:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: unable to access")
+        return real(*args, stdin=stdin)
+    taker._git = git
+    assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.ERROR and len(pushed) == 1
+
+
+@needs_git
+@pytest.mark.parametrize("message", ["[]", '"held"', "5"])
+def test_a_lease_ref_whose_commit_holds_json_but_no_lease_is_held(tmp_path, message):
+    remote = bare(tmp_path)
+    writer = local_claims(tmp_path, remote, "intake:run-3")
+    writer.ensure_repo()
+    tree = writer._git("hash-object", "-t", "tree", "-w", "--stdin", stdin="").stdout.strip()
+    made = writer._git("commit-tree", tree, stdin=message + "\n").stdout.strip()
+    assert writer._git("push", "origin", f"{made}:{claims.NS}/{LOCK}").returncode == 0
+    taker = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.HELD and taker.remote_oid(f"{claims.NS}/{LOCK}") == made
+
+
+@needs_git
+def test_a_dry_run_deletes_no_request(tmp_path):
+    remote = bare(tmp_path)
+    run_ = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    key = intake.turn_key(PROJECT, 12, run_.owner)
+    assert intake.ask_for_turn(run_, key, 60) == claims.ACQUIRED
+    oid = run_.remote_oid(f"{claims.NS}/{key}")
+    dry = local_claims(tmp_path, remote, "intake:run-3")
+    dry.dry_run = True
+    assert not dry.release(key, force=True, expect=oid) and run_.remote_oid(f"{claims.NS}/{key}") == oid
+
+
+# --- closing the rounds of closed pull requests, and the requests that expired ---------------------------------------
+
+class RefusingBoard(FakeBoard):
+    """A board whose state write fails for the jobs `refused` names."""
+
+    def __init__(self, refused, jobs=()):
+        super().__init__(jobs=list(jobs))
+        self.refused = set(refused)
+
+    def set_state(self, job, state: str, comment: str = "", expect: str = "") -> bool:
+        if job.id in self.refused:
+            raise GHError(f"POST issues/{job.number}/labels: HTTP 502")
+        return super().set_state(job, state, comment, expect)
+
+
+def test_a_round_of_a_closed_pull_request_that_cannot_be_closed_stops_nothing_else():
+    gone, other = review_job(42, 1, 13, H1, "available", name="Bar"), review_job(43, 1, 14, H1, "available", name="Baz")
+    gh = ContentGH([node(12, H2)], pulls={13: {"number": 13, "state": "closed", "head": {"sha": H1}},
+                                          14: {"number": 14, "state": "closed", "head": {"sha": H1}}})
+    out, board = run(gh, RefusingBoard({"PRREVIEW-Bar~1"}, jobs=[gone, other]))
+    assert out == ["#13: PRREVIEW-Bar~1 not checked (POST issues/42/labels: HTTP 502)",
+                   "#14: PRREVIEW-Baz~1 superseded", "#12: PRREVIEW-Foo~1 created"]
+    assert board.states == [("PRREVIEW-Baz~1", "done")] and created(board) == [("PRREVIEW-Foo~1", 12)]
+
+
+def test_an_expired_request_is_said_deleted_only_when_it_was(every_look):
+    key = ask(12, "host-1")
+    leases = Leases("intake:run-3", {key: lease("intake:host-1 for #12", ttl=-60)})
+    leases.refused.add(key)
+    gh = Watched([node(12, H2)], [])
+    gh.fail_numbers = True
+    out, _board = run(gh, FakeBoard(), lock=leases)
+    assert key in leases.leases and not [line for line in out if "stopped waiting deleted" in line]
+
+
+# --- the record of the settle: who reads it, who leaves it -----------------------------------------------------------
+
+@pytest.mark.parametrize("caller", ["full sync", "reviews-only pass"])
+def test_a_pass_reads_the_record_handed_over_and_gives_the_lock_up_with_its_own(monkeypatch, caller):
+    cfg = example_config()
+    cfg.prreview.enabled = True
+    leases = Leases("intake:run-3", {LOCK: {"owner": "intake:host-9 for #9", "acquired_at": 0, "expires_at": 0,
+                                            "handed_over": {"Foo": 10.0}}})
+    monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: leases)
+    given: list = []
+
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
+        given.append(settle)
+        last_filed["Bar"] = time.monotonic()           # (the pass files a round of Bar)
+        return out
+    monkeypatch.setattr(intake, "sync_pr_reviews", step)
+    if caller == "full sync":
+        intake.locked_pr_reviews(run_context(cfg), leases)
+    else:
+        assert cli.board_run(board_args("sync", "--reviews-only", "--yes"), cfg, run_context(cfg)) == 0
+    assert given == [{"Foo": intake.SETTLE - 10}]
+    left = leases.leases[LOCK]
+    assert left["expires_at"] == 0 and set(left["handed_over"]) == {"Bar", "Foo"}
+    assert left["handed_over"]["Bar"] < 1 and 10 <= left["handed_over"]["Foo"] < 11
+
+
+def test_the_rounds_of_a_step_done_for_a_run_enter_the_record(every_look):
+    leases = Leases("intake:run-3", {ask(12, "host-1"): lease("intake:host-1 for #12")})
+    filed: dict = {}
+    _out, board = run(ContentGH([node(12, H2)]), FakeBoard(), lock=leases, last_filed=filed)
+    assert created(board) == [("PRREVIEW-Foo~1", 12)] and list(filed) == ["Foo"] and filed["Foo"] is not None
+
+
+def test_a_round_is_recorded_when_its_creation_answers_and_as_filed_at_the_hand_over_when_it_does_not(monkeypatch):
+    log: list = []
+    clock = stepping(monkeypatch, log)
+    filed: dict = {}
+    intake.sync_pr_reviews(context(ContentGH([node(12, H2)])), only=12, last_filed=filed)
+    assert filed == {"Foo": clock[0]}
+    filed.clear()
+    with pytest.raises(GHError):
+        intake.sync_pr_reviews(context(ContentGH([node(12, H2)]), Logged([], fail_at=1)), only=12, last_filed=filed)
+    assert filed == {"Foo": None}
+
+
+@pytest.mark.parametrize("age", [-5.0, float("inf"), float("nan"), "soon", None])
+def test_a_record_with_an_age_out_of_range_is_no_record(age):
+    leases = Leases("intake:run-3")
+    leases.replaced[LOCK] = {"owner": "intake:host-9 for #9", "expires_at": 0, "handed_over": {"Foo": age, "Bar": 4}}
+    assert intake.handed_over(leases, PROJECT) is None
+    leases.replaced[LOCK]["handed_over"]["Foo"] = 5
+    assert intake.handed_over(leases, PROJECT) == {"Foo": 5.0, "Bar": 4.0}
+
+
+def test_a_pass_waits_for_every_name_of_the_record_before_its_listing(monkeypatch):
+    log: list = []
+    clock = stepping(monkeypatch, log)
+    board = LaggingBoard(lambda: clock[0], 15, jobs=[review_job(40, 1, 12, H1, "done")])
+    board.create(review_job(0, 2, 12, H2, "available"))       # the round the last holder filed as it gave the lock up
+    intake.sync_pr_reviews(context(Watched([node(12, H2)], log), board), settle={"Foo": 20.0})
+    assert board.made == ["PRREVIEW-Foo~2"] and log[:2] == [("sleep", 20.0), ("listing",)]
+
+
+def test_a_run_whose_pull_request_gains_a_folder_while_it_waits_waits_for_that_name_too(monkeypatch):
+    log: list = []
+    stepping(monkeypatch, log)
+    gh = Watched([node(12, H2)], log)
+    waiting = intake.time.sleep
+
+    def wait_and_push(seconds):
+        waiting(seconds)
+        gh.nodes[0] = node(12, H3, paths=(*folder("Foo"), *folder("Bar")))
+    monkeypatch.setattr(intake.time, "sleep", wait_and_push)
+    out = intake.sync_pr_reviews(context(gh, FakeBoard()), only=12, settle={"Foo": 20.0, "Bar": 25.0})
+    assert [e for e in log if e[0] in ("by number", "sleep")] == [
+        ("by number", [12]), ("sleep", 20.0), ("by number", [12]), ("sleep", 5.0), ("by number", [12])]
+    assert sorted(out) == ["#12: PRREVIEW-Bar~1 created", "#12: PRREVIEW-Foo~1 created"]
+
+
+# --- what a pass reads, and what it leaves alone -------------------------------------------------------------------
+
+def test_a_closed_pull_request_done_for_its_run_is_not_checked_again_by_the_pass(every_look):
+    gone = review_job(42, 1, 9, H1, "available", name="Baz")
+    leases = Leases("intake:run-3", {ask(9, "host-1"): lease("intake:host-1 for #9")})
+    out, _board = run(ContentGH([node(7, H2, paths=folder("Bar"))]), FakeBoard(jobs=[gone]), lock=leases)
+    assert "#9: done for the run that asked for it" in out
+    assert [line for line in out if "PRREVIEW-Baz~1" in line] == [
+        f"#9: PRREVIEW-Baz~1 not checked (GET repos/{REPO}/pulls/9: 404)"]
+
+
+class ClosedLater(Watched):
+    """`Watched` whose batch reads give #12 as closed once `closing` is set."""
+    closing = False
+
+    def graphql(self, query, **variables):
+        answer = super().graphql(query, **variables)
+        if self.closing and "fragment PullFields" in query and answer["repository"].get("p12"):
+            answer["repository"]["p12"]["state"] = "CLOSED"
+        return answer
+
+
+def text_due(gh, log, **over):
+    """A pass in which #12 is due a check of its text (accepted, its text changed since) and #7 a round."""
+    done = review_job(40, 1, 12, H1, "done")
+    out, board = run(gh, FakeBoard(jobs=[done]), batch=1, text_per_run=10, **over)
+    return out, [(job.id, job.inputs["head"]) for job, _s, _p in board.created if job.inputs.get("text_check")]
+
+
+def due_nodes():
+    return [node(12, H1, labels=[LABEL]), node(7, H2, paths=folder("Bar"))]
+
+
+def due_files():
+    return {"pulls": text_pr(12, body="It builds Foo and Bar.\n"),
+            "files": verdict_read(review_job(40, 1, 12, H1, "done"), "accepted", H1, "older")}
+
+
+def test_a_pull_request_closed_after_its_slice_gets_no_check_of_its_text():
+    log: list = []
+    gh = ClosedLater(due_nodes(), log, **due_files())
+    gh.on_read = lambda: setattr(gh, "closing", len([e for e in log if e[0] == "read"]) == 3)
+    out, checks = text_due(gh, log)
+    assert checks == [] and "#12: text not checked (it was closed since its slice was read)" in out
+
+
+def test_a_pass_with_no_room_for_a_check_of_the_text_reads_nothing_for_it():
+    log: list = []
+    _out, checks = text_due(Watched(due_nodes(), log, **due_files()), log, per_run=1)
+    assert checks == [] and [e[1] for e in log if e[0] == "read"] == [[7], [12]]
+
+
+def test_a_pull_request_whose_labels_past_the_first_page_cannot_be_read_is_left_to_the_next_run():
+    gh = ManyLabels([node(21, H2, labels=[f"topic-{n}" for n in range(119)] + [LABEL])])
+    gh.fail_labels = True
+    out, board = run(gh, FakeBoard(jobs=[review_job(40, 1, 21, H1, "done")]))
+    assert out == [f"#21: left to the next run ({LABEL} was added since this run listed it)"]
+    assert gh.writes == [] and board.created == []

@@ -1141,7 +1141,7 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     start = time.monotonic()
     deadline, told = start + wait, False
     while True:
-        since = int(time.time())
+        since, steady = claims.lease_start()
         status, line = intake.take_reviews_lock(lock, project)
         if status != claims.HELD:
             break
@@ -1160,7 +1160,8 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     lines: list[str] = []
     record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
     try:
-        with intake.holding(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print, since=since):
+        with intake.holding(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print, since=since,
+                            steady_since=steady):
             intake.sync_pr_reviews(ctx, lock=lock, out=lines, settle=intake.settle_for(record, told), last_filed=filed)
         return 0
     except GHError as exc:
@@ -1209,7 +1210,7 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
                 asked = False
                 print(f"pull-request reviews: #{pr} done by the run that holds the lock")
                 return 0
-            since = int(time.time())
+            since, steady = claims.lease_start()
             status, line = intake.take_reviews_lock(lock, project, ttl=intake.SINGLE_TTL)
             if status != claims.HELD:
                 break
@@ -1235,7 +1236,8 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
         lines: list[str] = []
         record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
         try:
-            with intake.holding(lock, key, intake.SINGLE_TTL, intake.SINGLE_RENEW, gh=ctx.gh, log=print, since=since):
+            with intake.holding(lock, key, intake.SINGLE_TTL, intake.SINGLE_RENEW, gh=ctx.gh, log=print, since=since,
+                                steady_since=steady):
                 intake.sync_pr_reviews(ctx, only=pr, out=lines, settle=intake.settle_for(record, told),
                                        last_filed=filed)
             return 0
