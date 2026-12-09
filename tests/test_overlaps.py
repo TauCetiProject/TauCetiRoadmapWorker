@@ -496,6 +496,40 @@ def test_a_description_names_its_dependencies():
         assert deps(text, own=1410) == [], text
 
 
+def test_a_condition_or_an_alternative_declares_no_dependency():
+    deps = overlaps.declared_dependencies
+    # What happens in either merge order: the first clause is a condition, the second says what #12 does after.
+    assert deps("If #12 merges first, the rebase points the consumer at those sections; if this pull request "
+                "merges first, #12 rewrites the two paragraphs to match it.", own=40) == []
+    for text in ("When #12 merges first, the proofs shorten.", "Whenever #12 merges first, the consumer is rebased.",
+                 "Once it merges after #31, the lemma moves.", "Should #12 merge first, the two paragraphs move.",
+                 "In case #12 merges first, the consumer is rebased.", "Unless #12 merges first, it carries a sorry.",
+                 "Whether #12 merges first or not, the statement stays.", "Either #12 or #13 must merge first.",
+                 "Whoever merges first, the author of #12 or I, keeps the numbering.",
+                 "If #12, #13 and #14 merge first, the order is moot."):
+        assert deps(text, own=40) == [], text
+    # The alternatives of the merge order.
+    for text in ("Whichever merges first, #12 or this pull request, keeps the numbering.",
+                 "Whichever merges second depends on the renaming in #12.",
+                 "Whichever merges later depends on #12 for the renamed lemma.",
+                 "The one that merges second depends on the other: #12 or this pull request.",
+                 "If both merged after #12 lands, the numbering would clash."):
+        assert deps(text, own=40) == [], text
+    # The subject of what happens after a condition about this pull request is no prerequisite.
+    assert deps("If this pull request is held back, #12 merges before it.", own=40) == []
+    # A clause ends at a comma: a declaration before or after a conditional clause is read, and so is one
+    # with a reason or a trailing condition after it; a "should" that opens no clause is no condition.
+    assert deps("Depends on #887, unless #900 merges first.", own=40) == [887]
+    assert deps("Depends on #887, unless #900, #901 merge first.", own=40) == [887]
+    assert deps("Once #12 lands, the order is #13 → this pull request.", own=40) == [13]
+    assert deps("If the build is green, #12 must merge first.", own=40) == [12]
+    assert deps("#12 must merge first if the build is to pass.", own=40) == [12]
+    assert deps("This merges after #12, because the lemma moves there.", own=40) == [12]
+    assert deps("#12 should merge first.", own=40) == [12]
+    assert deps("This should merge after #12.", own=40) == [12]
+    assert deps("Depends on:\n- #12 (if it is not closed first)\n- #13", own=40) == [12, 13]
+
+
 def test_the_dependency_record_of_a_head(tmp_path, monkeypatch):
     cstar = {"TauCetiRoadmap/CStar/README.md": "# Roadmap: C*-algebras\n\n### 1.1 Basics\n"}
     mine = {"TauCetiRoadmap/Mine/README.md": "# Roadmap: mine\n",
