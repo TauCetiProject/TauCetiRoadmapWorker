@@ -726,9 +726,9 @@ def _cited_elsewhere(body: str, at: int, line: str, start: int, opens: int, name
 
 # What shows that a section sign cites a source all the same (`_sourced`): earlier in its sentence, an author (a
 # name, `Quill` or `Quill–Pen`, that does not open the sentence, is none of `PLAIN_WORDS` or `LOCATOR_WORDS` and
-# goes on as a citation does, with a comma, a year or `et al.`: `(Quill, §5)`, `Quill (1996), §7.4`; a name followed
-# by a word, `Koszul inputs` or `Riesz transforms`, is none), or a source's key in lower case right before it after a
-# bracket (`(teschl, §2.3`); a page locator right after its ids (`§2.3, p. 45`, `§2.3 (pp. 4–5)`). A sentence ends
+# goes on as a citation does, with a comma, a year or `et al.`: `(Quill, §5)`, `Quill (<year>), §7.4`; a name followed
+# by a word, `Nibson inputs` or `Penlow transforms`, is none), or a source's key in lower case right before it after a
+# bracket (`(quill, §2.3`); a page locator right after its ids (`§2.3, p. 45`, `§2.3 (pp. 4–5)`). A sentence ends
 # at `.`, `!`, `?` or `:` before a capital.
 AUTHOR = re.compile(r"(?<![\w.'’-])[A-Z][a-zà-ÿ]+(?:[-–][A-Z][A-Za-zà-ÿ]+)*(?=,|\s*\(?\d{4}|\s+et al\b)")
 LOCATOR_WORDS = frozenset({"theorem", "lemma", "proposition", "corollary", "definition", "section", "sections",
@@ -1289,7 +1289,8 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         return out
     ends = [len(x) - len(x.rstrip("\n")) for x in (old_readme, new_readme)]
     if abs(ends[0] - ends[1]) == 1:                                     # a final newline gone, or come, is no change
-        old_readme, new_readme = (old_readme, new_readme + "\n") if ends[0] > ends[1] else (old_readme + "\n", new_readme)
+        old_readme, new_readme = (old_readme, new_readme + "\n") if ends[0] > ends[1] \
+            else (old_readme + "\n", new_readme)
     old, new = outline(old_readme), outline(new_readme)
     a, b = old.lines, new.lines
     first_layer = min((x.start for x in old.layers if x.start >= 0), default=len(a))

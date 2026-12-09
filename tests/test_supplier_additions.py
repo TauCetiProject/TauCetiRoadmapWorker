@@ -2539,7 +2539,7 @@ REFERENCED = {
     "a key in lower case right before the sign": ("A gear train (quill, §2.6).", "2.6"),
     "a page locator after the sign": ("A gear train (§2.6, p. 45).", "2.6"),
     "a page locator in parentheses after the sign": ("A gear train in §2.6 (pp. 4–5).", "2.6"),
-    "a name used as a word": ("The Riesz transforms and the Koszul cogs of §2.6 give it.", "2.7"),
+    "a name used as a word": ("The Penlow transforms and the Nibson cogs of §2.6 give it.", "2.7"),
     "an author in an earlier sentence": ("A coil is in Quill, Lemma 3. A train is in §2.6.", "2.7"),
     "a word with a comma that opens the sentence": ("However, a train is in §2.6.", "2.7"),
     "a key in lower case with no bracket": ("Every quill, §2.6 gives a train.", "2.7"),

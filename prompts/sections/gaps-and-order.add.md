@@ -55,8 +55,8 @@ decides. The statements the design planned for suppliers: __GAPS__
    capitalised compound word, `GearTrains`), a source's key (`[Quill]`, `[Quill](#quill)`, `Quill94`)
    or a link out of the folder earlier in its sentence, list item or paragraph
    (`GearTrains gives a cog, and its §2.6 a train`), after an author earlier in its sentence (a name
-   that goes on with a comma, a year or "et al.": `(Quill, the cog lemma; and §2.6)`, `Quill (1996),
-   §2.6`; not a name used as a word, `Riesz transforms (§2.6)`), after a key in lower case right before
+   that goes on with a comma, a year or "et al.": `(Quill, the cog lemma; and §2.6)`, `Quill (<year>),
+   §2.6`; not a name used as a word, `Penlow transforms (§2.6)`), after a key in lower case right before
    it (`(quill, §2.6`), or before a page locator (`§2.6, p. 45`),
    though the check accepts a skip past any id the README writes as a token of its own (not inside a
    longer id or number: `(2.4.16)` and `14.16` do not mention `4.16`). Never skip past an id that only

@@ -635,8 +635,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     page, `[Quill](#quill)`) or of letters and a year (`Quill94`). Nor is a sign bare after an author
     earlier in its sentence (`additions._sourced`: a name, `Quill` or `Quill–Pen`, that does not open the
     sentence and goes on as a citation does, with a comma, a year or "et al.": `(Quill, the cog lemma;
-    and §2.9)`, `Quill (1996) shows in §2.9`; a name followed by a word, `Riesz transforms (§2.9)` or
-    `Koszul inputs`, is none), after a key in lower case right after a bracket (`(quill, §2.9`), or
+    and §2.9)`, `Quill (<year>) shows in §2.9`; a name followed by a word, `Penlow transforms (§2.9)`
+    or `Nibson inputs`, is none), after a key in lower case right after a bracket (`(quill, §2.9`), or
     before a page locator (`§2.9, p. 45`, `§2.9 (pp. 4–5)`); a sentence ends there at `.`, `!`, `?` or
     `:` before a capital. A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason
     to skip, and an empty layer takes its first id unless one of those says otherwise. The checker
