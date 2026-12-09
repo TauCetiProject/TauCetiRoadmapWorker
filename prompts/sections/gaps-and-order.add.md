@@ -41,12 +41,15 @@ decides. The statements the design planned for suppliers: __GAPS__
    comes `### 4.8`; after `### R07.3.19`, `### R07.3.20`; after `### E5:abstract.5`, `###
    E5:abstract.6`; when the numbering runs on across layers, as `0.1`–`0.15` in one layer and
    `0.16`–`0.39` in the next, a unit added to the first takes `0.40`). When the supplier's README, as it
-   is before your change, mentions that id (it stands there as a token of its own, outside code fences:
-   `Lemma 2.6`, `[Quill], §2.6`, a table cell `§2.6`, "the section numbers 2.6 and 2.9 are not used";
-   not inside a longer id or number, so `(2.4.16)` and `14.16` do not mention `4.16`), take the next id
-   that it does not mention (`2.7`, unless that is mentioned too), so that no old mention reads as a
-   citation of the new section; the worker takes that one too. Skip an id only so: past ids the README
-   mentions, never past one that only your own new text mentions. Never a lettered id (`2.11a`) while
+   is before your change, mentions that id as a reference to a section or numbered item (after a section
+   sign, `§2.6`, `[Quill], §2.6`, or inside a range after one, `2.7` in `§§2.6–2.8`; after a locator noun
+   such as Section, Theorem, Lemma, Example, Equation, their plurals or `Thm.`, `Lem.`, `Eq.`; or in a
+   sentence saying the number is not used), take the next id it does not so mention (`2.7`, unless that
+   is mentioned too), so that no old mention reads as a citation of the new section: that is the id the
+   worker gives. An id that only stands in the README as a bare decimal (`2.6 times`) is no reason to
+   skip, though the check accepts a skip past any id the README writes as a token of its own (not
+   inside a longer id or number: `(2.4.16)` and `14.16` do not mention `4.16`). Never skip past an id
+   that only your own new text mentions. Never a lettered id (`2.11a`) while
    the plain one is free. In a layer with no unit, when the README numbers the units of each other layer
    by that layer's identifier (`2.1`, `2.2` in `Layer 2`), the first unit is `### 3.1` in `Layer 3`. In
    a layer whose units carry no id, the new unit has none either: its title, which no heading or label
@@ -107,16 +110,17 @@ decides. The statements the design planned for suppliers: __GAPS__
    `{"additions": [{"slug": "...", "supplier": "<Supplier>", "layer": "<the layer's heading, as the
    supplier writes it, without the #s>", "group": "<in a layer of numbered groups, the group's heading
    without the #s; else leave it out>", "id": "<the id the unit carries>", "title": "<its title>"}]}`
-   (`{"additions": []}` when the package adds nothing). The unit carries the next free id of its layer
-   (or group) in the supplier on main that the supplier does not mention, and this roadmap cites
-   that id: the worker's check refuses another (an id the supplier has already would be renumbered at
-   the port, and with it every citation of the supplier's own section). Every `gaps` entry of the accepted plan has a
-   record under its slug: an addition, or a section of this roadmap (this roadmap's name as
-   `supplier`, no unit file). The worker applies each unit to the supplier as it is on main, at the
-   end of its layer and under the next free id there; at the port it does so before the port starts,
-   and makes this roadmap's citations follow an id that main has taken meanwhile. The port itself
-   edits no other roadmap's folder. An addition is the one change outside this roadmap's folder that
-   a lane writing it makes; where this brief says "nothing outside the folder", it means nothing else.
+   (`{"additions": []}` when the package adds nothing). The unit carries an id its layer (or group) in
+   the supplier on main takes, as above (the next free id there, or one past ids the supplier mentions),
+   and this roadmap cites that id: the worker's check refuses another (an id the supplier has already
+   would be renumbered at the port, and with it every citation of the supplier's own section). Every
+   `gaps` entry of the accepted plan has a record under its slug: an addition, or a section of this
+   roadmap (this roadmap's name as `supplier`, no unit file). The worker applies each unit to the
+   supplier as it is on main, at the end of its layer, under the id the unit carries when the check
+   accepts it there, else under the worker's id; at the port it does so before the port starts, and
+   makes this roadmap's citations follow an id that main has taken meanwhile. The port itself edits no
+   other roadmap's folder. An addition is the one change outside this roadmap's folder that a lane
+   writing it makes; where this brief says "nothing outside the folder", it means nothing else.
 
 The worker's checks refuse any other change in a supplier's folder, naming the line changed or
 removed, and refuse a gap anywhere in the roadmap. A finding about a gap is repaired by writing the

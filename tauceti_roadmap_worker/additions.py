@@ -56,7 +56,8 @@ no unit takes a heading one level below its own.
   unit's id with its last number, or its capital letter, raised to the first one no heading or label
   of the README opens with, prefix, separators and zero padding kept), or skips past free ids the old
   README mentions (`Mentions`: as a token of its own, outside code fences; nothing the change adds
-  makes an id mentioned); a lettered id (`2.11a`) only when the plain id after the last unit is taken.
+  makes an id mentioned; the inside of a range after a section sign, `2.9` in `§§2.8–2.10`, is mentioned
+  too); a lettered id (`2.11a`) only when the plain id after the last unit is taken.
   In a layer with no unit, of a README that numbers the units of each other layer by its identifier,
   the first id of that numbering (`first_id`: `3.1` in `Layer 3`), or no id. In a layer whose units
   carry no id it carries none, and has a title no heading or label of the README has. It has a title,
@@ -101,7 +102,9 @@ each addition as its unit, `additions/<slug>.md` (and its declarations, `additio
 a record in `additions.json` naming its slug, supplier, the layer it joins (and in a layer of groups
 the group it ends), its id and title. Records are matched by slug and title, never by id:
 `apply_addition` puts the unit at the end of its layer, or of its group, in the supplier's text as it
-is, under the first free id there that the supplier on main does not mention, and `rewrite_citations`
+is, under the id it carries when the checker takes it there (`accepted_ids`), else under the next free id
+past those the supplier on main mentions as references (`referenced_ids`: after `§` or a locator noun such
+as `Lemma`, or in a sentence saying numbers are not used), and `rewrite_citations`
 makes the consumer's citations follow (with a section sign, and an id that opens with a letter cited
 with none: `Widgets AL.0.3.8`). A unit never moves to another group. The package's check and the port use
 the same function; the package's check also holds the id a unit carries to the one it takes on main,
@@ -604,31 +607,107 @@ def first_id(o: Outline, layer: Layer) -> str:
 CAMEL = re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+")
 
 
+def _readable(text: str) -> str:
+    """A README's text without its section tags, the lines of its code fences blanked (line numbers kept)."""
+    lines = sectiontags.strip_tags(text or "").split("\n")
+    code = _code_lines(lines)
+    return "\n".join("" if k in code else line for k, line in enumerate(lines))
+
+
+# What reads as a reference to a numbered section or item before an id: a section sign (`§2.9`, `§§2.8–2.10`), or
+# one of these nouns, their plurals and usual abbreviations (`Lemma 2.32`, `Thm. 4.1`, `Equation (3.2)`).
+SECTION_SIGN = re.compile(r"§§?[ \t]*[`*_]*(?=[A-Za-z0-9])")
+LOCATOR_NOUN = re.compile(r"(?<![\w.])(?:sections?|chapters?|theorems?|propositions?|lemmata|lemmas?|corollar(?:y|ies)"
+                          r"|remarks?|definitions?|examples?|exercises?|equations?|thms?\.|props?\.|lem\.|cors?\.|rem\."
+                          r"|defs?\.|secs?\.|eqs?\.)[ \t]*\(?[ \t]*[`*_]*(?=[A-Za-z0-9])", re.IGNORECASE)
+# A sentence that says numbers are not used (`the section numbers 2.30 and 2.52 are not used`).
+NOT_USED = re.compile(r"\b(?:not used|unused|not assigned)\b", re.IGNORECASE)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z§`*(\[])|\n[ \t]*\n")
+STANDALONE = re.compile(r"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-)[A-Za-z0-9][A-Za-z0-9.:/\-]*\d[A-Za-z]?['′]?"
+                        r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])")
+
+
+def _interior(a: str, b: str) -> set[str]:
+    """The ids strictly between `a` and `b`, a short range of one numbering (`2.8`–`2.10`: 2.9); none otherwise."""
+    x, y = NUMBERED.fullmatch(a), NUMBERED.fullmatch(b)
+    if not (x and y) or x.group("suffix") or y.group("suffix") or x.group("head") != (y.group("head")
+                                                                                       or x.group("head")):
+        return set()
+    lo, hi, head = int(x.group("num")), int(y.group("num")), x.group("head")
+    return {head + str(n).zfill(_width(x.group("num"))) for n in range(lo + 1, hi)} if lo < hi <= lo + MAX_RANGE \
+        else set()
+
+
+def _list_ids(body: str, pos: int, sign: bool) -> tuple[set[str], set[str]]:
+    """(the ids of the list of ids at `pos`: `2.9`, `2.8–2.10`, `4.8 and 4.9`, `§2.1, §2.3`; the ids inside its
+    ranges, when the list follows a section sign)."""
+    ids, inner, prev, dash = set(), set(), "", False
+    while (tok := NEXT_ID.match(body, pos)) and re.search(r"\d", tok.group("id")):
+        r = RANGE.fullmatch(tok.group("id"))
+        ends = [r.group("a"), r.group("b")] if r else [tok.group("id")]
+        ids |= set(ends)
+        if sign:
+            inner |= _interior(*ends) if r else set()
+            inner |= _interior(prev, ends[0]) if dash and prev else set()
+        prev, pos = ends[-1], tok.end()
+        gap = LIST_GAP.match(body, pos)
+        if not gap or not (more := NEXT_ID.match(body, gap.end())) or not re.search(r"\d", more.group("id")):
+            break
+        dash, pos = bool(re.search("[–-]", gap.group(0))), gap.end()
+    return ids, inner
+
+
+def _references(body: str) -> tuple[set[str], set[str]]:
+    """(the ids `body` mentions as references to a numbered section or item: after a section sign, after a
+    locator noun (`LOCATOR_NOUN`), and in a sentence that says numbers are not used; the ids inside the ranges
+    after a section sign, `2.9` in `§§2.8–2.10`)."""
+    found, inner = set(), set()
+    for pattern, sign in ((SECTION_SIGN, True), (LOCATOR_NOUN, False)):
+        for m in pattern.finditer(body):
+            ids, more = _list_ids(body, m.end(), sign)
+            found |= ids
+            inner |= more
+    for sentence in SENTENCE_END.split(body):
+        if NOT_USED.search(sentence):
+            found |= {m.group(0) for m in STANDALONE.finditer(sentence)}
+    return found | inner, inner
+
+
 class Mentions:
-    """The ids a README mentions: `uid in Mentions(text)` when `uid` stands in `text` outside code fences
-    as a token of its own, not inside a longer id or number (`4.16` is mentioned by `§4.16`, `Lemma 4.16`,
-    `| 4.16 |` or "4.16 is not used", and not by `(2.4.16)`, `14.16`, `4.16.2` or `4.16a`)."""
+    """The ids a README mentions, as the checker reads them: `uid in Mentions(text)` when `uid` stands in
+    `text` outside code fences as a token of its own, not inside a longer id or number (`4.16` is mentioned
+    by `§4.16`, `Lemma 4.16`, `| 4.16 |` or "4.16 is not used", and not by `(2.4.16)`, `14.16`, `4.16.2` or
+    `4.16a`), or lies inside a range after a section sign (`2.9` in `§§2.8–2.10`): every id the worker skips
+    (`referenced_ids`) is one."""
 
     def __init__(self, text: str):
-        lines = sectiontags.strip_tags(text or "").split("\n")
-        code = _code_lines(lines)
-        self.body = "\n".join("" if k in code else line for k, line in enumerate(lines))
+        self.body = _readable(text)
+        self.inner = _references(self.body)[1]
         self.seen: dict[str, bool] = {}
 
     def __contains__(self, uid: object) -> bool:
         if not isinstance(uid, str) or not uid:
             return False
         if uid not in self.seen:
-            self.seen[uid] = re.search(rf"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-){re.escape(uid)}"
-                                       r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])", self.body) is not None
+            self.seen[uid] = uid in self.inner or re.search(
+                rf"(?<![A-Za-z0-9.:/'′])(?<![A-Za-z]-){re.escape(uid)}"
+                r"(?![A-Za-z0-9:/'′])(?!\.[A-Za-z0-9])(?!-[A-Za-z])", self.body) is not None
         return self.seen[uid]
+
+
+def referenced_ids(text: str) -> set[str]:
+    """The ids a README mentions as references to a numbered section or item (`_references`): after a section
+    sign (`§2.9`; `§§2.8–2.10` with 2.9), after a locator noun (`Lemma 2.32`, `Thm. 4.1`), or in a sentence
+    that says numbers are not used. The worker skips them when it numbers a unit (`next_ids`); a bare decimal
+    elsewhere (`1.5 times`) is no reason to."""
+    return _references(_readable(text))[0]
 
 
 def candidates(last: str, taken: Collection[str], mentioned: Collection[str], first: str = "") -> list[str]:
     """The ids a unit added after the unit `last` may carry: the next free id in its style (`next_free`;
     for a layer with no unit, `first` or the next free id after it), and each later free id while every
-    free id before it is one the README mentions (`Mentions`). The last of them, the first free id the
-    README does not mention, is the one the worker gives."""
+    free id before it is one `mentioned` holds (the checker's: `Mentions`). The last of them is the first
+    free id `mentioned` does not hold (with `referenced_ids`, the worker's id: `next_ids`)."""
     uid = next_free(last, taken) if last else (first if first not in taken else next_free(first, taken))
     out = [uid]
     while uid in mentioned and len(out) <= MAX_RANGE:
@@ -639,9 +718,9 @@ def candidates(last: str, taken: Collection[str], mentioned: Collection[str], fi
 
 def next_ids(o: Outline, layer: Layer | Group, count: int = 1, mentioned: Collection[str] = ()) -> list[str]:
     """The ids `count` new units take at the end of `layer` (a layer, or a group of one): from its last unit
-    on, each the first free id in its style that the README does not mention (`candidates`: free of every
-    id the README's headings and labels open with, and past every id `mentioned` holds); for a layer with
-    no unit, from the first id of its numbering (`first_id`); [] when its units carry no id (a new one is
+    on, each the next free id in its style past the ids `mentioned` holds (`candidates`: free of every id
+    the README's headings and labels open with; the worker passes `referenced_ids`); for a layer with no
+    unit, from the first id of its numbering (`first_id`); [] when its units carry no id (a new one is
     titled)."""
     first = first_id(o, layer) if isinstance(layer, Layer) and not layer.units else ""
     if not layer.numbered and not first:
@@ -2009,6 +2088,18 @@ def find_group(layer: Layer, group: str, uid: str = "") -> tuple[Group | None, s
     return (max(found, key=lambda g: g.start) if found else None), ""
 
 
+def accepted_ids(o: Outline, box: Layer | Group, mentioned: Collection[str]) -> list[str]:
+    """The ids the checker takes for a unit added at the end of `box` (`_numbering`): `candidates` with the
+    old README's `Mentions` (`mentioned`), and the lettered id when the plain id after the last unit is
+    taken; [] when the units there carry no id."""
+    first = first_id(o, box) if isinstance(box, Layer) and not box.units else ""
+    if not box.numbered and not first:
+        return []
+    taken, last = o.taken(), (box.units[-1].id if box.numbered else "")
+    letter = lettered(last, taken) if last else ""
+    return candidates(last, taken, mentioned, first) + ([letter] if letter else [])
+
+
 def _without_id(text: str, uid: str) -> str:
     """A unit's text with the id its first line carries taken out: the unit, whatever id it takes."""
     return text.replace(uid, "", 1) if uid else text
@@ -2016,19 +2107,20 @@ def _without_id(text: str, uid: str) -> str:
 
 def apply_addition(readme: str, layer: str, text: str, lean: str | None = None, declarations: str = "",
                    where: str = "", group: str = "", base: str | None = None) -> Applied:
-    """The supplier's README `readme` with the unit `text` added at the end of its layer `layer` (`find_layer`;
-    '' for a README with no layer), or, in a layer of numbered groups (or of flat groups), at the end of the
-    group `group` names (`find_group`; its own id tells it when `group` is ''): right after the last unit
-    there (a layer with none: after its opening text), under the next free id there when its units carry
-    ids (`next_ids`: the first free id that the supplier on main, `base` (else `readme`), does not mention;
-    for a layer with no unit, the first id of the README's numbering), the id `text` carries rewritten and
-    mapped in `ids`; `declarations` appended to `lean` (its import lines into the header). A heading at the
-    level of a group whose units end the layer (`### D7.8` after `### D7.7` holding `#### D7.7.6`) ends the
-    layer at that level (`_closing_box`). A unit of that layer with the same title and text is the unit
-    already applied: nothing changes. Refused, with nothing changed: a missing layer or group, a text that
-    opens with no heading or label, a unit of another form than the last unit there, a unit with no id
-    where the units carry ids (or one with an id where they carry none), and a text that, once inserted, is
-    not read as a unit of that layer. A unit is never put in another group than its own."""
+    """The supplier's README `readme` with the unit `text` added at the end of its layer `layer` (`find_layer`; ''
+    for a README with no layer), or, in a layer of numbered groups (or of flat groups), at the end of the group
+    `group` names (`find_group`; its own id tells it when `group` is ''): right after the last unit there (a layer
+    with none: after its opening text), and, when its units carry ids, under the id `text` carries when the
+    checker takes it there (`accepted_ids`, the supplier on main being `base`, else `readme`), else the
+    worker's (`next_ids`: the next free id past those the supplier on main mentions as references, `referenced_ids`;
+    for a layer with no unit, from the first id of the README's numbering), rewritten and mapped in `ids`;
+    `declarations` appended to `lean` (its import lines into the header). A heading at the level of a group whose
+    units end the layer (`### D7.8` after `### D7.7` holding `#### D7.7.6`) ends the layer at that level
+    (`_closing_box`). A unit of that layer with the same title and text is the unit already applied: nothing
+    changes. Refused, with nothing changed: a missing layer or group, a text that opens with no heading or label, a
+    unit of another form than the last unit there, a unit with no id where the units carry ids (or one with an id
+    where they carry none), and a text that, once inserted, is not read as a unit of that layer. A unit is never put
+    in another group than its own."""
     where = where or "the unit"
     o = outline(readme)
     lines = [line.rstrip() for line in (text or "").strip("\n").split("\n")]
@@ -2067,11 +2159,11 @@ def apply_addition(readme: str, layer: str, text: str, lean: str | None = None, 
     if problems:
         return Applied(readme, lean, None, problems=problems)
     ids = {}
-    if first.id and numbering:
-        new_id = next_ids(o, box, 1, Mentions(readme if base is None else base))[0]
-        if new_id != first.id:
-            ids[first.id] = new_id
-            lines[0] = lines[0].replace(first.id, new_id, 1)
+    known = readme if base is None else base
+    if first.id and numbering and first.id not in accepted_ids(o, box, Mentions(known)):
+        new_id = next_ids(o, box, 1, referenced_ids(known))[0]
+        ids[first.id] = new_id
+        lines[0] = lines[0].replace(first.id, new_id, 1)
     raw = readme.split("\n")
     at = box.tail
     raw[at:at] = [""] + lines + ([""] if at < len(raw) and raw[at].strip() else [])
@@ -2202,9 +2294,10 @@ def _same_title(recorded: str, found: str) -> bool:
 def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> list[str]:
     """Under the "add" mode, why a package (`pkg`, roadmap `name`) leaves a gap: a gap in its README; a
     `gaps` entry of the accepted plan with no record; a record whose unit does not apply as a supplier
-    addition to the supplier on main under `active` (`apply_package`), whose unit carries another id than
-    the one it takes there (the next free id of its layer on main: an id the supplier has already would
-    be renumbered at the port, and with it every citation of the supplier's own section), or that the
+    addition to the supplier on main under `active` (`apply_package`), whose unit carries an id the end of
+    its layer (or group) on main does not take (`accepted_ids`: the next id there, or one past ids the
+    supplier mentions; another, an id the supplier has already among them, would be renumbered at the
+    port, and with it every citation of the supplier's own section), or that the
     README does not cite (`<Supplier> §<the id its unit carries>`, or its title for a unit with no id); a
     record of a section of the roadmap itself that the README does not have (by title); a unit file no
     record names."""
@@ -2240,11 +2333,12 @@ def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> l
         leaf = r["supplier"].rsplit("/", 1)[-1]
         if uid and unit.id and uid != unit.id:
             where = (f"group `{r['group']}` of " if r.get("group") else "") + f"`{r['layer'] or 'the top level'}`"
-            problems.append(f"{RECORDS} {r['slug']}: its unit carries the id {uid}, and the next free id of "
-                            f"{where} in {r['supplier']} on main is {unit.id}"
-                            + (f" ({uid} is a section {leaf} has already)" if uid in outline(
-                                next(c.old_readme for c in carried.values() if r["slug"] in c.units)).taken() else "")
-                            + f": number the unit {unit.id} and cite `{leaf} §{unit.id}`")
+            had = uid in outline(next(c.old_readme for c in carried.values() if r["slug"] in c.units)).taken()
+            problems.append(f"{RECORDS} {r['slug']}: its unit carries the id {uid}, which the end of {where} in "
+                            f"{r['supplier']} on main does not take ("
+                            + (f"{uid} is a section {leaf} has already" if had else "it takes the next id there, or "
+                               "one past ids the supplier mentions")
+                            + f"): number the unit {unit.id}, the id the worker gives it, and cite `{leaf} §{unit.id}`")
         elif uid and not cites(readme, r["supplier"], uid):
             problems.append(f"{RECORDS} {r['slug']}: README.md does not cite `{leaf} §{uid}`")
         elif not uid and not cites_title(readme, r["supplier"], unit.title):

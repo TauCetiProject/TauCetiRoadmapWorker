@@ -1027,8 +1027,9 @@ def test_an_addition_follows_the_supplier_when_main_moves(tmp_path):
     pkg, active = package_tree(tmp_path, readme, [COG_RECORD], {"cog.md": COG, "cog.lean": COG_DECLARATION}, [COG_GAP],
                                supplier=MOVED_WIDGETS)
     assert additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active) == [
-        "additions.json cog: its unit carries the id 1.3, and the next free id of `Layer 1: Basic widgets` in Widgets "
-        "on main is 1.4 (1.3 is a section Widgets has already): number the unit 1.4 and cite `Widgets §1.4`"]
+        "additions.json cog: its unit carries the id 1.3, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (1.3 is a section Widgets has already): number the unit 1.4, the id the worker gives it, and cite "
+        "`Widgets §1.4`"]
     applied = additions.apply_addition(MOVED_WIDGETS, "Layer 1: Basic widgets", COG, WIDGETS_LEAN, COG_DECLARATION)
     assert applied.ids == {"1.3": "1.4"} and applied.unit.id == "1.4" and applied.inserted
     assert additions.supplier_addition("Clocks", MOVED_WIDGETS, applied.readme, WIDGETS_LEAN, applied.lean).ok
@@ -1691,8 +1692,9 @@ def test_a_unit_that_carries_an_id_the_supplier_has_is_refused_at_the_package_ch
     pawl = COG.replace("### 1.3 Cogs", "### 1.2 Cogs")
     pkg, active = package_tree(tmp_path, readme, [{**COG_RECORD, "id": "1.2"}], {"cog.md": pawl}, [COG_GAP])
     assert additions.package_problems(pkg, "Clocks", None, active) == [
-        "additions.json cog: its unit carries the id 1.2, and the next free id of `Layer 1: Basic widgets` in Widgets "
-        "on main is 1.3 (1.2 is a section Widgets has already): number the unit 1.3 and cite `Widgets §1.3`"]
+        "additions.json cog: its unit carries the id 1.2, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (1.2 is a section Widgets has already): number the unit 1.3, the id the worker gives it, and cite "
+        "`Widgets §1.3`"]
 
 
 def port_setup(tmp_path, monkeypatch, main: str, units: dict, records: list, readme: str = CLOCKS):
@@ -2440,8 +2442,12 @@ def test_an_id_the_old_readme_mentions_may_be_skipped_and_the_worker_skips_it():
     assert [uid for uid in ("2.6", "2.7", "2.8") if additions.supplier_addition("Clocks", LOCATED, added(uid)).ok] == \
         ["2.6", "2.7", "2.8"]
     assert "numbered 2.9, not 2.6 or 2.7 or 2.8" in additions.supplier_addition("Clocks", LOCATED, added("2.9")).problems[0]
-    applied = additions.apply_addition(LOCATED, "Layer 2: Gears", gear("2.6"))
-    assert applied.unit.id == "2.8" and applied.ids == {"2.6": "2.8"}
+    applied = additions.apply_addition(LOCATED, "Layer 2: Gears", gear("2.9"))
+    assert applied.unit.id == "2.8" and applied.ids == {"2.9": "2.8"}
+    # an id the checker takes there is kept as the unit carries it
+    for uid in ("2.6", "2.7", "2.8"):
+        kept = additions.apply_addition(LOCATED, "Layer 2: Gears", gear(uid))
+        assert kept.unit.id == uid and kept.ids == {} and kept.readme == added(uid), uid
     # a token of its own, anywhere outside code fences: not inside a longer id or number
     text = ("Section 2.30 and 2.52 are not used. | §8.17, a lift | ok |\nLemma 2.32 (2.4.16) 14.16 4.17.2 4.18a `5.13`"
             "\n```\n6.1\n```\n")
@@ -2478,6 +2484,57 @@ def test_an_id_is_skipped_only_past_ids_the_old_readme_mentions(case):
     if ok:                                       # the worker gives the same id from a wrong one
         layer = additions.outline(old).layers[0].title
         assert additions.apply_addition(old, layer, unit.replace(uid, "9.99", 1)).unit.id == uid
+
+
+# What the worker skips when it numbers a unit (`additions.referenced_ids`), after the unit 2.5: (the old README's
+# note, the id the worker gives).
+REFERENCED = {
+    "a section sign": ("See §2.6 of the gear table.", "2.7"),
+    "a locator noun": ("A gear train (Lemma 2.6).", "2.7"),
+    "an abbreviated noun": ("A gear train (Thm. 2.6).", "2.7"),
+    "a plural noun and its list": ("A gear train (Lemmas 2.6 and 2.7).", "2.8"),
+    "the inside of a range after a section sign": ("A gear train ([Quill], §§2.6–2.8).", "2.9"),
+    "a sentence saying numbers are not used": ("The numbers 2.6 and 2.7 are not used.", "2.8"),
+    "a bare decimal": ("A gear train turns 2.6 times, at most 2.7 per hour.", "2.6"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(REFERENCED))
+def test_the_worker_skips_an_id_the_old_readme_mentions_as_a_reference_only(case):
+    note, want = REFERENCED[case]
+    old = LOCATED.replace("A gear train ([Quill], §2.6, p. 3; Proposition 2.7(2)).", note).replace("Widgets §2.6", "Widgets §1.1")
+    applied = additions.apply_addition(old, "Layer 2: Gears", gear("9.9"))
+    assert applied.unit.id == want and additions.supplier_addition("Clocks", old, applied.readme).ok, applied.problems
+    assert additions.next_ids(additions.outline(old), additions.outline(old).layers[0], 1,
+                              additions.referenced_ids(old)) == [want]
+
+
+def test_an_empty_layer_whose_ids_stand_only_as_bare_decimals_takes_the_first_id():
+    old = ("## Layer 2: Gears\n\n### 2.1 Gears\n\nGears.\n\n*Needs:* Mathlib.\n\n### 2.2 Trains\n\nTrains.\n\n"
+           "*Needs:* §2.1.\n\n## Layer 3: Clocks\n\nA clock turns 3.1 times faster, at most 3.2 per hour.\n\n"
+           "## Layer 4: Dials\n\n### 4.1 Dials\n\nDials.\n\n*Needs:* §2.2.\n")
+    applied = additions.apply_addition(old, "Layer 3: Clocks", "### 3.9 Clock faces\n\nClocks.\n\n*Needs:* §2.2.\n")
+    assert applied.unit.id == "3.1" and additions.supplier_addition("Clocks", old, applied.readme).ok
+    # the checker takes the ids past those bare decimals too, and the worker keeps them as written
+    for uid in ("3.1", "3.2", "3.3"):
+        assert additions.apply_addition(old, "Layer 3: Clocks", f"### {uid} Clock faces\n\nClocks.\n\n*Needs:* §2.2.\n"
+                                        ).unit.id == uid
+
+
+@pytest.mark.parametrize("uid, ok", [("1.3", True), ("1.4", True), ("1.5", False)])
+def test_the_package_check_takes_every_id_the_checker_takes(tmp_path, uid, ok):
+    supplier = WIDGETS.replace("The trivial widget.", "The trivial widget turns 1.3 times.")
+    readme = CLOCKS.replace("Widgets §1.3", f"Widgets §{uid}")
+    pkg, active = package_tree(tmp_path, readme, [{**COG_RECORD, "id": uid}], {"cog.md": COG.replace("1.3", uid, 1)},
+                               [COG_GAP], supplier=supplier, lean=None)
+    problems = additions.package_problems(pkg, "Clocks", {"gaps": [COG_GAP]}, active)
+    assert problems == ([] if ok else [
+        f"additions.json cog: its unit carries the id {uid}, which the end of `Layer 1: Basic widgets` in Widgets on main "
+        "does not take (it takes the next id there, or one past ids the supplier mentions): number the unit 1.3, the id "
+        "the worker gives it, and cite `Widgets §1.3`"])
+    if ok:                                      # the port writes the id the package carries
+        written, _leans, ids, found = additions.write_package(pkg, "Clocks", active)
+        assert found == [] and ids == {} and f"### {uid} Cogs" in (active / "Widgets" / "README.md").read_text()
 
 
 def test_a_label_in_an_apparatus_section_takes_no_id():

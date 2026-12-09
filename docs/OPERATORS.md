@@ -584,15 +584,24 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   its last number (or its capital letter: `10C`, `10D`) raised to the first value no heading or label
   opens with, prefix, separators and zero padding kept (numbering that runs on into the next layer is
   skipped over); or a later id when every id it skips is mentioned in the README before the change.
-  An id is mentioned when it stands outside code fences as a token of its own, not inside a longer id
-  or number: after a section sign or a word, in a table, in a sentence such as "the section numbers 2.30
-  and 2.52 are not used" (`4.16` is not mentioned by `(2.4.16)` or by `14.16`); nothing the change adds
-  makes an id mentioned, and an id that is itself mentioned is no reason to refuse it.
-  `additions.apply_addition` takes the first id in sequence that is neither taken nor mentioned. A
-  lettered id (`2.11a`) is accepted only when the plain id after the last unit is taken, and otherwise
-  refused with the id to take named. In a layer with no unit, when the README numbers the units of each
-  other layer by that layer's identifier (`2.1`, `2.2` in `Layer 2`), the new unit takes the first id of
-  that numbering (`3.1` in `Layer 3`), or none. In a layer whose units carry no id, the new unit carries
+  An id is mentioned when it stands outside code fences as a token of its own, not inside a longer id or
+  number: after a section sign or a word, in a table, in a sentence such as "the section numbers 2.30
+  and 2.52 are not used", as a bare decimal (`4.16` is not mentioned by `(2.4.16)` or by `14.16`); an id
+  inside a range after a section sign is mentioned too (`2.9` in `§§2.8–2.10`). Nothing the change adds
+  makes an id mentioned, and an id that is itself mentioned is no reason to refuse it. The worker
+  (`additions.next_ids`, `additions.apply_addition`, the renumbering at the port) skips fewer: it takes
+  the next id in sequence that is not taken, past only the ids the README before the change mentions as
+  a reference to a section or numbered item (`additions.referenced_ids`): after a section sign (`§2.9`,
+  and in `§§2.8–2.10` the range's inner ids too), after a locator noun (Section, Chapter, Theorem,
+  Proposition, Lemma, Corollary, Remark, Definition, Example, Exercise, Equation, their plurals, and
+  Thm., Prop., Lem., Cor., Rem., Def., Sec., Eq.; with the list of ids after it, `Lemmas 2.6 and 2.7`),
+  or in a sentence saying numbers are not used ("not used", "unused", "not assigned"). A bare decimal
+  (`1.5 times`, `at most 1.2`) is no reason for it to skip. Every id it gives is one the checker
+  accepts, and a unit that carries an id the checker accepts there keeps it. A lettered id (`2.11a`) is
+  accepted only when the plain id after the last unit is taken, and otherwise refused with the id to
+  take named. In a layer with no unit, when the README numbers the units of each other layer by that
+  layer's identifier (`2.1`, `2.2` in `Layer 2`), the new unit takes the first id of that numbering
+  (`3.1` in `Layer 3`), or none. In a layer whose units carry no id, the new unit carries
   none and has a title no heading or label of the README has. It has a title, a statement (the rest of a
   label line counts) and a needs line: `*Needs:*`, or the labelled line the layer's own units write for
   what they rest on (`*Prerequisites:*`, `*Source and prerequisites.*`, `*Rests on:*`), compared without
@@ -664,8 +673,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   its layer in the supplier's README as it stands, or, in a layer of groups, of the group the record's
   `group` names (its heading's text or its id; when it names none, the group whose numbering the unit's
   id goes on with; a heading at the level of a group whose units end the layer, `### D7.8`, ends the
-  layer), under the first id in sequence there that is neither taken nor mentioned in the supplier's
-  README on main, and its declarations at the end of the supplier's `Suggested.lean`; a unit never
+  layer), under the id the unit carries when the checker accepts it there on main, else under the
+  worker's id there (the next id in sequence past those the supplier's README on main mentions as a
+  reference, above), and its declarations at the end of the supplier's `Suggested.lean`; a unit never
   moves to another group. It finds the layer by the
   heading's text, else, when main has reworded the heading, by its identifier (`Layer 3`, `B4.`); it
   refuses a unit of another form than the last unit there, one without an id where the units carry
@@ -673,9 +683,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   and title, never by id (a label that carries its id alone in bold, `**11.3** Title. ...`, is named by
   the phrase after it). The package's check applies every unit to the supplier on main and refuses a
   gap in the README, a planned gap without a record, a layer or group main does not have, a unit that
-  does not apply, a unit whose id is not the one it takes on main (an id the supplier has already is
-  named as such), a change that is not a supplier addition, a record whose title is not its unit's, a
-  citation missing from the README, and a unit file no record names; it elaborates each supplier
+  does not apply, a unit whose id the end of its layer (or group) on main does not accept (the next id
+  there, or one past ids the supplier mentions; an id the supplier has already is named as such), a
+  change that is not a supplier addition, a record whose title is not its unit's, a citation missing
+  from the README, and a unit file no record names; it elaborates each supplier
   `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
   its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
   are planned additions, each general, belonging to its supplier, its `section` naming the layer it
