@@ -1398,7 +1398,8 @@ def load_gate(path: Path, head: str, mode: str = "contract",
     is that of the counts kept). It is set aside (None) when such a check failed, or when `imports`
     failed beside one (that count may be the other version's rule): the review's gate then runs again,
     and a repair's record is incomplete. A record made in another `[roadmap] supplier_gaps` mode than
-    `mode` (its stamp, `config.stamped`; none: "contract") is set aside too."""
+    `mode` (its stamp, `config.stamped`; none: "contract") is set aside too: the review's gate runs
+    again, and a repair's gate runs again before its push (`repair_steps`)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -2210,12 +2211,21 @@ class PRReviewLane(Lane):
             self.refuse_moved(job, ctx, ws, head)
             self.run_repair(job, ctx, ws, report)
         new = repaired_head(ctx, job)
-        # once pushed, the kept result only words the reply: the push it checked is done
-        required = ctx.cfg.gates.require_section_check and owes(ctx, job, CONTENT_PUSH)
-        mode = self.gap_mode(job, ctx, ws)
-        gate = load_gate(ws.job_dir / REPAIR_GATE, new, mode, section_check=required)
-        if new and gate is None and load_gate(ws.job_dir / REPAIR_GATE, new, mode) is not None:
-            gate = self.regate_repair(job, ctx, ws, new)
+        # Before the push, the kept result answers to the gate as it now is: one kept while a required
+        # section check was off, or in the other `[roadmap] supplier_gaps` mode, is run again at the
+        # repaired head. Once pushed, it only words the reply (the push it checked is done), whatever
+        # it ran and in whichever mode.
+        record, pushing, mode = ws.job_dir / REPAIR_GATE, owes(ctx, job, CONTENT_PUSH), self.gap_mode(job, ctx, ws)
+        other = "add" if mode == "contract" else "contract"
+        gate = load_gate(record, new, mode, section_check=ctx.cfg.gates.require_section_check and pushing)
+        if new and gate is None:
+            elsewhere = load_gate(record, new, other)
+            if not pushing:
+                gate = elsewhere
+            elif load_gate(record, new, mode) is not None:
+                gate = self.regate_repair(job, ctx, ws, new, "did not run the section check")
+            elif elsewhere is not None:
+                gate = self.regate_repair(job, ctx, ws, new, f'were made under `[roadmap] supplier_gaps = "{other}"`')
         if not new or gate is None or not report.is_file():
             raise LaneError("the repair's record is incomplete")
         if ws.extra.get("status") == "accepted" and new != head and owes(ctx, job, CONTENT_PUSH):
@@ -2285,15 +2295,16 @@ class PRReviewLane(Lane):
             raise LaneError(f"the pull request moved from {head[:7]} to {found[:7]} before the repair started; "
                             "no repair was made (the next round reviews that head)")
 
-    def regate_repair(self, job: Job, ctx: Context, ws: Workspace, new: str) -> gates.GateResult:
+    def regate_repair(self, job: Job, ctx: Context, ws: Workspace, new: str, why: str) -> gates.GateResult:
         """The gate run again on the repaired head `new`, as `review_gate` runs it again on the head
-        reviewed: its kept result did not run the section check `[gates] require_section_check` now
-        requires. The repair is not pushed (LaneError) unless the worktree is at `new` and the gate
-        passes there, against the head the repair stands on."""
+        reviewed: its kept result `why` (did not run the section check `[gates] require_section_check`
+        now requires, or was made in the other `[roadmap] supplier_gaps` mode). The repair is not pushed
+        (LaneError) unless the worktree is at `new` and the gate passes there, in the mode now in force,
+        against the head the repair stands on."""
         wt = ws.workdir
         if gitops.git(wt, "rev-parse", "HEAD", check=False).strip() != new:
-            raise LaneError(f"the repair's kept checks at {new[:7]} did not run the section check, and the "
-                            "worktree is no longer at that head to run them again")
+            raise LaneError(f"the repair's kept checks at {new[:7]} {why}, and the worktree is no longer at that "
+                            "head to run them again")
         base = carried_onto(ctx, job) or merged_base(ctx, job) or ws.extra["head"]
         problems, gate = gate_problems(ctx, ws, job.name, board.prreview_folder(job),
                                        self.gate_options(job, ctx, ws), base=base)

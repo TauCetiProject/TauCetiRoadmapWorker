@@ -711,7 +711,9 @@ that `"contract"` never writes; under `"contract"` every stamp is ignored.
   brief rewritten after the comment was posted counts as unstamped). A review counted under
   `"contract"` stays counted. A verdict file is judged by its stamp at the intake, and a pull-request
   review's kept gate record (`gate.json`) is used again only in the mode it was made in (another is set
-  aside, and the gate runs again).
+  aside, and the gate runs again). So is the record a repair keeps at its repaired head until its push:
+  an attempt that resumes the repair in the other mode runs the gate again there, and pushes nothing if
+  it fails; once pushed, the record only words the reply.
 - A package's mode is fixed when it is accepted. The acceptance is made in `"add"` when the
   configuration is `"add"` and every accepting review was written in it (its marker's or its pinned
   brief's stamp; a worker review submitted through a pull request, its verdict file's stamp). A review

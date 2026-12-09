@@ -3846,6 +3846,77 @@ def test_a_repair_gate_kept_with_the_section_check_off_is_run_again_once_it_is_r
         assert "repair not pushed: its checks failed: build=1" in result.detail
 
 
+@needs_git
+@pytest.mark.parametrize("made,resumed,passes", [("contract", "add", True), ("contract", "add", False),
+                                                 ("add", "contract", True)])
+def test_a_repair_gate_kept_in_another_supplier_gaps_mode_is_run_again_before_the_push(
+        hub, monkeypatch, tmp_path, made, resumed, passes):  # noqa: F811
+    """A repair checked in one `[roadmap] supplier_gaps` mode, stopped before its push, and resumed after
+    the switch: its kept record is set aside for its mode (`load_gate`), so the gate runs again at the
+    repaired head in the mode now in force, and the repair is pushed only if it passes there; it is
+    not dropped as an incomplete record."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = made
+    lane = lane_for(job)
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    push_and_reply = lane_prreview.push_and_reply
+    monkeypatch.setattr(lane_prreview, "push_and_reply", stop)     # the process dies once the repair is checked
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    record = ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.REPAIR_GATE
+    new = lane_prreview.repaired_head(ctx, job)
+    assert config.stamped(json.loads(record.read_text())) == made and new != head and rh.head(905) == head
+
+    monkeypatch.setattr(lane_prreview, "push_and_reply", push_and_reply)
+    gated = []
+    failing = gates.GateResult("Foo", counts={"build": 1, "depcheck": 0, "readme-ids-missing": 0})
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append((opts.supplier_gaps, base))
+        return gates.GateResult("Foo", counts={"build": 0}) if passes else failing
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = resumed
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    assert (resumed, head) in gated and "the repair's record is incomplete" not in result.detail
+    if passes:
+        assert rh.head(905) == new and "repaired at" in result.detail
+        assert config.stamped(json.loads(record.read_text())) == resumed
+    else:
+        assert rh.head(905) == head and "repair not pushed: its checks failed: build=1" in result.detail
+
+
+@needs_git
+def test_a_repair_gate_kept_in_another_supplier_gaps_mode_words_the_reply_once_pushed(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    """Stopped after its push and resumed after a switch of `[roadmap] supplier_gaps`: the kept record
+    only words the reply (the push it checked is done), in whatever mode it was made."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    rh.fail("/issues/905/comments", None, "crash")             # the reply is posted, then the process dies
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    new = rh.head(905)
+    assert "content-push" in lane_base.read_pending(ctx, job)["done"] and new != head
+
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = "add"
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    assert "repaired at" in result.detail and "record is incomplete" not in result.detail
+    assert rh.head(905) == new and len(rh.comments[905]) == 2
+
+
 # --- a repair is carried onto a head that moved outside its folder -------------------------------------------
 #
 # 2026-11-10: the three roadmap folders of one pull request were reviewed in parallel. The first repair's
