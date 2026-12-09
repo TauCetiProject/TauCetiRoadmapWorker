@@ -4,7 +4,9 @@ A lease is the TauCetiTools format (TauCetiWorker `scripts/claim.sh`): a custom 
 `refs/tauceti-claims/<key>` in a repository every worker can push to, pointing at an orphan commit
 whose message is a JSON lease. Acquire, renew, takeover and release are all one atomic primitive,
 `git push --force-with-lease=<ref>:<expected>`: an empty expectation is create-only, an oid is a
-compare-and-swap, so races have exactly one winner and an expired lease never blocks anyone.
+compare-and-swap, so races have exactly one winner and an expired lease never blocks anyone. A lease
+that cannot be read blocks as a live one does, until the run has seen it unchanged for longer than a
+lease of its key lives (`Claims.acquire`).
 
 Keys used by this project (all under `roadmap/<project>/`):
 
@@ -33,7 +35,7 @@ import socket
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 NS = "refs/tauceti-claims"
@@ -148,6 +150,9 @@ class Claims:
     project: str
     dry_run: bool = False
     last_push_error: str = ""      # git's words for the last refused lease push (diagnostics only)
+    clock: object = time.monotonic  # this run's own clock, by which it waits out a lease it cannot read
+    unread: dict = field(default_factory=dict)      # ref -> (the oid whose lease could not be read, first seen at)
+    replaced: dict = field(default_factory=dict)    # key -> the lease the last acquisition of it replaced, or None
 
     # -- plumbing (git, with gh as the credential helper so no global setup is needed) --
     def _git(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -179,6 +184,8 @@ class Claims:
         return self._remote(ref) or ""
 
     def lease_at(self, oid: str, ref: str) -> dict | None:
+        """The lease the commit `oid` holds (fetched from `ref` when it is not here yet); None when the
+        commit cannot be read or holds no lease."""
         if self._git("cat-file", "-e", oid).returncode != 0:
             self._git("fetch", "-q", "--no-tags", "origin", ref)
         out = self._git("cat-file", "commit", oid)
@@ -186,9 +193,10 @@ class Claims:
             return None
         message = out.stdout.split("\n\n", 1)[1] if "\n\n" in out.stdout else ""
         try:
-            return json.loads(message)
+            lease = json.loads(message)
         except ValueError:
             return None
+        return lease if isinstance(lease, dict) else None
 
     def _build(self, payload: dict) -> str:
         tree = self._git("hash-object", "-t", "tree", "-w", "--stdin", stdin="").stdout.strip()
@@ -231,18 +239,47 @@ class Claims:
         return HELD
 
     # -- the lease protocol --
-    def acquire(self, key: str, ttl: int = JOB_TTL, extra: dict | None = None) -> int:
-        """0 acquired (or renewed our own) · 1 held by another · 2 error (proceed unclaimed, fail-open)."""
+    def acquire(self, key: str, ttl: int = JOB_TTL, extra: dict | None = None, longest: int = 0) -> int:
+        """0 acquired (or renewed our own) · 1 held by another · 2 error (proceed unclaimed, fail-open).
+
+        A ref whose lease cannot be read (its commit could not be fetched, or holds no lease) is held,
+        neither free nor expired: a holder whose lease this run cannot read may be alive. So is one that
+        another run's push took between this run's read and its own push, when that run's lease cannot be
+        read either (`_after_refused_push` says ERROR then: the ref moved). Only a run that
+        has seen that same oid unreadable for longer than `longest` seconds (`ttl` when 0: the longest
+        lifetime a lease of `key` has), on its own clock (`clock`) from its first failed read, takes it:
+        a live holder renews, which writes another oid and starts the wait again, so the lease of that
+        oid has run out by then. `replaced`: key -> the lease the acquisition replaced (None: no ref, or
+        one whose lease could not be read), which carries what the release before it left (`release`'s
+        `record`)."""
         try:
             self.ensure_repo()
             ref, now = self._ref(key), int(time.time())
             cur = self.remote_oid(ref)
-            if cur and held_by_other(self.lease_at(cur, ref), self.owner, now):
+            lease = self.lease_at(cur, ref) if cur else None
+            if cur and lease is None and not self._outwaited(ref, cur, longest or ttl):
+                return HELD
+            self.unread.pop(ref, None)
+            if cur and held_by_other(lease, self.owner, now):
                 return HELD
             new = self._build(lease_payload(key, self.owner, self.operator, self.project, ttl, now, extra=extra))
-            return self._push_cas(ref, cur, new)
+            status = self._push_cas(ref, cur, new)
+            if status == ACQUIRED:
+                self.replaced[key] = lease
+            elif status == ERROR and self._remote(ref) not in (None, cur):
+                return HELD         # (another run's push won, and its lease could not be read: held, as above)
+            return status
         except (OSError, subprocess.SubprocessError):
             return ERROR
+
+    def _outwaited(self, ref: str, oid: str, longest: int) -> bool:
+        """Whether this run has seen `oid` at `ref`, its lease unreadable, for longer than `longest`
+        seconds by its own clock; a first sight of it (or of another oid) starts the count."""
+        at, seen = self.clock(), self.unread.get(ref)
+        if seen is None or seen[0] != oid:
+            self.unread[ref] = (oid, at)
+            return False
+        return at - seen[1] > longest
 
     def renew(self, key: str, ttl: int = JOB_TTL) -> int:
         """0 renewed (its acquisition time kept) · 1 lost (the lease is gone, or another owner's) ·
@@ -267,19 +304,26 @@ class Claims:
         except (OSError, subprocess.SubprocessError):
             return ERROR
 
-    def release(self, key: str, force: bool = False, expect: str | None = None) -> None:
+    def release(self, key: str, force: bool = False, expect: str | None = None, record: dict | None = None) -> None:
         """Delete our own lease (`force`: whoever holds it, as the board does for a job it closes).
         `expect`: only while its ref still holds that oid (the lease a listing gave, not one written
-        since)."""
+        since); with `force` as well, whatever that commit holds, a lease or not, since the oid names it.
+        `record`: the ref is not deleted but given a lease that has expired (`expires_at` 0) and carries
+        `handed_over: record`, which the next acquisition of the key replaces and keeps (`replaced`)."""
         try:
             self.ensure_repo()
             ref = self._ref(key)
             cur = self.remote_oid(ref)
             if expect is not None and cur != expect:
                 return
+            if force and expect is not None and cur and record is None:
+                if not self.dry_run:
+                    self._git("push", f"--force-with-lease={ref}:{cur}", "origin", f":{ref}")
+                return
             lease = self.lease_at(cur, ref) if cur else None
             if lease and (force or lease.get("owner") == self.owner) and not self.dry_run:
-                self._git("push", f"--force-with-lease={ref}:{cur}", "origin", f":{ref}")
+                new = "" if record is None else self._build({**lease, "expires_at": 0, "handed_over": record})
+                self._git("push", f"--force-with-lease={ref}:{cur}", "origin", f"{new}:{ref}")
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -365,7 +409,10 @@ class Heartbeat:
     failed, and taking a lease is fail-open) tries to take the lease at every beat instead, and has
     lost it once another owner holds it. With no claims (a dry run) it guards nothing. `since`: when
     the lease was taken (read ahead of the push that took it), from which its first lifetime counts;
-    the time the heartbeat is made when not given."""
+    the time the heartbeat is made when not given. A renewal's lifetime counts from the whole second
+    read ahead of it (`beat`), which is never later than the time the renewal writes into the lease
+    (`Claims.renew`: `int(time.time())`, read after it), so the fence closes no later than the lease
+    it renewed runs out."""
 
     def __init__(self, claims: Claims | None, key: str, ttl: int, every: float, *, held: bool = True, gh=None,
                  log=None, clock=time.time, since: float | None = None):
@@ -382,7 +429,7 @@ class Heartbeat:
         """One renewal of the lease (an attempt to take it, while unclaimed)."""
         if self.lost or self.claims is None:
             return
-        start = self.clock()
+        start = int(self.clock())       # (the lease counts from a whole second: see the class docstring)
         status = self.claims.renew(self.key, self.ttl) if self.held else self.claims.acquire(self.key, self.ttl)
         if status == ACQUIRED:
             self.held, self.expires = True, start + self.ttl

@@ -36,6 +36,7 @@ import datetime as dt
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import time
@@ -64,7 +65,7 @@ from . import (
 )
 from .board import Job, Outcome
 from .config import STAMP, adds_to_suppliers, ignored_logins, stamped
-from .gh import GHError, transient
+from .gh import GHError, GHHalt, GHRateLimited, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
 from .lanes.report import report_problems, section, verdict_of
@@ -1450,7 +1451,9 @@ def reviews_key(project: str) -> str:
 
 
 def held_line(lock, key: str, what: str) -> str:
-    lease = lock.read(key) or {}
+    lease = lock.read(key)
+    if not lease:
+        return f"{what} already running (its lease could not be read)"
     since = dt.datetime.fromtimestamp(int(lease.get("acquired_at", 0) or 0), dt.UTC)
     return f"{what} already running ({lease.get('owner', '?')}, since {since:%Y-%m-%d %H:%M:%SZ})"
 
@@ -1460,9 +1463,11 @@ def take_reviews_lock(lock, project: str, ttl: int = LOCK_TTL) -> tuple[int, str
     reviews (`sync_pr_reviews`: the review label, superseded rounds, new rounds) holds it, so that
     step runs once at a time while a `board sync` that finds the board held by a long intake still
     runs it. (The acquisition's `claims` status, line to log), as `take_lock`. `ttl`: the lifetime of
-    the lease (`SINGLE_TTL` for a run for one pull request)."""
+    the lease (`SINGLE_TTL` for a run for one pull request). A lease that cannot be read is held
+    (`claims.Claims.acquire`) until this run has seen it unchanged for longer than the longest lease
+    of the lock lives (`LOCK_TTL`, a full pass's), whatever `ttl` is."""
     key = reviews_key(project)
-    status = lock.acquire(key, ttl)
+    status = lock.acquire(key, ttl, longest=max(ttl, LOCK_TTL))
     if status == claims.HELD:
         return status, held_line(lock, key, "pull-request reviews") + "; left to that run"
     if status == claims.ERROR:
@@ -1475,8 +1480,9 @@ def holding(lock, key: str, ttl: int, every: float, gh=None, log=None, since: fl
     """The lease `key`, which this run holds, renewed for the length of the block (`claims.Heartbeat`).
     Its fence is added to the one `gh` has (in a full `board sync`, the board lock's) instead of taking
     its place: once either lease is lost, every write of `gh` raises. `since`: the time (`time.time`,
-    whole seconds) read ahead of the push that took the lease, from which its lifetime counts, so that
-    the fence never outlives the lease."""
+    whole seconds) read ahead of the push that took the lease, from which its first lifetime counts;
+    each renewal's counts from the whole second read ahead of it (`claims.Heartbeat`). So the fence
+    never outlives the lease by this host's clock."""
     beat = claims.Heartbeat(lock, key, ttl, every, log=log, since=since)
     outer = getattr(gh, "fence", None)
 
@@ -1501,8 +1507,9 @@ def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list
     pull request holds (`single_pr_holder`) is waited for, at most `SINGLE_HOLD` seconds: that run does
     the step for its own pull request only. The loss of the reviews lock stops this step alone
     (`stopped: ...`), the board lock's the whole run. The lines of what the pass did are kept when it
-    stops, and printed when it raises. A lock taken after waiting for another run's is held `SETTLE`
-    seconds before the board is read (`sync_pr_reviews`'s `settle`)."""
+    stops, and printed when it raises. The board is read once what is left of `SETTLE` since the last
+    rounds the previous holder filed has passed (`settle_for`), and the lock is given up with the record
+    of this run's (`hand_over`)."""
     project = ctx.cfg.project.name
     start, waited = clock(), False
     while True:
@@ -1516,9 +1523,10 @@ def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list
         return [line]
     out: list[str] = []
     beat = None
+    record, taken, filed = handed_over(lock, project), time.monotonic(), {}
     try:
         with holding(lock, reviews_key(project), LOCK_TTL, LOCK_RENEW, gh=ctx.gh, log=print, since=since) as beat:
-            sync_pr_reviews(ctx, lock=lock, out=out, settle=SETTLE if waited else 0.0)
+            sync_pr_reviews(ctx, lock=lock, out=out, settle=settle_for(record, waited), last_filed=filed)
     except claims.LeaseLost as exc:
         if beat is None or not beat.lost:
             for done in out:
@@ -1530,7 +1538,7 @@ def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list
             print(done)
         raise
     finally:
-        lock.release(reviews_key(project))
+        give_up(lock, project, record, filed, taken)
     return out
 
 
@@ -1544,9 +1552,70 @@ SINGLE_HOLD = 300       # seconds a full pass waits for such a run that holds th
 TURN_POLL = 5.0         # seconds between two looks of a run that waits (and of a full pass that waits for one)
 TURN_CHECK = 60.0       # seconds between two looks of a full pass for the runs that wait
 PASS_SLICE = 15         # pull requests in a slice of a pass when `[board] graphql_batch` is 0
-SETTLE = 30.0           # seconds a run that took the reviews lock after waiting for another run's lets pass
-                        # before it reads the board, whose listing may not show that run's last rounds yet
+SETTLE = 30.0           # seconds that pass between the filing of a round and a read of the board by the next
+                        # holder of the reviews lock, whose listing may not show that round yet (`settle_for`)
 SINGLE_OWNER = re.compile(r" for #(\d+)$")
+
+
+def handed_over(lock, project: str) -> dict[str, float] | None:
+    """The record the run that held the reviews lock last left in it when it gave it up (`hand_over`),
+    from the lease this run's acquisition replaced (`claims.Claims.replaced`): the name of a round
+    (`PRREVIEW-<Leaf>~N`'s leaf) -> the seconds that had passed, when that run gave the lock up, since
+    it or a run before it filed a round of that name, for the names filed less than `SETTLE` seconds
+    before; '' for a round of any name. None when there is none: the ref was absent, or held a lease
+    that ran out or could not be read (its holder stopped without giving the lock up), or a record
+    that cannot be read."""
+    lease = lock.replaced.get(reviews_key(project))
+    record = lease.get("handed_over") if isinstance(lease, dict) else None
+    if not isinstance(record, dict):
+        return None
+    try:
+        ages = {str(leaf): float(age) for leaf, age in record.items()}
+    except (TypeError, ValueError):
+        return None
+    return ages if all(0.0 <= age < float("inf") for age in ages.values()) else None
+
+
+def settle_for(record: dict[str, float] | None, waited: bool) -> float | dict[str, float]:
+    """The `settle` of the step of a run that took the reviews lock (`sync_pr_reviews`): with a record
+    handed over (`handed_over`), what is left of `SETTLE` for each name of a round in it, nothing for the
+    others; with none, `SETTLE` for every name when the run waited for another run's lock (its last
+    try found the lock held), else nothing."""
+    if record is None:
+        return SETTLE if waited else 0.0
+    return {leaf: SETTLE - age for leaf, age in sorted(record.items()) if age < SETTLE} or 0.0
+
+
+def hand_over(record: dict[str, float] | None, last_filed: dict[str, float | None], held: float,
+              now: float) -> dict[str, float]:
+    """The record a run leaves in the reviews lock when it gives it up (`handed_over` reads it): for each
+    name of a round filed less than `SETTLE` seconds ago as far as this run can tell, the seconds since.
+    Its own rounds (`last_filed`: name -> when, by `time.monotonic`, the creation of the last round of
+    that name answered; None, a creation that did not answer, counts as made at the hand-over); those
+    of the record it took over, older by the `held` seconds it held the lock (the time between the
+    hand-over and its acquisition is not counted, so a record never makes a round look older than it
+    is); with none taken over, the rounds of any name ('') filed up to the moment it took the lock, which
+    it cannot see."""
+    ages = {leaf: age + held for leaf, age in (record if record is not None else {"": 0.0}).items()}
+    for leaf, at in last_filed.items():
+        ages[leaf] = min(ages.get(leaf, SETTLE), 0.0 if at is None else max(0.0, now - at))
+    return {leaf: int(age * 1000) / 1000 for leaf, age in sorted(ages.items()) if age < SETTLE}
+
+
+def give_up(lock, project: str, record: dict[str, float] | None, last_filed: dict[str, float | None],
+            taken: float) -> None:
+    """Gives the reviews lock up, leaving in it the record of the rounds filed lately (`hand_over`;
+    `taken`: when, by `time.monotonic`, this run took the lock). The lease that carries it has expired,
+    so the lock is free; only this run's own lease is so replaced (`claims.Claims.release`)."""
+    now = time.monotonic()
+    lock.release(reviews_key(project), record=hand_over(record, last_filed, now - taken, now))
+
+
+def ask_for_turn(lock, key: str, ttl: int) -> int:
+    """Writes the request `key` of a run for one pull request (`turn_key`), with a token of its own, so
+    that a request written again within the same second never has the oid of one a pass listed and
+    answered before (`sync_pr_reviews` deletes a request by that oid)."""
+    return lock.acquire(key, ttl, extra={"request": secrets.token_hex(8)})
 
 
 def turn_prefix(project: str) -> str:
@@ -3353,7 +3422,9 @@ def pass_order(ctx, listed: list[dict], filed: dict[int, dict], jobs: list[Job],
     return due + [e for e in ordered if int(e["pr"]) not in taken]
 
 
-def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None, settle: float = 0.0) -> list[str]:
+def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
+                    settle: float | dict[str, float] = 0.0, last_filed: dict[str, float | None] | None = None
+                    ) -> list[str]:
     """`board sync`, with `[prreview] enabled`: the AI review of every roadmap folder an open pull
     request of the content repository adds or edits, whoever opened it, drafts included.
 
@@ -3418,13 +3489,15 @@ def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
     Order. A pass takes the pull requests in the order of `pass_order`: those whose rounds are due
     (`rounds_due`: what the filing rule may file or close, on what the board says), the most recently
     pushed first, then those whose label alone is read again, oldest first. It reads the listing, the
-    board and the verdicts at its start, then finishes the pull requests in slices of `[board]
-    graphql_batch` (`PASS_SLICE` when that is 0), one after another: a slice's batch read
-    (`prbatch.PullReader`), its superseded rounds closed, its labels set, its rounds filed. The rounds
-    of pull requests the listing does not show (closed) are closed, the aggregates labelled and the
-    checks of accepted texts filed after the last slice. Lines are appended to `out` (the caller's
-    list, when given) as they come, so that a caller keeps those of the slices done when a later one
-    raises.
+    board and the verdicts at its start, and closes the rounds of the pull requests the listing does not
+    show (closed), so that a pass cut off later has closed them; then it finishes the pull requests in
+    slices of `[board] graphql_batch` (`PASS_SLICE` when that is 0), one after another: a slice's batch
+    read (`prbatch.PullReader`), its superseded rounds closed, its labels set, its rounds filed. The
+    aggregates are labelled and the checks of accepted texts filed after the last slice; the pull requests
+    due a check are read again first, in one batch, and one whose head moved since its slice was read, or
+    that was closed or cannot be read, gets no check (`#N: text not checked (...)`). Lines are appended
+    to `out` (the caller's list, when given) as they come, so that a caller keeps those of the slices
+    done when a later one raises.
 
     The invariant: no round is filed or closed, and no label set or removed, for a pull request unless
     this run, holding the reviews lock continuously since, has read that pull request's head, its review
@@ -3446,10 +3519,15 @@ def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
       someone else, closed), or that could not be read, is left to the next run (`#N: left to the
       next run (...)`) and is undecided for its aggregates. So no pull request is decided on the
       listing's head: a push made before its slice is read changes no decision of the pass.
-    - A run that took the lock after waiting for another run's (its last try found the lock held)
-      reads the board no earlier than `settle` seconds after its step starts (`SETTLE`): the board's
-      listing may not show the last rounds that run filed yet, and a round it does not show would be
-      filed again under the same id.
+    - A round is numbered by its name (`next_review_round`), and the board's listing may not show the
+      last rounds the previous holder of the lock filed yet: one it does not show would be filed again
+      under the same id. So the board is read no earlier than `settle` after the step starts: seconds,
+      or name -> seconds ('' for every name), what is left of `SETTLE` since the last round of that
+      name was filed, as the previous holder handed it over (`settle_for`); the step's own rounds are
+      recorded in `last_filed` for the record the caller leaves when it gives the lock up
+      (`hand_over`). A pass waits for every name before its listing; a run for one pull request waits
+      for '' before it reads its pull request, and for the names of that pull request's folders once
+      it has read them, and then reads it again: it never decides on a read made before a wait.
     - The step done for a run that asked (`serve`, below) reads that pull request by its number and the
       board again, in the same tenure and after the request was listed; the rounds it files count for
       the numbering of the pass's next ones, and the pass leaves that pull request alone afterwards,
@@ -3468,27 +3546,45 @@ def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
     the numbering of the next, and it is undecided for its aggregates. A request for an aggregate is
     answered with no step of its own (`#N: not handled alone (...); the request answered`): the pass
     labels the aggregate after its members. A request is deleted by the oid the listing gave it, so a
-    request written again meanwhile stands for a step of its own. A request whose step fails (GitHub
-    did not answer, any other error, or a label write of the step was refused or failed) stays for its
-    run, which takes the lock itself once it is free and does the step with its own token, and is not
-    tried again in that pass; one that has expired by then (its run has stopped waiting) is deleted."""
+    request written again meanwhile stands for a step of its own (`ask_for_turn` gives each request an oid
+    of its own). A request whose step fails (GitHub did not answer, any other error, or a label write of
+    the step was refused or failed), or whose step left its pull request to the next run (it moved
+    since it was read, or could not be read again), stays for its run, which takes the lock itself once
+    it is free and does the step with its own token, and is not tried again in that pass; one that has
+    expired by then (its run has stopped waiting) is deleted. The loss of the lock, and GitHub refusing
+    the account or its rate limit spent (`GHHalt`, `GHRateLimited`), stop the pass as they stop any
+    step."""
     out = [] if out is None else out
     if ctx.cfg.prreview.enabled:
-        _pr_reviews(ctx, out, only, lock, settle=settle)
+        _pr_reviews(ctx, out, only, lock, settle=settle, last_filed=last_filed)
     return out
 
 
 def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = None,
-                settle: float = 0.0) -> tuple[list[Job], list[Job], list[str]] | None:
+                settle: float | dict[str, float] = 0.0, last_filed: dict[str, float | None] | None = None
+                ) -> tuple[list[Job], list[Job], list[str], set[int]] | None:
     """The step of `sync_pr_reviews`, its lines appended to `out`. Returns (the PRREVIEW jobs as the step
-    leaves them, those it filed, why each label write it could not make failed), None when it read no
-    board. `known`: for the step done for a run that asked (`serve`), the rounds the pass it is done in
-    filed, which a listing may not show yet: they count with those of its read of the board. `settle`:
-    seconds from the start of the step before which the board is not read (`SETTLE`)."""
+    leaves them, those it filed, why each label write it could not make failed, the pull requests it left
+    to the next run), None when it read no board. `known`: for the step done for a run that asked
+    (`serve`), the rounds the pass it is done in filed, which a listing may not show yet: they count with
+    those of its read of the board. `settle`: how long from the start of the step the board is not read,
+    for every name of a round or by name (`sync_pr_reviews`); `last_filed`: name -> when the creation of
+    the step's last round of that name answered (`hand_over`)."""
     cfg = ctx.cfg
     p = cfg.prreview
     repo, batch, pr_of = cfg.repositories.content, cfg.board.graphql_batch, review_pr
-    settled_at = time.monotonic() + settle
+    begun = time.monotonic()
+    until = {leaf: begun + max(0.0, left) for leaf, left in (settle.items() if isinstance(settle, dict)
+                                                              else (("", settle),))}
+
+    def wait_settle(leaves=None) -> bool:
+        """Sleeps until `settle` has passed for the rounds named `leaves` (every name when None, '' alone
+        when empty, '' standing for every name); True when it slept."""
+        pause = max((at for leaf, at in until.items() if leaves is None or leaf == "" or leaf in leaves),
+                    default=0.0) - time.monotonic()
+        if pause > 0:
+            time.sleep(pause)
+        return pause > 0
     reviews: list[Job] = []
     filed: list[Job] = []           # the rounds this step filed, and those filed for the runs that asked
     unlabelled: list[str] = []      # why each label write this step could not make failed
@@ -3522,16 +3618,17 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             elif pending:
                 why = ""
                 try:
-                    done = _pr_reviews(ctx, out, number, None, known=list(filed),
-                                       settle=max(0.0, settled_at - time.monotonic()))
-                except claims.LeaseLost:
+                    now = time.monotonic()
+                    done = _pr_reviews(ctx, out, number, None, known=list(filed), last_filed=last_filed,
+                                       settle={leaf: max(0.0, at - now) for leaf, at in until.items()})
+                except (claims.LeaseLost, GHHalt, GHRateLimited):
                     raise
                 except Exception as exc:  # noqa: BLE001 - any error: the pass goes on, the request stays for its run
                     done = None
                     why = (("GitHub did not answer: " if isinstance(exc, GHError) else f"{type(exc).__name__}: ")
                            + (str(exc).splitlines() or [""])[0][:160])
                 if done is not None:
-                    jobs, new, refused = done
+                    jobs, new, refused, left_it = done
                     filed.extend(new)        # (they count for this pass's read of the board too, below)
                     ids = {j.id for j in reviews}
                     reviews[:] = sorted([j for j in reviews if pr_of(j) != number]
@@ -3539,13 +3636,15 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                                         key=lambda j: j.number or 0)
                     if refused:
                         why = f"its label could not be written: {refused[0]}"
+                    elif number in left_it:
+                        why = "the step left it to the next run"
                 if not why:
                     served.add(number)
                     answered.update(listed_now)
                     out.append(f"#{number}: done for the run that asked for it")
                 else:
                     if done is not None:
-                        served.add(number)   # (its step is done but for the label, which its run writes)
+                        served.add(number)   # (what this pass decided of it rests on an older read than its step's)
                     failed.update(pending)
                     out.append(f"#{number}: not done for the run that asked for it ({why}); left to that run")
                     now = int(time.time())
@@ -3558,15 +3657,16 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                 lock.release(key, force=True, expect=oid)
 
     serve()
+    if only and only in set(p.aggregate_prs):
+        out.append(f"#{only}: not handled alone (an aggregate: its label follows its members, which a full "
+                   "pass reads)")
+        return None
+    # The board is read once `settle` has passed (`sync_pr_reviews`): a pass waits for every name ahead of its
+    # listing; a run for one pull request for '' ahead of its read, and for its folders' names after it.
+    wait_settle(() if only else None)
+    aggregates: list[dict] = []
     if only:
-        if only in set(p.aggregate_prs):
-            out.append(f"#{only}: not handled alone (an aggregate: its label follows its members, which a full "
-                       "pass reads)")
-            return None
         listed = openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True, numbers=[only])
-        aggregates: list[dict] = []
-        if not listed:
-            out.append(f"#{only}: not among the open roadmap pull requests")
     else:
         listed = sorted(openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True),
                         key=lambda x: int(x["pr"]))
@@ -3574,15 +3674,17 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         # and their label follows the members (below, once this run has decided the members' labels).
         aggregates = [x for x in listed if int(x["pr"]) in set(p.aggregate_prs)]
         listed = [x for x in listed if int(x["pr"]) not in set(p.aggregate_prs)]
-    live = {int(x["pr"]): x for x in listed}
     on_main = openroadmaps.readme_folders(ctx.gh, repo, cfg.project.branch, cfg.roadmap.active_dir) if listed else set()
     plans = {int(x["pr"]): review_plan(x, cfg, on_main) for x in listed}
+    while only and wait_settle({folder.rsplit("/", 1)[-1] for folders, _why in plans.values() for folder in folders}):
+        # (no decision rests on a read made before a wait: the pull request is read again after it)
+        listed = openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True, numbers=[only])
+        plans = {int(x["pr"]): review_plan(x, cfg, on_main) for x in listed}
+    if only and not listed:
+        out.append(f"#{only}: not among the open roadmap pull requests")
+    live = {int(x["pr"]): x for x in listed}
     # The board's rounds, and those filed in this run that its read may not show yet (`known`, and those
-    # filed for the runs that asked ahead of this read): they count for the numbering of the next ones. A run
-    # that took the lock from another run reads them once `settle` has passed (`SETTLE`).
-    pause = settled_at - time.monotonic()
-    if pause > 0:
-        time.sleep(pause)
+    # filed for the runs that asked ahead of this read): they count for the numbering of the next ones.
     found = ctx.board.kind_jobs("prreview")
     ids = {j.id for j in found}
     for job in [*(known or []), *filed]:
@@ -3779,6 +3881,22 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         moved.add(number)
         out.append(f"#{number}: left to the next run ({why} since this run listed it)")
         return False
+
+    def still_at(reader: prbatch.PullReader, number: int, head: str) -> bool:
+        """Whether a read of #number made at this point (`PullReader.current`) finds it open at `head`; else
+        says why its text is not checked."""
+        try:
+            pull, failure = reader.current(number), "GitHub gave nothing"
+        except GHError as exc:
+            pull, failure = {}, str(exc).splitlines()[0][:160]
+        now_at = str(((pull or {}).get("head") or {}).get("sha") or "")
+        why = ("" if pull and pull.get("state") == "open" and now_at == head
+               else f"it could not be read again: {failure}" if not pull
+               else "it was closed since its slice was read" if pull.get("state") != "open"
+               else f"its head moved to {now_at[:7]} since its slice was read")
+        if why:
+            out.append(f"#{number}: text not checked ({why})")
+        return not why
 
     def errors_at(number: int, author: str) -> str | None:
         """`errors_hold` of #number: '' or why a review keeps the label off; None when it is not known."""
@@ -4015,7 +4133,11 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                 inputs["not_worker"] = worker
         job = board.new_job(board.make_id("prreview", leaf, next_review_round(reviews, leaf)), inputs=inputs,
                             **pinned)
+        if last_filed is not None:
+            last_filed[leaf] = None      # (a creation that does not answer counts as made when the lock is given up)
         issue = ctx.board.create(job)
+        if last_filed is not None:
+            last_filed[leaf] = time.monotonic()
         job.number, job.state = issue, "available"
         reviews.append(job)
         filed.append(job)
@@ -4155,6 +4277,28 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                        answered=max(same, key=round_key).id if same and (dispute or text_round) else "",
                        final=after_pass)
 
+    # The untaken rounds of the pull requests the listing does not show (closed, or touching no roadmap
+    # folder), ahead of the slices: a pass cut off in a slice has closed them.
+    gone = [j for j in reviews if j.state == "available" and pr_of(j) not in live and pr_of(j) not in served
+            and (not only or pr_of(j) == only)]
+    unlisted = prbatch.PullReader(ctx.gh, repo, {pr_of(j) for j in gone}, batch)
+    for job in gone:
+        number = pr_of(job)
+        try:
+            data = unlisted.pull(number)
+        except GHError as exc:
+            out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
+            continue
+        head, state = (data.get("head") or {}).get("sha", ""), data.get("state") or "?"
+        if state != "open":
+            note = f"Closed: #{number} is closed"
+        elif head != job.inputs.get("head"):
+            note = f"Superseded: #{number} is at {head[:7]}"
+        else:
+            continue
+        if supersede(ctx, job, note):
+            out.append(f"#{number}: {job.id} superseded")
+
     # The slices of the pass, the pull requests whose rounds are due first (`pass_order`).
     order = pass_order(ctx, listed, {int(e["pr"]): files_rounds(e) for e in listed}, reviews, texts)
     for part in prbatch.chunks(order, batch if batch > 0 else PASS_SLICE):
@@ -4177,28 +4321,6 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
     left = served | moved
     undecided.update(left)
     accepted_prs.difference_update(left)
-
-    # The untaken rounds of the pull requests the listing does not show: closed, or touching no roadmap
-    # folder.
-    gone = [j for j in reviews if j.state == "available" and pr_of(j) not in live and pr_of(j) not in served
-            and (not only or pr_of(j) == only)]
-    unlisted = prbatch.PullReader(ctx.gh, repo, {pr_of(j) for j in gone}, batch)
-    for job in gone:
-        number = pr_of(job)
-        try:
-            data = unlisted.pull(number)
-        except GHError as exc:
-            out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
-            continue
-        head, state = (data.get("head") or {}).get("sha", ""), data.get("state") or "?"
-        if state != "open":
-            note = f"Closed: #{number} is closed"
-        elif head != job.inputs.get("head"):
-            note = f"Superseded: #{number} is at {head[:7]}"
-        else:
-            continue
-        if supersede(ctx, job, note):
-            out.append(f"#{number}: {job.id} superseded")
 
     # Aggregate pull requests (`[prreview] aggregate_prs`): the label is on exactly when every roadmap folder
     # the aggregate adds holds the files a member holds at a head the AI review accepts, or, for a folder no
@@ -4269,6 +4391,11 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
     if waiting:
         out.append(f"{waiting} review job(s) wait ([prreview] per_run = {p.per_run})")
     due = [d for d in text_due if d[0] not in left]
+    if due and min(p.text_per_run, p.per_run - made) > 0:
+        # Read again, in one batch: one whose head moved since its slice was read gets no check of the text for
+        # the head it left.
+        fresh = prbatch.PullReader(ctx.gh, repo, [d[0] for d in due], batch)
+        due = [d for d in due if still_at(fresh, d[0], d[1].get("head", ""))]
     if due and p.text_per_run:
         file_text_checks(ctx, listed, due, texts, file_round, lambda: made, out, pr_texts)
     kept_here = [j for j in available if j.id in kept_rounds and j.state == "available" and pr_of(j) not in left]
@@ -4276,7 +4403,7 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         count = sum(1 for j in kept_here if pr_of(j) == number)
         out.append(f"#{number}: {count} review{'s' if count != 1 else ''} nobody took kept at "
                    f"{live[number]['head'][:7]} (the folder holds the files of the head the job names)")
-    return reviews, filed, unlabelled
+    return reviews, filed, unlabelled, set(moved)
 
 
 def dependency_depths(listed: list[dict], bodies: dict[int, dict | None], label: str) -> dict[int, int]:

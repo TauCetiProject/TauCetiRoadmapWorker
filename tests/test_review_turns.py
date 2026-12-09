@@ -4,17 +4,22 @@ it finishes one after another, under a reviews lock it holds from its first read
 for one pull request (`board sync --reviews-only --pr N`) does the step for that pull request alone, or,
 when a full pass holds the lock, asks that pass to do it."""
 
+import copy
 import re
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from tauceti_roadmap_worker import board as boardmod
 from tauceti_roadmap_worker import claims, cli, intake, layoutask, openroadmaps, prbatch
-from tauceti_roadmap_worker.gh import GHError, check_fence
+from tauceti_roadmap_worker.gh import GHError, GHHalt, GHRateLimited, check_fence
 
-from .fakes import FakeBoard, FakeGH, bot_context, example_config
+from .fakes import FakeBoard, FakeGH, FakeIssuesGH, bot_context, example_config
+from .test_attempt_fencing import local_claims
+from .test_checkout import needs_git
 from .test_intake_concurrency import board_args, run_context
 from .test_prreview import (H1, H2, H3, REPO, SAME_TREES, ContentGH, aggregate_nodes, node, review_job, text_pr,
                             verdict_file, verdict_read)
@@ -81,12 +86,14 @@ class Leases:
     `owner`. `log` records every acquisition, renewal and release; `unreadable` listings fail; a deletion
     of a key in `refused` is refused, and a key in `unwritable` cannot be written. `on_list` is called
     at each listing, ahead of it (what the other runs do meanwhile). Each lease written (by this fake or
-    by a test, into `leases`) has an oid of its own (`oid`). `now`: the clock leases expire by."""
+    by a test, into `leases`) has an oid of its own (`oid`). `now`: the clock leases expire by. A release
+    with a record leaves an expired lease that carries it, and an acquisition keeps the lease it replaced
+    (`replaced`), as `claims.Claims` does."""
 
     def __init__(self, owner: str, leases: dict | None = None, log: list | None = None, now=time.time):
         self.owner, self.leases, self.log = owner, dict(leases or {}), log if log is not None else []
         self.unreadable, self.refused, self.unwritable, self.on_list, self.listings = 0, set(), set(), None, 0
-        self.now, self.seen, self.written = now, {}, 0
+        self.now, self.seen, self.written, self.replaced = now, {}, 0, {}
 
     def oid(self, key):
         held = self.leases[key]
@@ -110,13 +117,15 @@ class Leases:
     def read(self, key):
         return self.leases.get(key)
 
-    def acquire(self, key, ttl=claims.JOB_TTL, extra=None):
+    def acquire(self, key, ttl=claims.JOB_TTL, extra=None, longest=0):
         if key in self.unwritable:
             return claims.ERROR
-        if claims.held_by_other(self.leases.get(key), self.owner, int(self.now())):
+        held = self.leases.get(key)
+        if claims.held_by_other(held, self.owner, int(self.now())):
             return claims.HELD
         at = int(self.now())
-        self.leases[key] = {"owner": self.owner, "acquired_at": at, "expires_at": at + ttl}
+        self.leases[key] = {"owner": self.owner, "acquired_at": at, "expires_at": at + ttl, **(extra or {})}
+        self.replaced[key] = held
         self.log.append(("acquire", key, ttl))
         return claims.ACQUIRED
 
@@ -124,13 +133,16 @@ class Leases:
         self.log.append(("renew", key, ttl))
         return claims.ACQUIRED if (self.leases.get(key) or {}).get("owner") == self.owner else claims.HELD
 
-    def release(self, key, force=False, expect=None):
+    def release(self, key, force=False, expect=None, record=None):
         self.log.append(("release", key))
         held = self.leases.get(key)
         if expect is not None and (held is None or self.oid(key) != expect):
             return
         if held and (force or held["owner"] == self.owner) and key not in self.refused:
-            del self.leases[key]
+            if record is None:
+                del self.leases[key]
+            else:
+                self.leases[key] = {**held, "expires_at": 0, "handed_over": record}
 
 
 class Logged(FakeBoard):
@@ -532,7 +544,7 @@ def test_a_full_pass_waits_for_a_run_for_one_pull_request_that_holds_the_lock(mo
         if len(slept) == 2:
             del leases.leases[LOCK]             # that run is done
 
-    def step(ctx, only=0, lock=None, out=None, settle=0.0):
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         ran.append((lock.leases[LOCK]["owner"], lock is leases, settle))      # (the lock, for the runs that ask)
         out.append("#7: ai-found-no-errors added")
         return out
@@ -571,7 +583,7 @@ def test_a_reviews_only_pass_waits_for_a_run_for_one_pull_request_that_holds_the
     leases, ran, slept = Leases("intake:run-3", {LOCK: lease("intake:host-1 for #12", intake.SINGLE_TTL)}), [], []
     monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: leases)
 
-    def step(ctx, only=0, lock=None, out=None, settle=0.0):
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         ran.append((lock, settle))
         out.append("#7: ai-found-no-errors added")
         return out
@@ -582,7 +594,8 @@ def test_a_reviews_only_pass_waits_for_a_run_for_one_pull_request_that_holds_the
     assert first.startswith("pull-request reviews already running (intake:host-1 for #12, since ")
     assert first.endswith(f"; waiting up to {intake.SINGLE_HOLD} s for it") and label == "#7: ai-found-no-errors added"
     assert slept == [cli.REVIEWS_LOCK_POLL] and ran == [(leases, intake.SETTLE)]
-    # A lock found free at the first try: the board is read at once.
+    # A lock found free at the first try, which no run handed over: the board is read at once.
+    del leases.leases[LOCK]
     assert cli.board_run(board_args("sync", "--reviews-only", "--yes"), cfg, run_context(cfg)) == 0
     assert ran[-1] == (leases, 0.0)
     # Held by a run for one pull request past SINGLE_HOLD (a lease that does not run out meanwhile): left to it.
@@ -627,7 +640,7 @@ def test_a_full_pass_renews_the_reviews_lock_and_writes_nothing_once_either_lock
             return True
         return False
 
-    def step(ctx, only=0, lock=None, out=None, settle=0.0):
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         out.append("#7: PRREVIEW-Foo~2 created")
         until(lambda: ("renew", LOCK, intake.LOCK_TTL) in leases.log)      # renewed while the pass lasts
         gh.write("POST", "repos/o/r/issues/7/labels", {"labels": [LABEL]})
@@ -682,7 +695,7 @@ def one_pr(monkeypatch):
     env.leases = Leases(intake.lock_owner(12))
     monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: env.leases)
 
-    def step(ctx, only=0, lock=None, out=None, settle=0.0):
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         env.ran.append((only, env.leases.leases.get(LOCK, {}).get("owner")))
         env.settled.append(settle)
         out.append(f"#{only}: PRREVIEW-Foo~2 created")
@@ -763,7 +776,8 @@ def test_a_run_for_one_pull_request_that_gets_the_lock_deletes_its_request_first
         "#12: PRREVIEW-Foo~2 created", "sync pull-request reviews: skipped: GitHub did not answer (graphql: 502)"]
     events = [e[:2] for e in one_pr.leases.log if e[0] != "renew"]
     assert events == [("acquire", one_pr.ask), ("acquire", LOCK), ("release", one_pr.ask), ("release", LOCK)]
-    assert one_pr.leases.leases == {}
+    # The lock is free, given up with the record of what the run filed (here nothing it could see)
+    assert list(one_pr.leases.leases) == [LOCK] and one_pr.leases.leases[LOCK]["expires_at"] == 0
     # (taken from another run: the board is read once that run's last rounds have had `SETTLE` to show)
     assert one_pr.settled == [intake.SETTLE]
 
@@ -915,9 +929,12 @@ def test_a_step_for_a_run_whose_label_write_is_refused_keeps_the_request_for_tha
     assert "#12: done for the run that asked for it" not in out
     # The request stands, so its run is not told the step was done: it does the step once the lock is free.
     assert key in leases.leases and ("release", key) not in log and intake.request_standing(leases, key) is True
-    # The rest of the step counts: its round is filed once, and the pass leaves #12 alone.
+    # The rest of the step counts: its round is filed once, and the pass leaves #12 alone (no slice of its own,
+    # no second try at its label).
     assert created(board) == [("PRREVIEW-Foo~2", 12), ("PRREVIEW-Bar~1", 7)]
     assert [e for e in log if e[0] == "by number"] == [("by number", [12])]
+    assert [e for e in log if e[0] == "read"] == [("read", [12]), ("read", [7])]
+    assert [line for line in out if "not removed" in line] == [out[0]]
 
 
 # --- a run that takes the lock from another run ------------------------------------------------------------------
@@ -944,12 +961,12 @@ class LaggingBoard(FakeBoard):
 
 def test_a_run_that_takes_the_lock_from_another_run_files_none_of_its_last_rounds_again(monkeypatch, capsys):
     # A full pass holds the lock; #12's run asks and waits. The pass files #12's round of H2 and ends without
-    # answering the request; the run takes the lock 5 s later. The board's listing shows the round 10 s after
-    # it was filed.
+    # answering the request (and without handing the lock over: no record); the run takes the lock 5 s later.
+    # The board's listing shows the round 29 s after it was filed: within the 30 s the settle covers.
     clock = [5000.0]
     cfg = example_config()
     cfg.prreview.enabled, cfg.prreview.text_per_run = True, 0
-    board = LaggingBoard(lambda: clock[0], 10, jobs=[review_job(40, 1, 12, H1, "done")])
+    board = LaggingBoard(lambda: clock[0], 29, jobs=[review_job(40, 1, 12, H1, "done")])
     ctx = run_context(cfg)
     ctx.gh, ctx.board = ContentGH([node(12, H2)]), board
     leases = Leases(intake.lock_owner(12), {LOCK: lease("intake:run-3")})
@@ -983,7 +1000,7 @@ def test_a_reviews_only_run_renews_its_lock_and_writes_nothing_once_it_is_lost(m
     monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: leases)
     ttl = intake.SINGLE_TTL if extra else intake.LOCK_TTL
 
-    def step(ctx, only=0, lock=None, out=None, settle=0.0):
+    def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         out.append("#12: PRREVIEW-Foo~2 created")
         wait_until(lambda: ("renew", LOCK, ttl) in leases.log)          # renewed while the step lasts
         gh.write("POST", "repos/o/r/issues/12/labels", {"labels": [LABEL]})
@@ -1214,3 +1231,506 @@ def test_the_namespace_deletes_a_request_only_while_its_ref_holds_the_oid_listed
     assert pushed == []
     lock.release(key, force=True, expect="oid-2")
     assert pushed == [("push", f"--force-with-lease={ref}:oid-2", "origin", f":{ref}")]
+
+
+# --- a lease that cannot be read is held ---------------------------------------------------------------------------
+
+def bare(tmp_path):
+    """A local bare repository standing in for the board repository's lease refs."""
+    remote = tmp_path / "board.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    return remote
+
+
+def without_fetch(lock):
+    """`lock`, whose fetches fail while its other git commands (`ls-remote`, `push`) work."""
+    real = lock._git
+
+    def git(*args, stdin=None):
+        if args[0] == "fetch":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: the remote end hung up unexpectedly")
+        return real(*args, stdin=stdin)
+    lock._git = git
+    return lock
+
+
+@needs_git
+def test_a_lock_whose_lease_cannot_be_read_is_held_until_that_oid_outlives_the_longest_lease(tmp_path, monkeypatch):
+    remote = bare(tmp_path)
+    holder = local_claims(tmp_path, remote, "intake:run-3")
+    taker = without_fetch(local_claims(tmp_path, remote, "intake:host-1 for #12"))
+    now = [0.0]
+    taker.clock = lambda: now[0]
+    ref = f"{claims.NS}/{LOCK}"
+    assert holder.acquire(LOCK, intake.LOCK_TTL) == claims.ACQUIRED
+    first = holder.remote_oid(ref)
+
+    def take():
+        return intake.take_reviews_lock(taker, PROJECT, ttl=intake.SINGLE_TTL)
+    # A full pass holds the lock, and this run cannot fetch its lease: held, not free.
+    assert take() == (claims.HELD,
+                      "pull-request reviews already running (its lease could not be read); left to that run")
+    now[0] += intake.LOCK_TTL               # (as long as a full pass's lease lives: it may live still)
+    assert take()[0] == claims.HELD and holder.remote_oid(ref) == first
+    # The holder renews: another oid, and the wait starts again.
+    taken = holder.read(LOCK)["acquired_at"]
+    monkeypatch.setattr(claims.time, "time", lambda: float(taken + intake.LOCK_RENEW))
+    assert holder.renew(LOCK, intake.LOCK_TTL) == claims.ACQUIRED
+    monkeypatch.undo()
+    assert holder.remote_oid(ref) != first
+    now[0] += 1
+    assert take()[0] == claims.HELD
+    now[0] += intake.LOCK_TTL
+    assert take()[0] == claims.HELD
+    # That oid seen unreadable for longer than a lease of the lock lives, by this run's own clock: taken.
+    now[0] += 1
+    assert take()[0] == claims.ACQUIRED and holder.read(LOCK)["owner"] == taker.owner
+    assert intake.handed_over(taker, PROJECT) is None           # (and nothing read from it: the full settle)
+
+
+@needs_git
+def test_a_run_whose_push_another_run_beat_finds_the_lock_held_when_it_cannot_read_that_run_s_lease(tmp_path):
+    remote = bare(tmp_path)
+    taker = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    other = local_claims(tmp_path, remote, "intake:host-2 for #14")
+    assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.ACQUIRED
+    intake.give_up(taker, PROJECT, None, {}, time.monotonic())     # (its own lease, run out: read without a fetch)
+    without_fetch(taker)
+    real, beaten = taker._git, []
+
+    def git(*args, stdin=None):
+        if args[0] == "push" and not beaten:      # the other run takes the free lock between this run's read and push
+            beaten.append(other.acquire(LOCK, intake.SINGLE_TTL))
+        return real(*args, stdin=stdin)
+    taker._git = git
+    assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.HELD and beaten == [claims.ACQUIRED]
+    assert other.read(LOCK)["owner"] == other.owner
+
+
+# --- the fence after a renewal ----------------------------------------------------------------------------------------
+
+@needs_git
+def test_a_renewal_begun_late_in_a_second_closes_the_fence_when_the_lease_it_wrote_runs_out(tmp_path, monkeypatch):
+    # Renewed at 1180.9: the lease written runs to 2080 (whole seconds). At 2080.5 another run may take the lock,
+    # and this run writes nothing more.
+    now = [1000.2]
+    monkeypatch.setattr(claims.time, "time", lambda: now[0])
+    run_ = local_claims(tmp_path, bare(tmp_path), "intake:run-3")
+    assert run_.acquire(LOCK, 900) == claims.ACQUIRED
+    beat = claims.Heartbeat(run_, LOCK, 900, 180, clock=lambda: now[0], since=1000)
+    now[0] = 1180.9
+    beat.beat()
+    assert run_.read(LOCK)["expires_at"] == 2080 and not beat.lost
+    now[0] = 2079.9
+    beat.check()
+    now[0] = 2080.5
+    assert not claims.lease_live(run_.read(LOCK), int(now[0]))         # free for another run
+    with pytest.raises(claims.LeaseLost, match="no renewal succeeded before it expired"):
+        beat.check()
+
+
+def test_holding_counts_the_lease_from_the_time_given():
+    gh = FakeGH()
+    with intake.holding(Leases("intake:run-3", {LOCK: lease("intake:run-3")}), LOCK, 10, 60, gh=gh,
+                        since=int(time.time()) - 11):
+        assert fenced(gh)                   # taken 11 s ago for 10 s: run out, whenever the heartbeat began
+
+
+# --- what is left of the settle ---------------------------------------------------------------------------------------
+
+def test_the_settle_left_follows_the_record_the_last_holder_handed_over():
+    assert intake.settle_for(None, waited=True) == intake.SETTLE and intake.settle_for(None, waited=False) == 0.0
+    assert intake.settle_for({"Foo": 10.0, "Bar": 40.0}, waited=False) == {"Foo": 20.0}
+    assert intake.settle_for({}, waited=True) == 0.0                   # a record of nothing filed lately
+    # The record a run leaves: its own rounds (one whose creation did not answer counts as made at the hand-over),
+    # those of the record it took over older by its tenure, and '' (any name) when it took none over.
+    assert intake.hand_over({"Foo": 10.0, "Bar": 27.0}, {"Baz": 100.0, "Qux": None}, 4.0, 103.0) == {
+        "Baz": 3.0, "Foo": 14.0, "Qux": 0.0}
+    assert intake.hand_over({"Foo": 10.0}, {"Foo": 102.0}, 4.0, 103.0) == {"Foo": 1.0}
+    assert intake.hand_over(None, {}, 2.5, 103.0) == {"": 2.5} and intake.hand_over(None, {}, 31.0, 103.0) == {}
+
+
+@needs_git
+def test_the_reviews_lock_is_given_up_with_its_record_which_the_next_holder_reads(tmp_path):
+    remote = bare(tmp_path)
+    first = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    second = local_claims(tmp_path, remote, "intake:host-2 for #14")
+    assert intake.take_reviews_lock(first, PROJECT, ttl=intake.SINGLE_TTL)[0] == claims.ACQUIRED
+    assert intake.handed_over(first, PROJECT) is None                 # (nobody gave it up before)
+    now = time.monotonic()
+    intake.give_up(first, PROJECT, None, {"Foo": now - 5}, now - 8)
+    left = first.read(LOCK)
+    assert left["owner"] == first.owner and not claims.lease_live(left, int(time.time()))      # free
+    assert intake.take_reviews_lock(second, PROJECT, ttl=intake.SINGLE_TTL)[0] == claims.ACQUIRED
+    record = intake.handed_over(second, PROJECT)
+    assert set(record) == {"", "Foo"} and 8 <= record[""] < 10 and 5 <= record["Foo"] < 7
+    # Only a run's own lease is replaced by its record.
+    intake.give_up(first, PROJECT, None, {}, time.monotonic())
+    assert second.read(LOCK)["owner"] == second.owner and claims.lease_live(second.read(LOCK), int(time.time()))
+
+
+def stepping(monkeypatch, log: list) -> list:
+    """A clock that the step's waits move; each wait is logged as ("sleep", seconds)."""
+    clock = [1000.0]
+    monkeypatch.setattr(intake.time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        log.append(("sleep", round(seconds, 3)))
+        clock[0] += seconds
+    monkeypatch.setattr(intake.time, "sleep", sleep)
+    return clock
+
+
+def test_a_run_for_one_pull_request_waits_only_for_the_names_of_its_own_folders(monkeypatch):
+    log: list = []
+    stepping(monkeypatch, log)
+    gh = Watched([node(12, H2), node(7, H2, paths=folder("Bar"))], log)
+    ctx = context(gh, FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")]))
+    intake.sync_pr_reviews(ctx, only=12, settle={"Bar": 20.0})        # rounds of Bar filed lately: none of #12's
+    assert [e for e in log if e[0] in ("by number", "sleep", "read")] == [("by number", [12]), ("read", [12])]
+    log.clear()
+    ctx.board = FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")])
+    out = intake.sync_pr_reviews(ctx, only=12, settle={"Foo": 20.0, "Bar": 25.0})
+    # #12's folder is Foo: the run waits what is left for Foo, and reads #12 again after the wait.
+    assert [e for e in log if e[0] in ("by number", "sleep", "read")] == [
+        ("by number", [12]), ("sleep", 20.0), ("by number", [12]), ("read", [12])]
+    assert out == ["#12: PRREVIEW-Foo~2 created"]
+
+
+@pytest.mark.parametrize("settle", [intake.SETTLE, {"Foo": 20.0}], ids=["no record", "a record"])
+def test_a_run_that_waits_decides_on_a_read_made_after_the_wait(monkeypatch, settle):
+    # #12 is pushed to H3 while the run waits: it is decided at H3, not left to the next run.
+    log: list = []
+    stepping(monkeypatch, log)
+    gh = Watched([node(12, H2)], log)
+    waiting = intake.time.sleep
+
+    def wait_and_push(seconds):
+        waiting(seconds)
+        gh.nodes[0] = node(12, H3)
+    monkeypatch.setattr(intake.time, "sleep", wait_and_push)
+    ctx = context(gh, FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")]))
+    out = intake.sync_pr_reviews(ctx, only=12, settle=settle)
+    assert out == ["#12: PRREVIEW-Foo~2 created"] and ctx.board.created[0][0].inputs["head"] == H3
+    assert [e[0] for e in log if e[0] in ("by number", "sleep")][-1] == "by number"
+
+
+def test_a_step_done_for_a_run_at_the_start_of_a_pass_that_waited_waits_too(monkeypatch):
+    monkeypatch.setattr(intake, "TURN_CHECK", 0.0)
+    log: list = []
+    stepping(monkeypatch, log)
+    gh = Watched([node(12, H2), node(7, H2, paths=folder("Bar"))], log)
+    leases = Leases("intake:run-3", {ask(12, "host-1"): lease("intake:host-1 for #12")})
+    out = intake.sync_pr_reviews(context(gh, FakeBoard()), lock=leases, settle=intake.SETTLE)
+    assert "#12: done for the run that asked for it" in out
+    assert [e for e in log if e[0] in ("sleep", "by number", "listing")] == [
+        ("sleep", intake.SETTLE), ("by number", [12]), ("listing",)]
+
+
+def test_a_run_gives_the_lock_up_with_the_names_it_filed_and_only_a_run_for_one_of_them_waits(monkeypatch):
+    clock, slept, log = [5000.0], [], []
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        slept.append(seconds)
+        clock[0] += seconds
+    monkeypatch.setattr(time, "sleep", sleep)
+    cfg = example_config()
+    cfg.prreview.enabled, cfg.prreview.text_per_run = True, 0
+    # The lock as the run before these left it: free, with the record of nothing filed lately.
+    leases = Leases("", {LOCK: {"owner": "intake:host-9 for #9", "acquired_at": 0, "expires_at": 0, "handed_over": {}}})
+    monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: leases)
+
+    def one(pr):
+        leases.owner = f"intake:host-{pr} for #{pr}"
+        ctx = run_context(cfg)
+        ctx.gh = Watched([node(12, H2), node(13, H2, paths=folder("Bar"))], log)
+        ctx.gh.on_read = lambda: clock.__setitem__(0, clock[0] + 4)          # a read of a slice takes 4 s
+        ctx.board = FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")])
+        assert cli.board_run(board_args("sync", "--reviews-only", "--pr", str(pr), "--yes"), cfg, ctx) == 0
+        return created(ctx.board)
+    assert one(12) == [("PRREVIEW-Foo~2", 12)] and slept == []
+    assert leases.leases[LOCK]["handed_over"] == {"Foo": 0.0}          # (filed as it gave the lock up)
+    clock[0] += 10
+    assert one(13) == [("PRREVIEW-Bar~1", 13)] and slept == []          # another name: no wait
+    # Foo's age grows by the 4 s that run held the lock (not by the 10 s before it took it: never older than it is).
+    assert leases.leases[LOCK]["handed_over"] == {"Bar": 0.0, "Foo": 4.0}
+    clock[0] += 5
+    log.clear()
+    one(12)                                     # Foo again: what is left of the settle, and #12 read again after it
+    assert slept == [intake.SETTLE - 4] and [e[0] for e in log if e[0] in ("by number", "read")] == [
+        "by number", "by number", "read"]
+
+
+@needs_git
+def test_a_queue_of_runs_for_different_pull_requests_drains_without_each_waiting_the_settle(tmp_path, monkeypatch):
+    # Real leases, times scaled down: five runs for five pull requests start together. The run that takes the lock
+    # from the first (which took it at its first try, and cannot tell what was filed before it) waits; the others
+    # wait for nothing, no round of their folders' names having been filed lately. With each run that waited
+    # waiting the whole settle, the last would end after more than four settles.
+    for name, value in (("SETTLE", 4.0), ("TURN_POLL", 0.25), ("SINGLE_TTL", 20), ("SINGLE_RENEW", 5),
+                        ("SINGLE_WAIT", 120), ("LOCK_TTL", 60)):
+        monkeypatch.setattr(intake, name, value)
+    cfg = example_config()
+    cfg.prreview.enabled, cfg.prreview.text_per_run = True, 0
+    remote, board, numbers = bare(tmp_path), FakeBoard(), [21, 22, 23, 24, 25]
+    locks = {n: local_claims(tmp_path, remote, f"intake:host-{n} for #{n}") for n in numbers}
+    monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: locks[pr])
+    given, ended, real = {}, {}, intake.sync_pr_reviews
+
+    def step(ctx, only=0, **kw):
+        given[only] = kw.get("settle")
+        return real(ctx, only=only, **kw)
+    monkeypatch.setattr(intake, "sync_pr_reviews", step)
+    start = time.monotonic()
+
+    def one(n):
+        ctx = SimpleNamespace(cfg=cfg, gh=ContentGH([node(n, H1, paths=folder(f"R{n}"))]), board=board,
+                              operator="board-bot", dry_run=False)
+        if cli.board_run(board_args("sync", "--reviews-only", "--pr", str(n), "--yes"), cfg, ctx) == 0:
+            ended[n] = time.monotonic() - start
+    runs = [threading.Thread(target=one, args=(n,)) for n in numbers]
+    for t in runs:
+        t.start()
+    for t in runs:
+        t.join()
+    assert set(ended) == set(numbers)
+    assert sorted(job.id for job, _s, _p in board.created) == [f"PRREVIEW-R{n}~1" for n in numbers]
+    waited = [n for n, s in given.items() if s == intake.SETTLE or isinstance(s, dict) and "" in s]
+    assert len(waited) == 1 and given[waited[0]] != intake.SETTLE      # what was left, not the whole settle
+    assert not [n for n, s in given.items() if isinstance(s, dict) and f"R{n}" in s]
+    assert max(ended.values()) < (len(numbers) - 1) * intake.SETTLE
+
+
+# --- the listings of a pass that answers requests ----------------------------------------------------------------
+
+class StampedIssues(FakeIssuesGH):
+    """The board's issues (`FakeIssuesGH`), each with the moment it last changed (`updated_at`), the listings
+    asked for (`paths`), and a listing with `since` that gives the issues changed since then."""
+
+    def __init__(self, issues):
+        super().__init__(issues)
+        self.paths, self.moment = [], 0
+        for issue in self.issues.values():
+            self.touch(issue)
+
+    def touch(self, issue):
+        self.moment += 60
+        issue["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_000_000_000 + self.moment))
+
+    def api(self, path, paginate=False):
+        self.paths.append(path)
+        rows = super().api(path, paginate)
+        since = re.search(r"&since=([^&]+)", path)
+        return [i for i in rows if i.get("updated_at", "") >= since.group(1)] if since else rows
+
+    def write(self, method, path, payload=None):
+        answer = super().write(method, path, payload)
+        parts = path.split("/")
+        number = int(parts[4]) if len(parts) > 4 else max(self.issues)
+        self.touch(self.issues[number])
+        return copy.deepcopy(self.issues[number]) if len(parts) == 4 else answer
+
+
+@pytest.mark.parametrize("asked", [0, 3])
+def test_a_pass_outside_a_full_sync_reads_the_rounds_whole_once_however_many_runs_it_answers(every_look, asked):
+    from .fakes import job_issue
+    issues = StampedIssues([job_issue(1, "PRREVIEW-Old~1", "done", inputs={"pr": 5, "head": H1, "name": "Old"}),
+                            job_issue(2, "GATE-Gone~1", "available", inputs={"pr": 99})])
+    numbers = [21, 22, 23]
+    nodes = [node(n, H2, paths=folder(f"R{n}")) for n in numbers] + [node(7, H2, paths=folder("Bar"))]
+    leases = Leases("intake:run-3", {ask(n, "host-1"): lease(f"intake:host-1 for #{n}") for n in numbers[:asked]})
+    ctx = context(ContentGH(nodes), per_run=10)
+    ctx.board = boardmod.Board(ctx.cfg, gh=issues)
+    ctx.board.incremental = True                     # (as every `board` command sets it)
+    out = intake.sync_pr_reviews(ctx, lock=leases)
+    assert out.count("#21: done for the run that asked for it") == (1 if asked else 0)
+    assert sorted(j.id for j in ctx.board.kind_jobs("prreview") if j.state == "available") == [
+        "PRREVIEW-Bar~1", "PRREVIEW-R21~1", "PRREVIEW-R22~1", "PRREVIEW-R23~1"]
+    whole = [p for p in issues.paths if ",kind:prreview&" in p and "&since=" not in p]
+    gates = [p for p in issues.paths if ",kind:gate&state=open" in p and "&since=" not in p]
+    assert len(whole) == 1 and len(gates) == 1
+
+
+# --- requests: done means done -------------------------------------------------------------------------------------
+
+def test_a_request_whose_step_left_its_pull_request_to_the_next_run_stays_for_its_run(every_look):
+    log: list = []
+    key = ask(12, "host-1")
+    gh = Watched([node(12, H2), node(7, H2, paths=folder("Bar"))], log)
+    pushes = [lambda: gh.nodes.__setitem__(0, node(12, H3))]       # once: between its read by number and its slice
+    gh.on_read = lambda: pushes and pushes.pop()()
+    leases = Leases("intake:run-3", {key: lease("intake:host-1 for #12")}, log=log)
+    out, board = run(gh, FakeBoard(jobs=[review_job(40, 1, 12, H1, "done")]), lock=leases, batch=1)
+    assert out[:2] == [f"#12: left to the next run (its head moved to {H3[:7]} since this run listed it)",
+                       "#12: not done for the run that asked for it (the step left it to the next run); "
+                       "left to that run"]
+    assert "#12: done for the run that asked for it" not in out
+    assert key in leases.leases and ("release", key) not in log and intake.request_standing(leases, key) is True
+    # The pass leaves #12 alone, and goes on with #7.
+    assert created(board) == [("PRREVIEW-Bar~1", 7)] and [e for e in log if e[0] == "read"] == [("read", [12]),
+                                                                                                ("read", [7])]
+
+
+def test_a_run_for_one_pull_request_asks_with_a_request_that_lives_as_long_as_it_waits(one_pr, capsys):
+    one_pr.leases.now = lambda: 50_000 + one_pr.clock[0]
+    one_pr.leases.leases[LOCK] = {"owner": "intake:run-3", "acquired_at": 50_000, "expires_at": 60_000}
+    live: list = []
+    one_pr.on_sleep = lambda n: live.append(claims.lease_live(one_pr.leases.leases.get(one_pr.ask),
+                                                              int(one_pr.leases.now())))
+    assert one_pr.main() == 0
+    assert capsys.readouterr().out.splitlines()[-1].endswith("; #12 left to the next run")
+    assert len(live) == intake.SINGLE_WAIT / intake.TURN_POLL and all(live)     # live at every look, to the last
+
+
+@pytest.mark.parametrize("stop", [claims.LeaseLost(f"the lease {LOCK} was lost: another owner holds it"),
+                                  GHHalt("HTTP 401: Bad credentials"), GHRateLimited("API rate limit exceeded", 0.0)],
+                         ids=["lease lost", "halt", "rate limited"])
+def test_a_step_done_for_a_run_stops_the_pass_when_the_lock_is_lost_or_github_refuses_the_account(every_look, stop):
+    gh = Watched([node(12, H2), node(7, H2, paths=folder("Bar"))], [])
+
+    def stopped():
+        raise stop
+    gh.on_number = stopped
+    leases = Leases("intake:run-3", {ask(12, "host-1"): lease("intake:host-1 for #12")})
+    with pytest.raises(type(stop)):
+        run(gh, FakeBoard(), lock=leases, batch=1)
+
+
+def test_a_step_for_a_run_whose_label_removal_for_a_layout_request_is_refused_keeps_the_request(every_look, tmp_path):
+    layoutask.save(tmp_path, {"12": {"head": H2, "needs": {"Foo": ["order"]}}})
+    key = ask(12, "host-1")
+    leases = Leases("intake:run-3", {key: lease("intake:host-1 for #12")})
+    accepted = review_job(40, 1, 12, H2, "done")
+    gh = ContentGH([node(12, H2, labels=[LABEL])], refuse=True, blobs="unread",
+                   files=verdict_file(accepted, "accepted", H2))
+    out = intake.sync_pr_reviews(context(gh, FakeBoard(jobs=[accepted]), state=tmp_path), lock=leases)
+    assert out[0].startswith(f"#12: {LABEL} on {REPO} not removed (gh api -X DELETE ")
+    assert out[1].startswith("#12: not done for the run that asked for it (its label could not be written: ")
+    assert key in leases.leases
+
+
+def test_an_expired_request_written_again_before_its_deletion_stays(every_look):
+    key = ask(12, "host-1")
+
+    class AskedAgain(Leases):
+        def read(self, key_):
+            found = super().read(key_)
+            if key_ == key and found and not claims.lease_live(found, int(time.time())):
+                self.leases[key] = lease("intake:host-1 for #12")      # its run asks again, right after this read
+            return found
+    leases = AskedAgain("intake:run-3", {key: lease("intake:host-1 for #12", ttl=-60)})
+    gh = Watched([node(12, H2)], [])
+    gh.fail_numbers = True
+    run(gh, FakeBoard(), lock=leases)
+    assert claims.lease_live(leases.leases.get(key), int(time.time()))
+
+
+def test_a_pull_request_that_rest_gives_nothing_for_is_left_to_the_next_run():
+    accepted = review_job(40, 1, 21, H1, "done")
+    gh = MovedGH([node(21, H1)], {}, failing=True, files=verdict_file(accepted, "accepted", H1), pulls={21: {}})
+    out, board = run(gh, FakeBoard(jobs=[accepted]))
+    assert out == ["#21: left to the next run (it could not be read again: GitHub gave nothing)"]
+    assert gh.writes == [] and board.created == []
+
+
+# --- the closing of rounds, the checks of the text, labels -----------------------------------------------------------
+
+def test_a_pass_cut_off_in_its_first_slice_has_closed_the_rounds_of_closed_pull_requests():
+    gone = review_job(42, 1, 13, H1, "available", name="Bar")
+    gh = ContentGH([node(12, H2)], pulls={13: {"number": 13, "state": "closed", "head": {"sha": H1}}})
+    board = Logged([], jobs=[gone], fail_at=1)
+    with pytest.raises(GHError):
+        run(gh, board)
+    assert board.states == [("PRREVIEW-Bar~1", "done")]
+
+
+@pytest.mark.parametrize("push", [False, True], ids=["unmoved", "pushed after its slice"])
+def test_a_pull_request_pushed_after_its_slice_gets_no_check_of_its_text_for_the_head_it_left(push):
+    done = review_job(40, 1, 12, H1, "done")
+    log: list = []
+    gh = Watched([node(12, H1, labels=[LABEL]), node(7, H2, paths=folder("Bar"))], log,
+                 pulls=text_pr(12, body="It builds Foo and Bar.\n"), files=verdict_read(done, "accepted", H1, "older"))
+
+    def third_read():                           # after the slices of #7 and #12: the read ahead of the checks
+        if push and len([e for e in log if e[0] == "read"]) == 3:
+            gh.nodes[0] = node(12, H2, labels=[LABEL])
+    gh.on_read = third_read
+    out, board = run(gh, FakeBoard(jobs=[done]), batch=1, text_per_run=10)
+    assert [e[1] for e in log if e[0] == "read"] == [[7], [12], [12]]
+    checks = [(job.id, job.inputs["head"]) for job, _s, _p in board.created if job.inputs.get("text_check")]
+    if push:
+        assert checks == [] and f"#12: text not checked (its head moved to {H2[:7]} since its slice was read)" in out
+    else:
+        assert checks == [("PRREVIEW-Foo~2", H1)]
+
+
+class ManyLabels(ContentGH):
+    """`ContentGH` whose pull requests carry every label of their node (`node`): the listing gives the first 50 of
+    them and says there are more, the batch read the first `prbatch.LABELS` likewise, and REST all of them
+    (`issues/N/labels`, `pulls/N`)."""
+
+    def __init__(self, nodes, **kw):
+        super().__init__(nodes, rest_pulls=True, **kw)
+        self.label_reads = 0
+
+    def graphql(self, query, **variables):
+        answer = copy.deepcopy(super().graphql(query, **variables))
+        if "pullRequest" not in query:
+            return answer
+        size = prbatch.LABELS if "fragment PullFields" in query else 50
+        repo = answer.get("repository") or {}
+        for n in (repo.get("pullRequests") or {}).get("nodes") or [v for v in repo.values() if isinstance(v, dict)]:
+            if isinstance(n.get("labels"), dict):
+                names = n["labels"].get("nodes") or []
+                n["labels"] = {"pageInfo": {"hasNextPage": len(names) > size}, "nodes": names[:size]}
+        return answer
+
+    def api(self, path, paginate=False):
+        m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/labels\?per_page=100", path)
+        if m:
+            self.label_reads += 1
+            return [dict(x) for x in next(n for n in self.nodes if n["number"] == int(m.group(1)))["labels"]["nodes"]]
+        return super().api(path, paginate)
+
+
+def test_a_pull_request_with_more_than_a_page_of_labels_is_decided_on_all_of_them():
+    # #21 carries 120 labels, the review label last: the listing reads them all (its first page, then REST), and its
+    # own read under the lock is by REST, the batch giving a page of them. The label is on in both: #21 is decided.
+    gh = ManyLabels([node(21, H2, labels=[f"topic-{n}" for n in range(119)] + [LABEL])])
+    out, _board = run(gh, FakeBoard(jobs=[review_job(40, 1, 21, H1, "done")]))
+    assert out == [f"#21: {LABEL} removed (head moved)", "#21: PRREVIEW-Foo~2 created"]
+    assert gh.label_reads == 1 and [path for _verb, path, _ in gh.writes] == [f"repos/{REPO}/issues/21/labels/{LABEL}"]
+
+
+# --- requests: an oid of their own, deleted whatever they hold -----------------------------------------------------
+
+@needs_git
+def test_a_request_written_again_within_one_second_has_an_oid_of_its_own(tmp_path, monkeypatch):
+    for name in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
+        monkeypatch.setenv(name, "1000000000 +0000")
+    monkeypatch.setattr(claims.time, "time", lambda: 1_000_000_000.5)
+    lock = local_claims(tmp_path, bare(tmp_path), "intake:host-1 for #12")
+    key = intake.turn_key(PROJECT, 12, lock.owner)
+    ref = f"{claims.NS}/{key}"
+    assert intake.ask_for_turn(lock, key, 60) == claims.ACQUIRED
+    first = lock.remote_oid(ref)
+    lock.release(key, force=True, expect=first)                 # a pass answered it
+    assert lock.remote_oid(ref) == ""
+    assert intake.ask_for_turn(lock, key, 60) == claims.ACQUIRED
+    assert lock.remote_oid(ref) not in ("", first)
+
+
+@needs_git
+def test_a_request_answered_is_deleted_by_its_oid_whatever_its_commit_holds(tmp_path):
+    lock = local_claims(tmp_path, bare(tmp_path), "intake:run-3")
+    lock.ensure_repo()
+    ref = f"{claims.NS}/{intake.turn_key(PROJECT, 12, 'intake:host-1 for #12')}"
+    tree = lock._git("hash-object", "-t", "tree", "-w", "--stdin", stdin="").stdout.strip()
+    made = lock._git("commit-tree", tree, stdin="a request written by hand\n").stdout.strip()
+    assert lock._git("push", "origin", f"{made}:{ref}").returncode == 0
+    [(key, oid)] = intake.turn_requests(lock, PROJECT)[12].items()
+    lock.release(key, force=True, expect="0" * 40)              # (another oid than the listing's: it stays)
+    assert lock.remote_oid(ref) == made
+    lock.release(key, force=True, expect=oid)
+    assert lock.remote_oid(ref) == ""
