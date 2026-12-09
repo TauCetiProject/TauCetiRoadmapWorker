@@ -45,11 +45,12 @@ no unit takes a heading one level below its own.
   its line: removed or moved, it is a change; a tag occurs once, so an old tag copied onto a new unit is
   one too): the old text is kept line for line and in order (deleting the added lines gives the old file
   back), except an old line inside the supplier's own lists, other than a heading, that grows at its end
-  (neighbouring lines may each grow, with lines added between them); a final newline gone or come is no
-  change. Every other added line lies inside a new unit, or inside one of those lists. Every old heading
-  and bold label the outline reads outside code and raw HTML is read again, as it stands
-  (`_outline_problems`): no added line opens a code fence or a raw HTML block (`HTML_BLOCKS`: `<pre>`,
-  `<details>`, ...) that runs over old text, or runs into an old label.
+  (neighbouring lines may each grow, with lines added between them, and an old line that is the exact start
+  of the next may grow with it); a final newline gone or come is no change. Every other added line lies
+  inside a new unit, or inside one of those lists. Every old line is read as it was (`_reading_problems`):
+  outside code and raw HTML (`_hidden`, as CommonMark reads them) when it was, inside when it was; every old
+  heading and bold label is read again as it stands, and no line becomes one; no added line of `=` or `-`
+  signs stands under an old line; every `<details>` an added run of lines opens, it closes.
   - **New units.** A new unit stands at the END of an existing layer, or of a group of one: right after
     its last unit (or after its opening text when it has none), before whatever closes it (`### Examples`,
     `### Dependencies`, the next group, the next layer); only blank lines of the old text stand between
@@ -72,12 +73,14 @@ no unit takes a heading one level below its own.
     prerequisites.*`, compared without case, a plural `s` or the closing punctuation); no other labelled
     line is demanded (a record line such as `*In Tau Ceti:*` or `*Lean:*` never is; its sources are the
     review's matter).
-  - **The supplier's own lists** (`_list_blocks`): its list of suppliers (`## Exact supplier contracts`
-    with its subsections, whatever their headings; a `From other roadmaps` section or subsection), a
-    layer's Dependencies (`### Dependencies`, `#### F.1 Dependencies` numbered by its run, or the
-    paragraph a `**Dependencies:**` label opens), its downstream consumers and its references, whatever
-    the form of their entries; the headings of the three lists of the README may carry a number and an
-    "and …" (`## 3. Exact supplier contracts`, `## References and source versions`). Inside one, any
+  - **The supplier's own lists** (`_list_blocks`): the sections under a heading that opens a list of its
+    suppliers, its consumers, its references or its Dependencies, as the READMEs on main write them
+    (`LIST_HEADS` with `LIST_TAILS`, from a census of the headings outside the layers: `## Exact supplier
+    contracts`, `## Results taken from other roadmaps`, `## 3. Downstream consumers and boundaries`,
+    `## References and source versions`, `## Ordering`, `#### F.1 Dependencies`, ...), with their
+    subsections whatever their headings, and the paragraph a `**Dependencies:**` label opens, whatever the
+    form of their entries; a subsection that holds no list (`CLOSED_SUBSECTIONS`) is closed. No other
+    heading opens one (`## Scope and ownership`, `## Sources and proof requirements`). Inside one, any
     line may be added anywhere (a paragraph, a list item, a table row, a line under an old one, a heading
     below the list's own heading and not above its own subsections), and an old line may grow at its
     end. Nothing about an entry is checked: its form, the roadmap it names, whether a new unit needs or
@@ -87,7 +90,9 @@ no unit takes a heading one level below its own.
   - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of a
     code fence aside): a gap (`ADDED_GAP`: `gap:<slug>` in any letter case, with or without a space after
     the colon, and the words of `ADDED_GAP_WORDS` in any letter case, read over the line ends of the added
-    text and after the old text of a line it grows), an HTML comment, or text that
+    text, after the old text of a line it grows and after the old line above an added line that opens no
+    entry of its own; a blank line, a list item, a table row or a heading opens new text), an HTML comment, or
+    text that
     extends an old entry that states a contract (`_contract_lines`: an entry that holds a word of
     `CONTRACT_WORDS`, "must provide"; its line growing, or a line going on directly under it). A list
     item, a table row, a heading or a paragraph after a blank line is an entry of its own, and an old
@@ -95,8 +100,9 @@ no unit takes a heading one level below its own.
     Under a heading of the list of suppliers that states a contract or lists gaps (`_contract_sections`:
     one holding a word of `CONTRACT_WORDS` or `CONTRACT_HEADING_WORDS`, whatever stands around it, `### What
     Gears must provide`, `### 2. Supplier gaps`; or the list's own heading, `## Exact supplier contracts and
-    gaps`) nothing is added: no line grows, and no line, paragraph, list item, table row or deeper heading
-    goes in; a subsection after it, at its level or above, is one of its own.
+    gaps`), and under a subsection of a list that holds no list (`CLOSED_SUBSECTIONS`), nothing is added:
+    no line grows, and no line, paragraph, list item, table row or deeper heading goes in; a subsection
+    after it, at its level or above, is one of its own.
   A blank line added anywhere else is a change of the old text, and so is an old line that grows
   anywhere else (a statement, a proof, a check).
 * `Suggested.lean`: the old text kept line for line; the added lines are whole declarations at the end
@@ -140,11 +146,11 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import depgraph, layout, sectiontags
+from . import layout, sectiontags
 
 # --- the structure of a README ---------------------------------------------------------------------------
 
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")        # a backtick fence's info string holds no backtick
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
 LABEL = re.compile(r"^(?:(?P<marker>[-*+])[ \t]+)?\*\*(?!\*)(?P<text>.+?)\*\*(?P<rest>.*)$")
 ID_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:/\-–]*['′]?")
@@ -182,8 +188,6 @@ SAME_LABEL = {"Prerequisites": "Needs"}
 CONTENTS = ("contents", "table of contents")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
 RULE = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")    # a thematic break, `---`
-REFERENCES = re.compile(r"(?:(?:primary|secondary|main|further|other|selected)\s+)?(?:references?|sources?|bibliography"
-                        r"|literature|works cited)(?:\s+and\s+(?:references?|sources?|further reading|links|notes))?")
 
 
 @dataclass(frozen=True)
@@ -371,19 +375,13 @@ def _width(num: str) -> int:
 
 
 def _items(lines: list[str]) -> list[Item]:
-    """The headings and labels of `lines`, outside code fences. A label that is no list item opens a block
-    (it follows a blank line, a heading, a fence or a rule): a line of a paragraph that happens to open
-    with bold text (`**§6.4**, Mathlib ...`) is part of the paragraph, as Markdown reads it."""
-    out, fence, opens = [], "", True
+    """The headings and labels of `lines`, outside code and raw HTML (`_hidden`). A label that is no list item opens a
+    block (it follows a blank line, a heading, a rule, or a block of code or HTML): a line of a paragraph that happens
+    to open with bold text (`**§6.4**, Mathlib ...`) is part of the paragraph, as Markdown reads it."""
+    out, hidden, opens = [], _hidden(lines), True
     for n, line in enumerate(lines):
-        m = FENCE.match(line)
-        if fence:
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
-                    and not line.strip()[len(m.group(1)):].strip():
-                fence, opens = "", True
-            continue
-        if m:
-            fence = m.group(1)
+        if n in hidden:
+            opens = True
             continue
         block, opens = opens, not line.strip() or bool(HEADING.match(line) or RULE.match(line))
         if h := HEADING.match(line):
@@ -654,8 +652,9 @@ def _interior(a: str, b: str) -> set[str]:
 
 
 def _list_ids(body: str, pos: int, sign: bool) -> tuple[set[str], set[str], int]:
-    """(the ids of the list of ids at `pos`: `2.9`, `2.8–2.10`, `4.8 and 4.9`, `§2.1, §2.3`; the ids inside its
-    ranges, when the list follows a section sign; where the list ends)."""
+    """(the ids of the list of ids at `pos`: `2.9`, `2.8–2.10`, `4.8 and 4.9`, `§2.1, §2.3`, up to a page locator
+    (`PAGE`: `§4.4, pp.51–53` lists 4.4); the ids inside its ranges, when the list follows a section sign; where the
+    list ends)."""
     ids, inner, prev, dash = set(), set(), "", False
     while (tok := NEXT_ID.match(body, pos)) and re.search(r"\d", tok.group("id")):
         r = RANGE.fullmatch(tok.group("id"))
@@ -665,6 +664,8 @@ def _list_ids(body: str, pos: int, sign: bool) -> tuple[set[str], set[str], int]
             inner |= _interior(*ends) if r else set()
             inner |= _interior(prev, ends[0]) if dash and prev else set()
         prev, pos = ends[-1], tok.end()
+        if PAGE.match(body, pos):                   # a page locator ends the list (`§4.4, pp.51–53`)
+            break
         gap = LIST_GAP.match(body, pos)
         if not gap or not (more := NEXT_ID.match(body, gap.end())) or not re.search(r"\d", more.group("id")):
             break
@@ -706,10 +707,54 @@ OUT_OF_FOLDER = re.compile(r"\.\./|/|[A-Za-z][\w+.-]*:")
 NAMED = re.compile(rf"{COMPOUND}|\[(?![ xX]\])[^\]\n]+\](?![(\[:])|\[[A-Z][\w.+-]*\]\(#"
                    rf"|(?<!\w)[A-Z][A-Za-z]+\d{{2,4}}[a-z]?(?!\w)|\]\((?:{OUT_OF_FOLDER.pattern})")
 LINK = re.compile(r"\[([^\]\n]*)\]\(([^)\s]*)")
-# The heading of a list of the README may carry a number before it (`## 3. Exact supplier contracts`) and an "and …"
-# after it (`## Downstream consumers and boundaries`); that of its list of suppliers, compared by `layout.title_key`.
-LIST_NUMBER, LIST_TAIL = r"(?:\d+[.)]?\s+)?", r"(?:\s+and\s+.+)?"
-SUPPLIERS_HEADING = re.compile(rf"{LIST_NUMBER}(?:exact supplier contracts|from (?:other )?roadmaps){LIST_TAIL}")
+# The headings under which a README keeps one of its own lists, as the READMEs on main write them: a census of every
+# heading outside the layers (of level 2, and those directly under a level-2 section that is no layer), each read by
+# what its section holds, gave these heads of each kind and the tails main writes after them. A list heading is a head,
+# with nothing after it or one of the tails of its kind, and a number before it (`## 3. References`), or an id before
+# a heading of Dependencies (`#### F.1 Dependencies`); compared by `layout.title_key` (lower case, emphasis aside).
+# `<name>` is a roadmap's name, `<id>` an id and `<words>` any words. A heading the census found over a section of another kind (`## Scope and ownership`,
+# `## Sources and proof requirements`, `## Coordination`) is none, and so is a head with another tail.
+LIST_HEADS = {
+    "suppliers": ("exact supplier contracts", "from other roadmaps", "from roadmaps", "from roadmaps on main",
+                  "results taken from other roadmaps", "what the library already provides",
+                  "what mathlib already has (consume)", "what mathlib supplies", "what tau ceti supplies",
+                  "already in mathlib or tau ceti", "prerequisites", "consumed, not redefined", "imported interfaces",
+                  "imported log <words>",
+                  "arithmetic and geometric boundaries", "additional <name> ownership", "existing interfaces",
+                  "design evidence and existing interfaces", "existing distribution and frobenius implementation",
+                  "library boundary", "library vocabulary", "owned elsewhere", "shared objects and their owners",
+                  "the canonical carrier", "supplier abbreviations", "cross-roadmap dependencies",
+                  "native floor and design direction", "carriers, conventions and suppliers",
+                  "scope, carriers and suppliers", "dependencies and single ownership",
+                  "<id> trace-formula imports and compatibility"),
+    "consumers": ("downstream consumers", "consumers", "downstream reuse contracts", "continuations in other roadmaps",
+                  "neighbouring roadmaps on main", "portfolio export contract", "supplied to later roadmaps",
+                  "supplied to other roadmaps", "the exported interface"),
+    "references": ("references", "bibliography", "mathematical sources", "sources", "design references",
+                   "classical sources of <words>"),
+    "dependencies": ("dependencies", "dependency order", "ordering", "build order", "construction routes",
+                     "internal dependencies", "internal ordering", "milestone graph", "milestone names and dependency order",
+                     "how they depend on one another", "prerequisite abbreviations"),
+}
+LIST_TAILS = {
+    "suppliers": ("and boundaries",),
+    "consumers": ("and boundaries", "and comparison boundaries"),
+    "references": ("and numbering", "and source versions", "and locators"),
+    "dependencies": ("and order", "and acceptance examples", "and completion", "and references", "and parallelism",
+                     "and claim size", "— the dependency graph"),
+}
+LIST_NUMBER, LIST_ID = r"(?:\d+[.)]?\s+)?", r"(?:\S*\d\S*\s+)?"
+
+
+def _vocabulary(words: Iterable[str]) -> str:
+    return "|".join(re.escape(w).replace("<name>", r"[a-z][a-z0-9]*").replace("<id>", r"\S*\d\S*")
+                    .replace("<words>", r"\S.*") for w in words)
+
+
+LIST_KINDS = {kind: re.compile(rf"{LIST_ID if kind == 'dependencies' else LIST_NUMBER}(?:{_vocabulary(heads)})"
+                               rf"(?:\s+(?:{_vocabulary(LIST_TAILS[kind])}))?") for kind, heads in LIST_HEADS.items()}
+SUPPLIERS_HEADING = LIST_KINDS["suppliers"]
+SUPPLIERS_OPENING = re.compile(rf"{LIST_NUMBER}(?:{_vocabulary(LIST_HEADS['suppliers'])})\b")
 ROADMAP_HEADING = re.compile(rf"From\s+(?![Oo]ther\b)\[?[A-Z].*|\[?(?:TauCetiRoadmap[.\s]+\w+|{COMPOUND})(?:\]\(.*\))?")
 
 
@@ -919,6 +964,15 @@ def insertions(old: list[str], new: list[str], where: str, starts=None, extends=
         verb = "changed" if tag == "replace" else "removed"
         problems += [f"{where} line {head + i + 1} {verb}: `{_clip(a[i])}`" + (explain(head + i) if explain else "")
                      for i in range(i1, i2)]
+    if problems and extends:
+        # the alignment of the lines may match an old line with the growth of another (old `foo` and `foo bar` each
+        # growing, `foo` into `foo bar`): every old line kept in order, equal or grown, is an addition all the same
+        at = _embedding(len(a), len(b), lambda i, j: a[i] == b[j] or grows(i, j))
+        if at is not None:
+            problems, extended = [], [(head + i, head + j) for i, j in enumerate(at) if a[i] != b[j]]
+            last = at[-1] + 1 if at else 0
+            blocks = [(head + i, head + start, head + j) for i, (start, j) in enumerate(zip([0] + [x + 1 for x in at], at))
+                      if start < j] + ([(head + len(a), head + last, head + len(b))] if last < len(b) else [])
     if len(problems) > 8:
         problems = problems[:8] + [f"{where}: and {len(problems) - 8} more lines changed or removed"]
     blocks.sort(key=lambda x: x[1])
@@ -926,6 +980,19 @@ def insertions(old: list[str], new: list[str], where: str, starts=None, extends=
         blocks = [_slide(new, block, starts, blocks[k - 1][2] if k else 0, blocks[k + 1][1] if k + 1 < len(blocks)
                          else len(new)) for k, block in enumerate(blocks)]
     return blocks, problems, extended
+
+
+def _embedding(n: int, m: int, same) -> list[int] | None:
+    """The first lines of `m` new lines, in order, that keep the `n` old ones (`same(i, j)`: new line j keeps old line
+    i), each taken as early as it can be; None when the old lines are not all kept."""
+    out, j = [], 0
+    for i in range(n):
+        j = next((x for x in range(j, m) if same(i, x)), None)
+        if j is None:
+            return None
+        out.append(j)
+        j += 1
+    return out
 
 
 def _slide(new: list[str], block: tuple[int, int, int], starts, low: int, high: int) -> tuple[int, int, int]:
@@ -1014,8 +1081,10 @@ class Addition:
     contents: int = 0                                      # lines added to its contents section
     listed: int = 0                                        # lines added to its own lists, and old lines grown there
     # (line of the new README, 1-based; "" for a line added to a list, "grown" for an old line of a list grown at its
-    # end, "contents" for a line of its contents; the text added) of every line no rule of the check reads
-    lines: list[tuple[int, str, str]] = field(default_factory=list)
+    # end, "contents" for a line of its contents; the line as it stands; the number of characters added at its end,
+    # its length for an added line; the list it stands in, named by its first line) of every line no rule of the check
+    # reads
+    lines: list[tuple[int, str, str, int, str]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -1034,18 +1103,29 @@ def _spans(o: Outline, wanted) -> list[tuple[int, int]]:
     return [(h.line, ends[h.line]) for h in heads if wanted(h)]
 
 
-# The supplier's own lists, inside which a supplier addition may add any line and grow an old line at its end:
-# its list of suppliers (`## Exact supplier contracts` with its subsections, whatever their headings, a `From other
-# roadmaps` subsection), a layer's Dependencies (`### Dependencies`, `#### F.1 Dependencies` numbered by its run,
-# or a paragraph that a `**Dependencies:**` label opens), its downstream consumers and its references. The headings
-# of the three lists of the README take a number before them (`## 3. Exact supplier contracts`) and an "and …"
-# after them (`## Downstream consumers and boundaries`, `## References and source versions`: `LIST_NUMBER`,
-# `LIST_TAIL`).
-SUPPLIERS_LIST = SUPPLIERS_HEADING
-CONSUMERS_LIST = re.compile(rf"{LIST_NUMBER}(?:other\s+)?(?:downstream(?:\s+consumers|\s+roadmaps"
-                            rf"|\s+branch\s+roadmaps)?|consumers){LIST_TAIL}")
-REFERENCES_LIST = re.compile(rf"{LIST_NUMBER}(?:{REFERENCES.pattern}){LIST_TAIL}")
-DEPENDENCIES_LIST = re.compile(r"(?:\S*\d\S*\s+)?dependencies")
+# The supplier's own lists, inside which a supplier addition may add any line and grow an old line at its end: those
+# under a list heading (`LIST_KINDS`: its suppliers, its consumers, its references, its Dependencies, each with its
+# subsections whatever their headings), and the paragraph that a `**Dependencies:**` label opens. Inside a list, a
+# subsection the census found over a section that holds no list (this roadmap's own targets, hypotheses it carries,
+# notes and corrections on its sources) is closed, as a subsection of contracts or gaps is: nothing goes in.
+CLOSED_SUBSECTIONS = frozenset((
+    "foundations owned here", "scheme and site contracts owned here", "trace contracts in this roadmap",
+    "short-character conjecture owned in layer 5", "analytic and trace contracts of part iii", "local adapter targets",
+    "local affine inputs", "classification prerequisite targets", "definitions for the headline statements",
+    "headline acceptance signatures", "representative lean signatures", "layers 6–7 ownership index",
+    "completed geometric stalks for divisor approximation", "continuous cochain contracts (p9.0 and p9.5)",
+    "continuous nonabelian prerequisite boundary", "family quotients by sub-p-divisible groups",
+    "inputs taken as hypotheses", "conditional inputs", "conditional arithmetic hypotheses",
+    "named hypotheses carried by the targets", "input hypotheses of layer 7", "explicit application inputs",
+    "finite-character hypothesis for the coefficient-prime application", "additional contracts used by the proof routes",
+    "arithmetic hypotheses for the geometric and rubin–stark applications",
+    "proof inputs that remain explicit construction targets",
+    "banach and analytic conventions for the supporting foundation §0.1", "analytic and integral dependencies",
+    "analytic boundary", "external implementation designs", "full odd-characteristic descent and its proof requirement",
+    "hilbert-module contract checks", "mathlib pull requests followed", "mathlib results followed",
+    "relations with other tau ceti areas", "scalar geometric input", "existing formalizations", "notes on the sources",
+    "corrections to the sources", "corrections to the printed sources", "source issues and conventions",
+    "source conventions and corrections"))
 # The words by which an old entry states a contract (in any letter case), which no supplier addition extends.
 CONTRACT_WORDS = ("must provide",)
 # What no text a supplier addition adds holds: a gap, `gap:<slug>` in any letter case and with or without a space
@@ -1071,11 +1151,16 @@ ADDITION_RULE = ("in a supplier's README a change may add units at the ends of l
                  "and an old line grows only at its end inside those lists")
 
 
-def _list_heading(text: str, line: str) -> bool:
-    """Whether a heading (its text, its line) opens one of the supplier's own lists."""
+def list_kind(text: str) -> str:
+    """The kind of list a heading's text opens (`LIST_KINDS`: "suppliers", "consumers", "references" or
+    "dependencies"), '' for a heading that opens none."""
     key = layout.title_key(text)
-    return any(x.fullmatch(key) for x in (SUPPLIERS_LIST, CONSUMERS_LIST, REFERENCES_LIST, DEPENDENCIES_LIST)) \
-        or depgraph.CONSUMERS_SECTION.match(line) is not None
+    return next((kind for kind, x in LIST_KINDS.items() if x.fullmatch(key)), "")
+
+
+def _list_heading(text: str, line: str = "") -> bool:
+    """Whether a heading (its text) opens one of the supplier's own lists."""
+    return bool(list_kind(text))
 
 
 def _list_blocks(o: Outline) -> list[tuple[int, int, int, int, bool]]:
@@ -1095,16 +1180,27 @@ def _list_blocks(o: Outline) -> list[tuple[int, int, int, int, bool]]:
     return sorted(x for x in found if not any(y[0] < x[0] < y[1] for y in found))
 
 
-def _contract_sections(o: Outline) -> list[tuple[int, int, int, str]]:
-    """(heading line, end, level, text) of each subsection of the list of suppliers whose heading states a
-    contract or lists gaps (`CONTRACT_HEADING`, whatever stands before or after the words: `### What Gears must
-    provide`, `### 2. Supplier gaps`), with the headings nested in it; and the list of suppliers itself when its
-    own heading does (`## Exact supplier contracts and gaps`)."""
+def _contract_sections(o: Outline) -> list[tuple[int, int, int, str, bool]]:
+    """(heading line, end, level, text, whether it states contracts or gaps) of each closed subsection of a list,
+    with the headings nested in it: a subsection of the list of suppliers whose heading states a contract or lists
+    gaps (`CONTRACT_HEADING`, whatever stands before or after the words: `### What Gears must provide`, `### 2.
+    Supplier gaps`), or a heading that opens as one of the list of suppliers does and says so (`## Exact supplier
+    contracts and gaps`), and a subsection of any list that holds no list (`CLOSED_SUBSECTIONS`, its number aside). A
+    subsection of contracts whose heading says no such word is not closed; its contract entries are (`_contract_lines`)."""
     heads = [x for x in o.items if x.kind == "heading"]
     ends = _section_ends(heads, len(o.lines))
-    sup = [h for h in heads if SUPPLIERS_HEADING.fullmatch(layout.title_key(h.text))]
-    return [(h.line, ends[h.line], h.level, h.text) for h in heads if CONTRACT_HEADING.search(h.text)
-            and any(g.line <= h.line < ends[g.line] and g.level <= h.level for g in sup)]
+    kinds = {h.line: list_kind(h.text) for h in heads}
+
+    def under(h: Item, kind: str = "") -> bool:
+        return any(g.line < h.line < ends[g.line] and g.level < h.level and kinds[g.line] and kind in ("", kinds[g.line])
+                   for g in heads)
+    out = []
+    for h in heads:
+        if CONTRACT_HEADING.search(h.text) and (under(h, "suppliers") or SUPPLIERS_OPENING.match(layout.title_key(h.text))):
+            out.append((h.line, ends[h.line], h.level, h.text, True))
+        elif re.sub(r"^\S*\d\S*\s+", "", layout.title_key(h.text)) in CLOSED_SUBSECTIONS and under(h):
+            out.append((h.line, ends[h.line], h.level, h.text, False))
+    return out
 
 
 def _contract_lines(lines: list[str]) -> set[int]:
@@ -1129,26 +1225,35 @@ def _contract_lines(lines: list[str]) -> set[int]:
 def _added_text_problems(where: str, b: list[str], added: list[tuple[int, str]]) -> list[str]:
     """What the text a supplier addition adds may not hold (`added`: (new line, its added text, the end of that
     line)): a gap in the words of `ADDED_GAP`, read with the line ends of the added text as spaces (`must` ending
-    one added line and `provide` opening the next) and after the old text of a line it grows; an HTML comment. A
-    line of a code fence is not read."""
+    one added line and `provide` opening the next), after the old text of a line it grows, and after the old line
+    right above an added line that opens no entry of its own (old `Gears must`, added `provide a pawl`); a blank
+    line, a list item, a table row or a heading opens new text (`must`, a blank line, `provide` is no wording); an
+    HTML comment. A line of a code fence is not read."""
     code, out = _code_lines(b), []
-    start = {j: len(b[j]) - len(text) for j, text in added if j not in code}     # where each line's added text starts
+    start = {j: len(b[j]) - len(text) for j, text in added if j not in code and text.strip()}   # where it starts
+
+    def entry(line: str) -> bool:                # a line that opens an entry of its own
+        return bool(HEADING.match(line) or LIST_ITEM.match(line) or line.lstrip().startswith("|"))
     runs: list[list[int]] = []                  # added text that runs on over line ends: a grown line opens a run
     for j in sorted(start):
-        if runs and j == runs[-1][-1] + 1 and not start[j]:
+        if runs and j == runs[-1][-1] + 1 and not start[j] and not entry(b[j]):
             runs[-1].append(j)
         else:
             runs.append([j])
     found = set()
     for run in runs:
-        at = [0]
+        j0 = run[0]
+        lead = b[j0 - 1] if (j0 and not start[j0] and j0 - 1 not in start and j0 - 1 not in code and b[j0 - 1].strip()
+                             and not entry(b[j0]) and not HEADING.match(b[j0 - 1])) else ""
+        skip = len(lead) + 1 if lead else start[j0]          # the old text the added text goes on from
+        at = [len(lead) + 1 if lead else 0]
         for j in run[:-1]:
             at.append(at[-1] + len(b[j]) + 1)
-        text = " ".join(b[j] for j in run)
+        text = (lead + " " if lead else "") + " ".join(b[j] for j in run)
         for m in ADDED_GAP.finditer(text):
-            if m.end() <= start[run[0]]:
-                continue                        # the old text of a grown line
-            j = run[bisect_right(at, max(m.start(), start[run[0]])) - 1]
+            if m.end() <= skip:
+                continue                        # the old text of a grown line, or of the line above
+            j = run[max(bisect_right(at, max(m.start(), skip)) - 1, 0)]
             if j not in found:
                 found.add(j)
                 out.append(f"{where} line {j + 1}: the added text holds a gap (`{_clip(text[m.start():], 50)}`): a "
@@ -1203,65 +1308,155 @@ HTML_BLOCKS = ((re.compile(r" {0,3}<(?:script|pre|style|textarea)(?=[\s>]|$)", r
 HTML_RAW_TAG = re.compile(r" {0,3}</?(?:script|pre|style|textarea)\b", re.IGNORECASE)
 HTML_TAG_LINE = re.compile(r" {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'"
                            r"|\"[^\"]*\"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$")
+# A setext underline (`===` or `---` under a paragraph line makes it a heading), a list item's marker, and a tag whose
+# content a reader does not see until he opens it (`<details>`), which an addition closes in the lines it adds with it.
+SETEXT = re.compile(r" {0,3}(?:=+|-+)[ \t]*$")
+LIST_MARKER = re.compile(r"( {0,3})([-*+]|\d{1,9}[.)])(?:([ \t]+)\S|[ \t]*$)")
+FOLDED = re.compile(r"<(/?)(details|dialog)\b", re.IGNORECASE)
+
+
+def _indent(line: str) -> int:
+    """The columns of a line's leading white space (a tab to the next multiple of four)."""
+    n = 0
+    for c in line:
+        if c not in " \t":
+            break
+        n += 1 if c == " " else 4 - n % 4
+    return n
 
 
 def _hidden(lines: list[str]) -> dict[int, tuple[str, int]]:
-    """The lines (0-based) Markdown reads as code or as raw HTML, each with ("code" or "HTML", the line that opens
-    its block): the lines of a code fence (as `_code_lines` reads them) and those of a raw HTML block
-    (`HTML_BLOCKS`), which runs to the line that holds its end, else to a blank line."""
-    out, k = {}, 0
+    """The lines (0-based) Markdown reads as code or as raw HTML, each with ("code", "indented" or "HTML", the line
+    that opens its block), as CommonMark reads them inside the list items they stand in: a code fence (a line of three backticks
+    with no backtick after them, or of three tildes) to its closing fence; an indented code block (four columns past
+    the list item it stands in, after no paragraph line); a raw HTML block (`HTML_BLOCKS`) to the line that holds its
+    end, else to a blank line (a tag alone on its line, kind 7, after no paragraph line). A block opened inside a list
+    item ends where the item does, at a line indented less than its content."""
+    out, items, para, k = {}, [], False, 0          # the content columns of the open list items, innermost last
     while k < len(lines):
-        line, start = lines[k], k
-        if m := FENCE.match(line):
+        line = lines[k]
+        if not line.strip():
+            para, k = False, k + 1
+            continue
+        ind = _indent(line)
+        while items and ind < items[-1] and not (para and not _block_start(line)):
+            items.pop()
+        base = items[-1] if items else 0
+        body = " " * max(ind - base, 0) + line.lstrip(" \t")
+        start = k
+        if ind - base >= 4 and not para:                     # an indented code block
+            while k < len(lines) and (not lines[k].strip() or _indent(lines[k]) >= base + 4):
+                if lines[k].strip():
+                    out[k] = ("indented", start)
+                k += 1
+            continue
+        if m := FENCE.match(body):
             out[k], k = ("code", start), k + 1
-            while k < len(lines):
-                out[k], f = ("code", start), FENCE.match(lines[k])
+            while k < len(lines) and (not base or not lines[k].strip() or _indent(lines[k]) >= base):
+                out[k], f = ("code", start), FENCE.match(lines[k].lstrip(" \t"))
                 k += 1
                 if f and f.group(1)[0] == m.group(1)[0] and len(f.group(1)) >= len(m.group(1)) \
                         and not lines[k - 1].strip()[len(f.group(1)):].strip():
                     break
+            para = False
             continue
-        block = next(((o, e) for o, e in HTML_BLOCKS if o.match(line)), None)
-        if block is None and HTML_TAG_LINE.match(line) and not HTML_RAW_TAG.match(line) \
-                and (not k or not lines[k - 1].strip() or HEADING.match(lines[k - 1])):
+        block = next(((o, e) for o, e in HTML_BLOCKS if o.match(body)), None)
+        if block is None and not para and HTML_TAG_LINE.match(body) and not HTML_RAW_TAG.match(body):
             block = (None, None)
-        if block is None:
-            k += 1
+        if block is not None:
+            opener, end = block
+            pos = opener.match(body).end() if opener else 0
+            while k < len(lines) and (not base or _indent(lines[k]) >= base or not lines[k].strip()) and (
+                    lines[k].strip() if end is None else not end.search(lines[k] if k > start else body,
+                                                                         pos if k == start else 0)):
+                out[k], k = ("HTML", start), k + 1
+            if end is not None and k < len(lines) and (not base or _indent(lines[k]) >= base):
+                out[k], k = ("HTML", start), k + 1
+            para = False
             continue
-        opener, end = block
-        pos = opener.match(line).end() if opener else 0
-        while k < len(lines) and (lines[k].strip() if end is None
-                                  else not end.search(lines[k], pos if k == start else 0)):
-            out[k], k = ("HTML", start), k + 1
-        if end is not None and k < len(lines):
-            out[k], k = ("HTML", start), k + 1
+        if HEADING.match(body) or RULE.match(body) or (para and SETEXT.match(body)):
+            para = False
+        elif m := LIST_MARKER.match(body):
+            gap = len(m.group(3) or " ")
+            items.append(base + len(m.group(1)) + len(m.group(2)) + (gap if gap <= 4 else 1))
+            para = bool(m.group(3))
+        else:
+            para = True
+        k += 1
     return out
 
 
-def _outline_problems(where: str, old: Outline, new: Outline, blocks) -> list[str]:
-    """The old headings and bold labels (`_items`, outside code and raw HTML) that the new README does not read
-    again as they stand, on the line it keeps for each (`blocks`, as `insertions` gives them for a change that
-    changes no old line): an added line that turns old text into code (a code fence it opens and does not close)
-    or into raw HTML (`<pre>`, `<details>` and the like: `_hidden`), or that runs into an old label."""
+def _block_start(line: str) -> bool:
+    """Whether a line opens a block of its own (no lazy line of a paragraph): a list item, a heading, a rule, a fence,
+    a block quote, a raw HTML block."""
+    body = line.lstrip(" \t")
+    return bool(LIST_MARKER.match(body) or HEADING.match(body) or RULE.match(body) or FENCE.match(body)
+                or body.startswith(">") or any(o.match(body) for o, _e in HTML_BLOCKS))
+
+
+def _reading_problems(where: str, old: Outline, new: Outline, blocks, grown: dict[int, str]) -> list[str]:
+    """Every old line read as it was (`blocks`, as `insertions` gives them for a change that changes no old line): an
+    old line outside code and raw HTML stays outside them, one inside stays inside (`_hidden`); every old heading and
+    bold label is read again as it stands, and no line reads as one that did not (`_items`); no added line of `=` or
+    `-` signs stands directly under an old line, which it would make a heading; and every `<details>` an added run of
+    lines, or an old line's growth (`grown`: its new line -> the text it appends), opens, it closes (a blank line reads
+    the same everywhere). A refusal names the added line and the first old line whose reading it changes."""
     inserted = {j for _i, j1, j2 in blocks for j in range(j1, j2)}
     kept = [j for j in range(len(new.lines)) if j not in inserted]
-    was, hidden = _hidden(old.lines), _hidden(new.lines)
-    now = {x.line: x for x in new.items if x.line not in hidden}
-    lost = [kept[x.line] for x in old.items if x.line not in was and x.line < len(kept)
-            and ((y := now.get(kept[x.line])) is None or (y.kind, y.level, y.text) != (x.kind, x.level, x.text))]
-    if not lost:
-        return []
-    j = lost[0]
-    what = f"`{_clip(new.lines[j], 60)}`" + (f", and {len(lost) - 1} more old headings and labels after it"
-                                              if len(lost) > 1 else "")
-    if j in hidden:
-        how, opens = hidden[j]
-        into, block = ("a raw HTML block", "raw HTML block") if how == "HTML" else ("code", "code fence")
-        return [(f"{where} line {j + 1}: an added line turns old text into {into}: {what} lies in the {block} that "
-                 f"line {opens + 1} opens (an addition closes every code fence and raw HTML block it opens, and leaves "
-                 "every old heading and label as it is read)")]
-    return [(f"{where} line {j + 1}: {what} is no longer a heading or a label of its own: an added line runs into it "
-             "(an addition leaves every old heading and label as it is read)")]
+    was, now = _hidden(old.lines), _hidden(new.lines)
+    olds = {x.line: (x.kind, x.level, x.text) for x in old.items if x.line not in was}
+    news = {x.line: (x.kind, x.level, x.text) for x in new.items if x.line not in now}
+    rule = "(an addition closes every code fence and raw HTML block it opens, and leaves every old line read as it was)"
+
+    def added_above(j: int) -> int:
+        return max((k for k in inserted if k < j), default=j)
+    out = []
+    for i, j in enumerate(kept[:len(old.lines)]):
+        text = f"`{_clip(old.lines[i], 60)}`"
+        if not old.lines[i].strip():
+            continue                                # a blank line reads the same inside code or out of it
+        if (i in was) != (j in now):
+            how, opens = now[j] if j in now else was[i]
+            into = "a raw HTML block" if how == "HTML" else "code"
+            if j in now:
+                k = opens if opens in inserted else added_above(j)
+                out.append(f"{where} line {k + 1}: an added line turns old text into {into}: old line {i + 1}, {text}, "
+                           f"lies in the {'raw HTML block' if how == 'HTML' else 'code'} that line {opens + 1} opens {rule}")
+            else:
+                out.append(f"{where} line {added_above(j) + 1}: an added line takes old text out of {into}: old line "
+                           f"{i + 1}, {text}, no longer lies in it {rule}")
+        elif i not in was and olds.get(i) != news.get(j):
+            out.append(f"{where} line {added_above(j) + 1}: old line {i + 1}, {text}, is "
+                       + ("no longer a heading or a label of its own: an added line runs into it" if i in olds
+                          else "read as a heading or a label it was not")
+                       + " (an addition leaves every old heading and label as it is read)")
+        if out:
+            break
+    for _i, j1, _j2 in blocks:
+        if j1 and j1 - 1 not in inserted and SETEXT.match(new.lines[j1]) and new.lines[j1 - 1].strip():
+            i = kept.index(j1 - 1)
+            out.append(f"{where} line {j1 + 1}: an added line of `=` or `-` signs stands directly under old line {i + 1}, "
+                       f"`{_clip(old.lines[i], 60)}`, and makes it a heading (an addition leaves every old line read as "
+                       "it was)")
+    runs = [(j2, [(j, new.lines[j]) for j in range(j1, j2) if now.get(j, ("",))[0] not in ("code", "indented")])
+            for _i, j1, j2 in blocks]
+    for j, text in sorted(grown.items()):
+        runs.append((j + 1, [(j, text)]))
+    for end, run in runs:
+        opened = []
+        for j, text in run:
+            for m in FOLDED.finditer(text):
+                if m.group(1):
+                    opened = opened[:-1]
+                else:
+                    opened.append(j)
+        if opened:
+            opened, after = opened[0], next((kept.index(j) for j in range(end, len(new.lines)) if j not in inserted), None)
+            out.append(f"{where} line {opened + 1}: an added `<details>` is not closed by the lines added with it"
+                       + (f": old line {after + 1}, `{_clip(old.lines[after], 60)}`, and the text after it are folded "
+                          "away in it" if after is not None else "")
+                       + " (an addition closes every `<details>` it opens, in the lines it adds with it)")
+    return out
 
 
 def tags_only_change(old: str, new: str) -> bool:
@@ -1298,11 +1493,18 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
     lists = _list_blocks(old)
     contracts, closed = _contract_lines(a), _contract_sections(old)
 
-    def contract(i: int):                         # the subsection of contracts or gaps old line i stands in
+    def contract(i: int):                         # the closed subsection old line i stands in
         return next((c for c in closed if c[0] <= i < c[1]), None)
+
+    def shut(c) -> str:                           # why nothing goes into the closed subsection c
+        return (f"the contracts of `{_clip(c[3], 50)}` are not extended" if c[4] else
+                f"`{_clip(c[3], 50)}` holds no list of the supplier, and nothing is added to it")
 
     def listed(i: int, level: int = 7):           # the list an insertion before old line i lands in; a heading in it
         return next((x for x in lists if x[0] < i <= x[1] and x[2] < level and (not x[3] or level >= x[3])), None)
+
+    def named(x) -> str:                          # a list, as the review is told it: its first line, where it stands now
+        return f"`{_clip(a[x[0]], 60)}` (line {now[x[0]] + 1})" if x and x[0] < len(now) else ""
 
     def holds(i: int) -> bool:                    # old line i is a line of one of the lists, and no heading
         return not HEADING.match(a[i]) and any(h < i < end or (own and i == h) for h, end, _l, _s, own in lists)
@@ -1311,17 +1513,19 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         return " (an old heading stays as it is: it does not grow, in a list or out of one)" if HEADING.match(a[i]) \
             else f" ({ADDITION_RULE})"
     blocks, problems, extended = insertions(a, b, where, starts=_opens_item, extends=holds, explain=explain)
+    inserted = {j for _i, j1, j2 in blocks for j in range(j1, j2)}
+    now = [j for j in range(len(b)) if j not in inserted]        # the new line of each old line
     out.problems += problems
     if not problems:
         out.problems += _tag_problems(where, old_readme.split("\n"), new_readme.split("\n"), blocks, extended)
-        out.problems += _outline_problems(where, old, new, blocks)
+        out.problems += _reading_problems(where, old, new, blocks, {j: b[j][len(a[i]):] for i, j in extended})
     added: list[tuple[int, str]] = [(j, b[j][len(a[i]):]) for i, j in extended]
-    out.lines += [(j + 1, "grown", b[j][len(a[i]):]) for i, j in extended]
+    out.lines += [(j + 1, "grown", b[j], len(b[j]) - len(a[i]), named(next((x for x in lists if x[0] < i < x[1] or x[0] == i),
+                                                                          None))) for i, j in extended]
     for i, j in extended:
         out.listed += 1
         if c := contract(i):
-            out.problems.append(f"{where} line {j + 1}: grows `{_clip(a[i], 50)}` under `{_clip(c[3], 50)}`: the "
-                                f"contracts of `{_clip(c[3], 50)}` are not extended")
+            out.problems.append(f"{where} line {j + 1}: grows `{_clip(a[i], 50)}` under `{_clip(c[3], 50)}`: {shut(c)}")
         elif i in contracts:
             out.problems.append(f"{where} line {j + 1}: grows an old entry that states a contract "
                                 f"(`{_clip(a[i], 50)}`): an old contract entry is not extended")
@@ -1338,8 +1542,7 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         c = contract(i - 1)
         if c and not ((m := HEADING.match(b[s])) and len(m.group(1)) <= c[2] and not any(a[k].strip()
                                                                                        for k in range(i, c[1]))):
-            out.problems.append(f"{where} line {s + 1}: `{_clip(b[s])}` added under `{_clip(c[3], 50)}`: the "
-                                f"contracts of `{_clip(c[3], 50)}` are not extended")
+            out.problems.append(f"{where} line {s + 1}: `{_clip(b[s])}` added under `{_clip(c[3], 50)}`: {shut(c)}")
             continue
         # lines that end with a blank line, after the blank line that ends a list (a `**Dependencies:**` paragraph),
         # are the same lines read one line up: a paragraph of the list
@@ -1349,7 +1552,7 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         if cut > s and listed(li) is not None:
             added += [(k, b[k]) for k in range(s, cut)]
             out.listed += sum(bool(b[k].strip()) for k in range(s, cut))
-            out.lines += [(k + 1, "", b[k]) for k in range(s, cut) if b[k].strip()]
+            out.lines += [(k + 1, "", b[k], len(b[k]), named(listed(li))) for k in range(s, cut) if b[k].strip()]
             if s == j1 and i - 1 in contracts and not (HEADING.match(b[s]) or LIST_ITEM.match(b[s])
                                                        or b[s].lstrip().startswith("|")):
                 out.problems.append(f"{where} line {s + 1}: added under an old entry that states a contract "
@@ -1361,7 +1564,7 @@ def supplier_addition(consumer: str, old_readme: str | None, new_readme: str, ol
         if e - s == 1 and LIST_ITEM.match(b[s]) and not _opens_item(b[s]) and any(h < i <= end for h, end in contents):
             out.contents += 1
             added.append((s, b[s]))
-            out.lines.append((s + 1, "contents", b[s]))
+            out.lines.append((s + 1, "contents", b[s], len(b[s]), "the contents"))
             continue
         added += [(k, b[k]) for k in range(s, e)]
         layer = old.layer_at(i)
@@ -1709,19 +1912,9 @@ class Gap:
 
 
 def _code_lines(lines: list[str]) -> set[int]:
-    """The lines (0-based) of a README's code fences, the fences included."""
-    out, fence = set(), ""
-    for n, line in enumerate(lines):
-        m = FENCE.match(line)
-        if fence:
-            out.add(n)
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
-                    and not line.strip()[len(m.group(1)):].strip():
-                fence = ""
-        elif m:
-            out.add(n)
-            fence = m.group(1)
-    return out
+    """The lines (0-based) of a README's code fences, the fences included, as CommonMark reads them (`_hidden`: a
+    fence opened in a list item ends with the item; a line that opens with a code span is none)."""
+    return {k for k, (how, _start) in _hidden(lines).items() if how == "code"}
 
 
 def readme_gaps(text: str) -> list[Gap]:
