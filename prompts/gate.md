@@ -85,6 +85,8 @@ or models in the first line of any section. Then the exact build outcome and the
 
 <!-- include: sections/dependencies.md -->
 
+<!-- include when add: sections/gaps-and-order.md -->
+
 <!-- include: sections/adversarial.md -->
 
 <!-- include: sections/sources-rules.md -->

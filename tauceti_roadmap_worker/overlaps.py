@@ -26,6 +26,10 @@ renumbers the sections other roadmaps cite. This module states the mechanical pa
 * `copies`: an open pull request adds a roadmap folder that main has gained since the pull request
   branched (the README is on main, not at the merge base, and the head does not move it there): a
   second copy of a merged roadmap, which no review of its statements can make mergeable.
+* `collisions`: a new unit id that two open pull requests, or a pull request and a board package, or two
+  board packages, add to the same roadmap on main with different texts (each, say, appending its supplier
+  addition to one layer under the next free number): whichever merges second renumbers its addition and
+  its citations. Reported under `[roadmap] supplier_gaps = "add"`.
 * `neighbours`: the roadmap folders, at open heads or on main, whose READMEs share the most vocabulary
   with a README (tf-idf cosine over words), where two roadmaps that plan the same objects are
   likeliest to be.
@@ -51,7 +55,7 @@ from itertools import combinations, pairwise
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import depgraph, sectiontags
+from . import additions, depgraph, sectiontags
 from . import openroadmaps as o
 from .gates import IMPORT_KEYWORD
 
@@ -469,6 +473,43 @@ def _changes(state: Path, index: dict, *, only: str = "", pr: int = 0,
     return out, copies
 
 
+@dataclass(frozen=True)
+class Collision:
+    roadmap: str              # the roadmap on main they add to
+    id: str                   # the new unit id they add
+    who: tuple[str, ...]      # the adders: open pull requests (`#7`) and board packages (`package Clocks`)
+
+
+def collisions(state: Path, index: dict, *, only: str = "", pr: int = 0,
+               packages: dict[str, dict[str, list[tuple[str, str]]]] | None = None, own: str = "") -> list[Collision]:
+    """Every unit id that two or more adders add to the same roadmap on main with different texts: the
+    open pull requests (an id a head defines and its merge base did not, `additions.added_units`) and the
+    board `packages` given (label -> supplier -> (id, unit text) of the units its additions take on main).
+    The same unit added twice (a pull request stacked on another) is no collision. `only`, `pr` and `own`
+    narrow it to one roadmap, or to the ids one pull request or one package adds. Nothing is resolved:
+    the second to merge renumbers."""
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for rev in revisions(state, index, only=only):
+        for uid, text in additions.added_units(rev.base, rev.head):
+            found.setdefault((rev.name.rsplit("/", 1)[-1], uid), {})[f"#{rev.pr['pr']}"] = text
+    for label, by_supplier in (packages or {}).items():
+        for supplier, units in by_supplier.items():
+            for uid, text in units:
+                found.setdefault((supplier.rsplit("/", 1)[-1], uid), {})[label] = text
+    out = []
+    for (name, uid), who in sorted(found.items()):
+        if len(who) < 2 or len(set(who.values())) < 2 or (only and name != only.rsplit("/", 1)[-1]):
+            continue
+        if (pr and f"#{pr}" not in who) or (own and own not in who):
+            continue
+        out.append(Collision(name, uid, tuple(sorted(who, key=lambda w: (not w.startswith("#"),
+                                                                          int(w[1:]) if w[1:].isdigit() else 0, w)))))
+    return out
+
+
+COLLISION_NOTE = "the second to merge renumbers its addition and its citations"
+
+
 def revisions(state: Path, index: dict, *, only: str = "", pr: int = 0,
               names: Collection[str] | None = None) -> list[Revision]:
     """Each roadmap on main whose README an open pull request changes since its merge base with main
@@ -881,13 +922,17 @@ def _copy_text(copy: Copy, texts: list[tuple[str, str, str]]) -> list[str]:
 
 
 def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
-           texts: list[tuple[str, str, str]] | None = None) -> tuple[str, int]:
+           texts: list[tuple[str, str, str]] | None = None, adding: bool = False,
+           packages: dict[str, dict[str, list[tuple[str, str]]]] | None = None) -> tuple[str, int]:
     """(Markdown, number of facts) for the roadmap `name` whose README is `readme`, at the head of open
     pull request `pr` when it is one: the other open pull requests that change its folder, the ids it
     cites that an open pull request drops or that only an open revision defines, the ids `pr` drops
     that other roadmaps cite, and its closest neighbours, open and on main. First of all, when `pr`
     adds a roadmap main already has, that it is a second copy. `readme` is read without its section tags
-    (`sectiontags.strip_tags`), as `texts` are."""
+    (`sectiontags.strip_tags`), as `texts` are. With `adding` (`[roadmap] supplier_gaps = "add"`), the ids
+    `pr` adds to a roadmap on main that another open pull request adds too, or, for a board package (`packages`
+    holds `package <name>` with the others), the ids its additions take that an open pull request or another
+    package adds too (`collisions`)."""
     readme = sectiontags.strip_tags(readme or "")
     texts = readmes(state, index) if texts is None else texts
     lines, facts = _header(index, f"Overlaps of {name} with the open roadmap pull requests"), 0
@@ -948,6 +993,15 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
             lines.append("None.")
         lines.append("")
 
+    if adding and (pr > 0 or packages):
+        own = f"package {name}" if packages and not pr else ""
+        adder = "package" if own else "pull request"
+        lines += [f"## Ids this {adder} adds to a roadmap that another open pull request or board package adds too", ""]
+        found = collisions(state, index, pr=pr, packages=packages, own=own)
+        facts += len(found)
+        lines += [f"- {c.roadmap} §{c.id}: " + ", ".join(c.who) + f" ({COLLISION_NOTE})" for c in found] or ["None."]
+        lines.append("")
+
     counts = word_counts(texts)
     near = neighbours(texts, readme, own=name, own_pr=pr, counts=counts)
     lines += ["## Open roadmaps closest in vocabulary", ""]
@@ -964,8 +1018,9 @@ def report(state: Path, index: dict, name: str, readme: str, *, pr: int = 0,
     return "\n".join(lines) + "\n", facts
 
 
-def report_all(state: Path, index: dict, *, merge: bool = True) -> str:
-    """Every shared roadmap folder and every dropped id cited elsewhere, across the open pull requests."""
+def report_all(state: Path, index: dict, *, merge: bool = True, adding: bool = False) -> str:
+    """Every shared roadmap folder and every dropped id cited elsewhere, across the open pull requests; with
+    `adding` (`[roadmap] supplier_gaps = "add"`), every new id two of them add to one roadmap."""
     lines = _header(index, "Overlaps between the open roadmap pull requests")
     folders = shared(state, index, merge=merge)
     lines += ["## Roadmaps that two or more open pull requests change", ""]
@@ -990,4 +1045,8 @@ def report_all(state: Path, index: dict, *, merge: bool = True) -> str:
         lines += [f"  - {label}: cited by {_citers(rs)}" for label, rs in sorted(by_pr[number].items())]
     if not by_pr:
         lines.append("None.")
+    if adding:
+        lines += ["", "## New ids two open pull requests add to the same roadmap", ""]
+        lines += [f"- {c.roadmap} §{c.id}: " + ", ".join(c.who) + f" ({COLLISION_NOTE})"
+                  for c in collisions(state, index)] or ["None."]
     return "\n".join(lines) + "\n"

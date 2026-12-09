@@ -110,6 +110,8 @@ README; the supplier replacements and duplication removals; and anything unresol
 
 <!-- include: sections/dependencies.md -->
 
+<!-- include when add: sections/gaps-and-order.md -->
+
 <!-- include: sections/adversarial.md -->
 
 <!-- include: sections/untrusted.md -->

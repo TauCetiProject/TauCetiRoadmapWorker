@@ -51,6 +51,7 @@ from pathlib import Path
 
 from . import board, gates, gitops, sources
 from .board import Job, comment_json, make_id, new_job
+from .config import gap_mode, stamp
 from .gh import GHError, transient
 
 EXPLORER = "CBirkbeck/tauceti-explorer"
@@ -252,8 +253,9 @@ def packet_manifest(packet: Path, name: str, deny: tuple[str, ...] = ()) -> str:
 
 def plan_roadmap(ex: Explorer, name: str, packages_dir: str,
                  redteam: tuple[tuple[str, str], ...] = (("codex", ""), ("claude", "")),
-                 deny: tuple[str, ...] = ()) -> Step | None:
-    """What the import does for one roadmap (None: the explorer has nothing for it). Pure."""
+                 deny: tuple[str, ...] = (), mode: str = "contract") -> Step | None:
+    """What the import does for one roadmap (None: the explorer has nothing for it). `mode`: the `[roadmap]
+    supplier_gaps` mode the red-team passes of an accepted package are stamped with (`plan_package`). Pure."""
     mine = ex.of(name)
     pkg, dest = ex.bp / "packages" / name, board.package_dir(packages_dir, name)
     readme, packet = ex.bp / "readmes" / f"{name}.md", ex.bp / "packets" / f"{name}.json"
@@ -266,7 +268,7 @@ def plan_roadmap(ex: Explorer, name: str, packages_dir: str,
         return Step(name, stage, source=j["id"], issue=ex.issue(j["id"]),
                     skip=f"in flight in the explorer: {j['id']} is {j['state']}")
     if stage == "package":
-        step = plan_package(ex, name, pkg, dest, mine, redteam)
+        step = plan_package(ex, name, pkg, dest, mine, redteam, mode)
     elif stage == "design":
         step = plan_design(ex, name, dest, designs, mine, readme, packet)
     else:
@@ -317,7 +319,11 @@ def plan_target(ex: Explorer, name: str, designs: list[dict]) -> Step | None:
 
 
 def plan_package(ex: Explorer, name: str, pkg: Path, dest: str, mine: list[dict],
-                 redteam: tuple[tuple[str, str], ...] = (("codex", ""), ("claude", ""))) -> Step:
+                 redteam: tuple[tuple[str, str], ...] = (("codex", ""), ("claude", "")),
+                 mode: str = "contract") -> Step:
+    """A package the explorer wrote: its red team here when the explorer's independent review accepted it (the
+    passes stamped with `mode`, the configuration's `[roadmap] supplier_gaps` when they are filed, which
+    `board.successors` carries to their fixes and the port), else its independent review here."""
     files = {f"{dest}/{f}": pkg / f for f in ("README.md", "Suggested.lean", "metadata.toml") if (pkg / f).is_file()}
     try:
         review = json.loads((pkg / "review.json").read_text(encoding="utf-8")).get("review", {})
@@ -327,7 +333,8 @@ def plan_package(ex: Explorer, name: str, pkg: Path, dest: str, mine: list[dict]
     if status == "accepted" and reviewer.startswith("independent-review-"):
         source = reviewer[len("independent-review-"):]
         files[f"{dest}/review.json"] = pkg / "review.json"
-        passes = [new_job(rt, requires_agent=agent, requires_model=model, inputs=explorer_inputs(ex, source),
+        passes = [new_job(rt, requires_agent=agent, requires_model=model, inputs={**explorer_inputs(ex, source),
+                                                                                  **stamp(mode)},
                           note=f"Imported from the explorer: the package was accepted by the independent review {source}; "
                                "its red-team rounds run here.")
                   for rt, (agent, model) in zip(board.redteam_passes(name, 1, len(redteam)), redteam, strict=True)]
@@ -348,14 +355,14 @@ def plan_import(ex: Explorer, packages_dir: str, jobs: list[Job], pending: dict[
                 kinds: tuple[str, ...] = STAGES, names: tuple[str, ...] = (),
                 ported: dict[str, str] | None = None,
                 redteam: tuple[tuple[str, str], ...] = (("codex", ""), ("claude", "")),
-                deny: tuple[str, ...] = ()) -> list[Step]:
+                deny: tuple[str, ...] = (), mode: str = "contract") -> list[Step]:
     """Every roadmap's step, filtered by stage and name, with what is already done marked as
     skipped. `pending` maps roadmap names to open import pull requests, `ported` to where the roadmap
     repository has them already. Pure."""
     ported = ported or {}
     steps = []
     for name in names or ex.names():
-        step = plan_roadmap(ex, name, packages_dir, redteam, deny)
+        step = plan_roadmap(ex, name, packages_dir, redteam, deny, mode)
         if step is None:
             if names:
                 steps.append(Step(name, "-", skip="the explorer has nothing for it"))
@@ -516,7 +523,7 @@ def import_explorer(ctx, root: Path, kinds: tuple[str, ...] = STAGES, names: tup
     ex = Explorer.read(root)
     steps = plan_import(ex, ctx.cfg.board.packages_dir, ctx.board.all_jobs(), open_imports(ctx), kinds, names,
                         ported_roadmaps(ctx), tuple((p.agent, p.model) for p in ctx.cfg.redteam.passes),
-                        tuple(ctx.cfg.sources.deny))
+                        tuple(ctx.cfg.sources.deny), gap_mode(ctx.cfg))
     for step in steps:
         if step.skip:
             step.outcome = "skipped: " + step.skip

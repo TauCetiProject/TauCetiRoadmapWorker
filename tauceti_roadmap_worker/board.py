@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+from .config import STAMP
 from .gh import GH, GHError, GHHalt, GHRateLimited, check_fence
 
 KINDS = ("target", "design", "package", "review", "fix", "port", "redteam", "gate", "errata", "prreview", "report")
@@ -394,6 +395,7 @@ class Outcome:
     round_complete: bool = False  # redteam: every pass of this round is done
     report: str = ""         # review on a board pull request: its comments (else read from the board's main)
     head: str = ""           # review on a board pull request: the head reviewed (where the round's repair report is)
+    supplier_gaps: str = ""  # an accepting review or settling fix: "add" when the package was accepted under it
 
 
 def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_rounds: int = 2,
@@ -408,10 +410,16 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
     under `[board] settle_minor`) releases what the accepted design or package releases. Red-team
     pass jobs name
     the agent (`requires_agent`) and, when `[redteam] passes` pins one, the model
-    (`requires_model`) of their pass; they are independent of every author of the package."""
+    (`requires_model`) of their pass; they are independent of every author of the package.
+
+    The mode stamp of an acceptance under `[roadmap] supplier_gaps = "add"` (`outcome.supplier_gaps`)
+    goes into the inputs of the jobs it releases (`config.STAMP`), and from each of them into the next:
+    the red-team passes, their fixes, the port and the red team that follows a port carry the mode the
+    package was accepted in. A fix rewrites the package's files, never a job, so it cannot change it."""
     j = parse_job_id(job.id)
     name = j.name
     models = tuple(redteam_models) + ("",) * (len(redteam_agents) - len(redteam_models))
+    carried = {STAMP: "add"} if job.inputs.get(STAMP) == "add" else {}       # the mode this job was held to
 
     def redteam_round(round_: int, after: list[str], independent_of: list[str], inputs: dict) -> list[Job]:
         return [new_job(rt, after=after, independent_of=independent_of, requires_agent=agent, requires_model=model,
@@ -427,13 +435,14 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
     def accepted_package() -> list[Job]:
         """What an accepted package releases: its red team on its board pull request, else its port."""
         board_pr = outcome.pr or job.inputs.get("board_pr")
+        accepted = {STAMP: "add"} if outcome.supplier_gaps == "add" else {}
         if redteam_rounds < 1 or not board_pr:
             # No red team configured, or a review from before the board pull requests (no PR to red-team on).
-            return [new_job(make_id("port", name), after=[job.id])]
+            return [new_job(make_id("port", name), after=[job.id], inputs=dict(accepted))]
         authors = authors_of_round("PKG", name, j.round)
         return redteam_round(1, [job.id], authors,
                              {"board_pr": board_pr, "operator": outcome.operator or job.inputs.get("operator", ""),
-                              "authors": authors})
+                              "authors": authors, **accepted})
 
     art = artefact_of(job.id)
     if (j.prefix, art) == ("FIX", "PKG") and outcome.verdict == "accepted":
@@ -465,7 +474,7 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
             return []
         if not resume and any(a.startswith("FIX-RT-") for a in job.after):
             return []
-        inputs = {"pr": outcome.pr, "operator": outcome.operator}
+        inputs = {"pr": outcome.pr, "operator": outcome.operator, **carried}
         repair = job.inputs.get("repair", "") if resume > 1 else ""
         if repair:
             inputs.update(previous=list(job.inputs.get("previous", [])), repair=repair)
@@ -480,11 +489,11 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
             return [new_job(make_id("fix", name, j.round, "RT"), after=passes,
                             requires_operator=job.inputs.get("operator", ""),
                             inputs={"pr": job.inputs.get("pr"), "operator": job.inputs.get("operator", ""),
-                                    "reviews": passes})]
+                                    "reviews": passes, **carried})]
         return [new_job(make_id("fix", name, j.round, "RT"), after=passes,
                         requires_operator=job.inputs.get("operator", ""),
                         inputs={"board_pr": job.inputs.get("board_pr"), "operator": job.inputs.get("operator", ""),
-                                "reviews": passes, "authors": job.inputs.get("authors", [])})]
+                                "reviews": passes, "authors": job.inputs.get("authors", []), **carried})]
     if job.kind == "fix" and j.subject == "RT":
         if not job.inputs.get("board_pr") and job.inputs.get("pr"):
             # A red team that began on a roadmap pull request, before the board pull requests.
@@ -492,13 +501,14 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
                 return []
             return redteam_round(j.round + 1, [job.id], [make_id("port", name), job.id],
                                  {"pr": job.inputs.get("pr"), "operator": job.inputs.get("operator", ""),
-                                  "previous": job.inputs.get("reviews", []), "repair": job.id})
+                                  "previous": job.inputs.get("reviews", []), "repair": job.id, **carried})
         if j.round >= redteam_rounds:
-            return [new_job(make_id("port", name), after=[job.id])]
+            return [new_job(make_id("port", name), after=[job.id], inputs=dict(carried))]
         authors = list(job.inputs.get("authors", []))
         return redteam_round(j.round + 1, [job.id], authors + [job.id],
                              {"board_pr": job.inputs.get("board_pr"), "operator": job.inputs.get("operator", ""),
-                              "previous": job.inputs.get("reviews", []), "repair": job.id, "authors": authors})
+                              "previous": job.inputs.get("reviews", []), "repair": job.id, "authors": authors,
+                              **carried})
     return []
 
 
@@ -635,11 +645,67 @@ def manifest_path(packages_dir: str, name: str) -> str:
     return f"{package_dir(packages_dir, name)}/sources.toml"
 
 
-def allowed_paths(job: Job, packages_dir: str, order_file: str = "") -> set[str]:
+class Deliverables(set):
+    """A set of paths that also holds every path matching one of its `patterns` (the supplier additions
+    a package carries, whose folders are the suppliers'); a union keeps the patterns of both."""
+
+    def __init__(self, items=(), patterns=()):
+        super().__init__(items)
+        self.patterns = tuple(patterns)
+
+    def __contains__(self, path) -> bool:
+        return set.__contains__(self, path) or any(rx.fullmatch(str(path)) for rx in self.patterns)
+
+    def __or__(self, other):
+        return Deliverables(set(self) | set(other), self.patterns + tuple(getattr(other, "patterns", ())))
+
+    __ror__ = __or__
+
+    def union(self, *others):
+        out = Deliverables(self, self.patterns)
+        for other in others:
+            out = out | other
+        return out
+
+
+def union_paths(sets) -> set[str]:
+    """The union of `allowed_paths` results, keeping the patterns any of them has."""
+    out: set[str] = Deliverables()
+    for s in sets:
+        out = out | s
+    return out if getattr(out, "patterns", ()) else set(out)
+
+
+def writes_package(job: Job) -> bool:
+    """Whether the job writes the package folder itself: the package, its fixes, and a red-team fix on its
+    board pull request (the jobs that may carry supplier additions)."""
+    art = artefact_of(job.id)
+    board_fix = not art and bool(job.inputs.get("board_pr"))
+    return job.kind == "package" or (job.kind == "fix" and (art == "PKG" or board_fix))
+
+
+def addition_paths(packages_dir: str, name: str) -> tuple[str, re.Pattern]:
+    """The record file of a package's supplier additions, and the pattern of the units it adds
+    (`<package>/additions/<slug>.md`, and their declarations, `<slug>.lean`)."""
+    p = package_dir(packages_dir, name)
+    return f"{p}/additions.json", re.compile(rf"{re.escape(p)}/additions/[A-Za-z0-9][\w.-]*\.(?:md|lean)")
+
+
+def allowed_paths(job: Job, packages_dir: str, order_file: str = "", additions: bool = False) -> set[str]:
     """The files a job's submission pull request may add or change on the board's packages tree.
     The sources manifest belongs to every job that works on the roadmap's sources: the target's
     triage, the design, the package, their fixes, and reviews (which record what they fetched to
-    check a locator; the review lane keeps the author's entries intact)."""
+    check a locator; the review lane keeps the author's entries intact). With `additions` (`[roadmap]
+    supplier_gaps = "add"`), a job that writes the package may also write its supplier additions
+    (`addition_paths`)."""
+    found = _allowed_paths(job, packages_dir, order_file)
+    if additions and writes_package(job):
+        record, pattern = addition_paths(packages_dir, job.name)
+        return Deliverables(found | {record}, (pattern,))
+    return found
+
+
+def _allowed_paths(job: Job, packages_dir: str, order_file: str = "") -> set[str]:
     p = package_dir(packages_dir, job.name)
     report = {f"{p}/reports/{job.id}.md"}
     if order_file and (job.kind in ("port", "gate") or (job.kind == "fix" and parse_job_id(job.id).subject == "RT")):

@@ -65,10 +65,7 @@ the merge order __ORDER__ (suppliers before consumers, one roadmap per line).
    requests, by object: what Mathlib or another roadmap already states must be cited, not restated,
    and so must what Tau Ceti already has of a new roadmap's statements. An item of a roadmap on main
    stays, naming the Tau Ceti declaration that realises it (the section on the roadmap as a record).
-5. **Supplier order**: every roadmap the __SUBJECT__ cites as a supplier must come before it in the
-   merge order; flag upward citations, cycles, unowned prerequisites and supplier drift (a cited
-   section or declaration that does not exist where it is cited). Declared supplier gaps are
-   contracts, not unowned prerequisites (below).
+<!-- include: sections/web-supplier-order.md -->
 6. **Completeness**: every theorem its exact hypotheses and a locator; every layer its
    dependencies; every Check true and testing something; the Lean form below. A key definition with
    an evident plausible wrong variant and no Check is at most a note suggesting one; the README's shape (the order of its sections, its headings, whether a layer ends with Examples and Dependencies) and the number of Checks a definition has are never a finding,
@@ -103,10 +100,7 @@ then a blank line, then exactly one of
     Verdict: needs_changes
     Verdict: rejected
 
-optionally followed, with `Verdict: accepted` only, by the declared supplier gaps the acceptance is
-conditional on (only gaps the plan at this head declares, listed below; any other is not counted):
-
-    Conditional on the announced gaps: `<slug>`, `<slug>`
+<!-- include: sections/web-conditional.md -->
 
 then `**Summary.**` and two to four plain sentences (the verdict in words, the main findings, how
 many small corrections and format notes), then your findings, numbered, each starting with its id

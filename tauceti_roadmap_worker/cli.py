@@ -245,12 +245,12 @@ def doctor(args) -> int:
         add((FAIL, "sources cache", (f"{cache} is inside the git checkout {inside}: sources never enter a repository "
                                      "(set TAUCETI_PROJECT_STATE or XDG_STATE_HOME outside it)")) if inside
             else (OK, "sources cache", f"{cache} (outside every repository)"))
-        dummy = {}
+        dummy, mode = {}, config.gap_mode(cfg)
         for lane in prompts.BRIEFS:
-            dummy |= {k: "x" for k in prompts.placeholders(lane)}
+            dummy |= {k: "x" for k in prompts.placeholders(lane, mode=mode)}
         try:
             for lane in prompts.BRIEFS:
-                prompts.render(lane, dummy)
+                prompts.render(lane, dummy, mode=mode)
             add((OK, "prompts", f"{len(prompts.BRIEFS)} briefs render ({paths.PROMPTS})"))
         except prompts.PromptError as exc:
             add((FAIL, "prompts", str(exc)))
@@ -619,6 +619,8 @@ def gate(args) -> int:
     opts = gates.GateOptions.from_config(cfg, order=order, siblings=siblings, dropped=dropped_names(cfg), merged=merged,
                                          open_readmes=open_readmes, pull_request=args.pr)
     opts.folder = args.folder
+    if args.supplier_gaps:
+        opts.supplier_gaps = args.supplier_gaps
     result = gates.run_gate(Path(args.worktree), args.name_pos, opts, base=args.base,
                             build_cmd=cfg.gates.build if args.build else "")
     if args.out:
@@ -900,16 +902,17 @@ def status_cmd(args) -> int:
     return 0
 
 
-def overlaps_text(state: Path, index: dict, args) -> str:
+def overlaps_text(state: Path, index: dict, args, adding: bool = False) -> str:
     """`roadmaps overlaps`: every open pull request's (no target), or one roadmap's: a README path (a
     package's, its name the folder's or `--name`), or a roadmap name, read at `--pr`'s head, else on
-    main, else at the first open pull request that carries it."""
+    main, else at the first open pull request that carries it. `adding`: `[roadmap] supplier_gaps =
+    "add"`, under which the ids two open pull requests add to one roadmap are listed too."""
     if not args.target:
-        return overlaps.report_all(state, index)
+        return overlaps.report_all(state, index, adding=adding)
     readme = Path(args.target)
     if args.target.endswith(".md") and readme.is_file():
         name = args.name or readme.parent.name
-        return overlaps.report(state, index, name, readme.read_text(encoding="utf-8"), pr=args.pr)[0]
+        return overlaps.report(state, index, name, readme.read_text(encoding="utf-8"), pr=args.pr, adding=adding)[0]
     # Overlap facts are made pull request by pull request: an aggregate is not one of them.
     places = openroadmaps.sources_for(index, args.target, aggregates=False)
     if args.pr:
@@ -922,7 +925,7 @@ def overlaps_text(state: Path, index: dict, args) -> str:
     if not text:
         raise SystemExit(f"{args.target} has no README.md at {label}")
     pr = int(label[1:]) if label.startswith("#") else 0
-    return overlaps.report(state, index, args.target, text, pr=pr)[0]
+    return overlaps.report(state, index, args.target, text, pr=pr, adding=adding)[0]
 
 
 def aggregates_text(index: dict) -> str:
@@ -960,7 +963,7 @@ def roadmaps_cmd(args) -> int:
         print("\n".join(openroadmaps.rows(index)))
         return 0
     if args.action == "overlaps":
-        text = overlaps_text(state, index, args)
+        text = overlaps_text(state, index, args, config.adds_to_suppliers(cfg))
         if args.out:
             Path(args.out).write_text(text, encoding="utf-8")
         sys.stdout.write(text)
@@ -1393,6 +1396,9 @@ def parser() -> argparse.ArgumentParser:
                    help="the roadmap's folder under the active directory when it is nested, e.g. "
                         "RepresentationTheory/CompactGroups (default: Name)")
     g.add_argument("--build", action="store_true", help="also run the configured targeted build")
+    g.add_argument("--supplier-gaps", default="", choices=["", *config.SUPPLIER_GAP_MODES],
+                   help="the `[roadmap] supplier_gaps` mode to check in (default: the configuration's): the port of a "
+                        "package accepted under another mode passes the mode it was accepted in")
     g.add_argument("--json", action="store_true")
     g.add_argument("--out", default="")
     g.add_argument("--depcheck", default="", metavar="README", help="only the dependency check of this README")
