@@ -526,10 +526,16 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
 def take_job_lease(lock: claims.Claims, key: str, ttl: int) -> int:
     """This worker's acquisition of a job's lease (`claims.Claims.acquire`). A lease of the job that cannot
     be read is held until the host has seen it unread for longer than the longest lease a holder of a job
-    key takes, a worker's (`ttl`) or a `reviewing` comment's (`boardpr.COMMENT_CLAIM_TTL`), counted from the
-    host's first sight of it, which outlives a restart (`claims.Claims._sights`)."""
+    key takes (`job_bound`), counted from the host's first sight of it, which outlives a restart
+    (`claims.Claims._sights`). The heartbeat of a run that goes on unclaimed waits as long (`run_job`)."""
+    return lock.acquire(key, ttl, longest=job_bound(ttl))
+
+
+def job_bound(ttl: int) -> int:
+    """The longest lease a holder of a job key takes: a worker's (`ttl`) or a `reviewing` comment's
+    (`boardpr.COMMENT_CLAIM_TTL`)."""
     from .boardpr import COMMENT_CLAIM_TTL
-    return lock.acquire(key, ttl, longest=max(ttl, COMMENT_CLAIM_TTL))
+    return max(ttl, COMMENT_CLAIM_TTL)
 
 
 class NotAvailable(Exception):
@@ -566,7 +572,8 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
         log(f"start {job.id} ({lane.__class__.__name__}, {ctx.agent} {ctx.model})")
         prune_job_dirs(ctx, log, keep=(job.id,))
         ttl, every = ctx.cfg.claims.job_ttl_seconds, ctx.cfg.claims.renew_seconds
-        with claims.Heartbeat(None if ctx.dry_run else ctx.claims, key, ttl, every, held=held, gh=ctx.gh, log=log):
+        with claims.Heartbeat(None if ctx.dry_run else ctx.claims, key, ttl, every, held=held, gh=ctx.gh, log=log,
+                              longest=job_bound(ttl)):
             result = lane.run(job, ctx)
         result.agent = result.agent or ctx.agent
     except NotAvailable as exc:

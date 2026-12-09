@@ -153,6 +153,15 @@ class FakeBoard:
     def current_state(self, job) -> str:
         return job.state
 
+    def issue(self, number: int) -> dict:
+        """The issue of the job numbered `number` as the job stands (its state label from its state)."""
+        job = next((j for j in self.jobs if j.number == number), None)
+        if job is None:
+            raise GHError(f"GET issues/{number}: HTTP 404")
+        labels = [label for label in job.labels if not label.startswith("state:")] + [f"state:{job.state}"]
+        return {"number": number, "state": "closed" if job.closed else "open",
+                "labels": [{"name": label} for label in labels]}
+
     def update_spec(self, job) -> None:
         self.specs.append((job.id, job.spec()))
 

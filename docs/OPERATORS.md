@@ -1173,8 +1173,10 @@ created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-found-no-errors added (...
 (head moved)`. A head that moved without changing the roadmap folders is not such a move
 (`carry_unchanged`, below). The `superseded` label goes on with `state:done`, in one write; a round
 whose issue could then not be closed is said so (`#N: PRREVIEW-<Leaf>~1 set done, not closed (...)`), and
-the next run closes it (`#N: PRREVIEW-<Leaf>~1 closed (set done as superseded by an earlier run)`). A
-round of a closed pull request that cannot be read or closed holds up no other round, nor the slices.
+the next run reads its issue by number and closes it while it is open, `state:done` and `superseded`
+(`#N: PRREVIEW-<Leaf>~1 closed (set done as superseded by an earlier run)`); an issue closed since is left
+as it is, with no second comment. A round of a closed pull request that cannot be read or closed holds up
+no other round, nor the slices.
 
 A head already reviewed gets a further round in four cases only. The first two are read from the
 answered record of the reply on the pull request. A review that did not accept and was answered without moving the
@@ -2093,12 +2095,23 @@ fails, or it holds no lease) counts as another owner's live lease, never as a fr
 skips the job (`skip <job>: its lease could not be read`), and a `reviewing` comment waits (`<job>:
 claim by <login> waits (its lease could not be read); tried again`, and it is tried at every scan),
 until the host has seen that same lease unread for longer than the longest lease a holder of a job
-takes (a worker's, or the four hours of a `reviewing` comment's claim). The host counts on its wall
-clock from its first sight of that lease, which it keeps beside the namespace's git directory in the
-state directory (`<namespace>.git.unread.json`), so a restarted worker, the next board run and each
-comment go on from it; a renewal of the lease writes another object, whose wait starts again, and a
-clock set back makes the wait longer, never shorter. A lease commit git cannot write (a full disk) is
-an error: nothing is pushed, and the ref keeps the lease it held.
+takes (a worker's, or the four hours of a `reviewing` comment's claim); the renewals of a round that
+went on unclaimed wait as long before they take such a lease. The host counts from its first sight of
+that lease, which it keeps beside the namespace's git directory in the state directory
+(`<namespace>.git.unread.json`), so a restarted worker, the next board run and each comment go on from
+it; a renewal of the lease writes another object, whose wait starts again. A first sight records the
+wall clock, the steady clock (which counts from the host's boot and is never set) and the boot. Until
+the host restarts, the wait must have passed on both clocks: a wall clock set forward takes no lease
+early, and one set back makes the wait longer by as much. After a restart the wall clock alone counts,
+so a wall clock set forward between the first sight and a later one, across a restart, shortens the
+wait by as much. A file of first sights that cannot be read or written, or whose lock another process
+holds for more than two seconds, leaves the sight in that process's memory (a lease stays held); an
+entry goes at the file's next write once it is older than its wait by a day, and a time in the file that
+is not a finite positive number counts as no sight. A `reviewing` comment that has waited for such a
+lease longer than its claim would live claims nothing once the lease frees: `<job>: claim by <login> not
+taken: it waited for a lease that could not be read longer than a comment's claim lives (4 h)`, and the
+comment is handled. A lease commit git cannot write (a full disk) is an error: nothing is pushed, and
+the ref keeps the lease it held.
 
 A worker id runs one process at a time (`workers/<id>/worker.lock`): at its start a worker releases
 any lease its previous process left behind (killed before it could release, or crashed), and any
@@ -2359,10 +2372,11 @@ times are measured on each run's own clock, never compared between hosts.
 Every `board` command reads the board incrementally (`cli.board_cmd` sets it for all of them): the
 whole namespace, or the issues of one kind (open ones, or all), once in a run, and afterwards only the
 issues changed since the newest change a listing of them returned, less five minutes. An issue the run
-creates is held at once in each of those listings, the whole namespace's and its kind's, and moves that
-point in neither: it is newer than changes the listings have not read yet, and a creation can wait long
-for a write slot. A listing that has not yet returned any issue is read whole each time, and an issue
-the run created that it does not show yet is read by its number. So a pass that answers runs for one
+creates is held in each of those listings, the whole namespace's and its kind's (at once in a listing
+read before, at its first read in one read after), and moves that point in neither: it is newer than
+changes the listings have not read yet, and a creation can wait long for a write slot. A listing that
+has not yet returned any issue is read whole each time, and an issue the run created that it does not
+show yet is kept as last read, and read by its number again at most once a minute. So a pass that answers runs for one
 pull request outside a full sync reads the board's rounds and the open gate rounds whole once. An issue
 whose kind or namespace label someone takes off during a run stays in that run's listings until the run
 ends (no listing filtered by that label returns it again; the board's own code takes off neither

@@ -5,6 +5,8 @@ for one pull request (`board sync --reviews-only --pr N`) does the step for that
 when a full pass holds the lock, asks that pass to do it."""
 
 import copy
+import errno
+import json
 import re
 import subprocess
 import threading
@@ -1258,13 +1260,21 @@ def without_fetch(lock):
     return lock
 
 
+def clocked(lock, now: list, boot: str = "boot-1"):
+    """`lock`, on a host whose wall clock and steady clock both read `now[0]` (nobody sets its clock), in the
+    boot `boot`."""
+    lock.clock = lock.steady = lambda: now[0]
+    lock.boot = lambda: boot
+    return lock
+
+
 @needs_git
 def test_a_lock_whose_lease_cannot_be_read_is_held_until_that_oid_outlives_the_longest_lease(tmp_path, monkeypatch):
     remote = bare(tmp_path)
     holder = local_claims(tmp_path, remote, "intake:run-3")
     taker = without_fetch(local_claims(tmp_path, remote, "intake:host-1 for #12"))
-    now = [0.0]
-    taker.clock = lambda: now[0]
+    now = [10_000.0]
+    clocked(taker, now)
     ref = f"{claims.NS}/{LOCK}"
     assert holder.acquire(LOCK, intake.LOCK_TTL) == claims.ACQUIRED
     first = holder.remote_oid(ref)
@@ -1308,7 +1318,7 @@ def test_a_run_whose_push_another_run_beat_finds_the_lock_held_when_it_cannot_re
         return real(*args, stdin=stdin)
     taker._git = git
     assert taker.acquire(LOCK, intake.SINGLE_TTL) == claims.HELD and beaten == [claims.ACQUIRED]
-    assert other.read(LOCK)["owner"] == other.owner
+    assert other.read(LOCK)["owner"] == other.owner and taker.held_unread         # (a lease it could not read)
 
 
 # --- the fence after a renewal ----------------------------------------------------------------------------------------
@@ -1784,15 +1794,15 @@ def test_a_job_lease_a_comment_holds_for_hours_is_not_taken_after_a_worker_s_lif
     commenter = local_claims(tmp_path, remote, "reviewer-one/comment")
     assert commenter.acquire(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
     taker = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
-    now = [0.0]
-    taker.clock = lambda: now[0]
+    now = [10_000.0]
+    clocked(taker, now)
     ttl = example_config().claims.job_ttl_seconds
     assert worker.take_job_lease(taker, key, ttl) == claims.HELD
-    now[0] = ttl + 1                                    # a worker's lease would have run out by now: this one need not
+    now[0] = 10_000.0 + ttl + 1                         # a worker's lease would have run out by now: this one need not
     assert worker.take_job_lease(taker, key, ttl) == claims.HELD
-    now[0] = boardpr.COMMENT_CLAIM_TTL
+    now[0] = 10_000.0 + boardpr.COMMENT_CLAIM_TTL
     assert worker.take_job_lease(taker, key, ttl) == claims.HELD
-    now[0] = boardpr.COMMENT_CLAIM_TTL + 1
+    now[0] = 10_000.0 + boardpr.COMMENT_CLAIM_TTL + 1
     assert worker.take_job_lease(taker, key, ttl) == claims.ACQUIRED
 
 
@@ -2146,10 +2156,8 @@ def test_the_host_waits_for_an_unreadable_lease_from_its_first_sight_across_rest
     bound = boardpr.COMMENT_CLAIM_TTL
 
     def restarted(at: float):
-        """The worker of this host started again: a new `Claims`, its clock at `at`."""
-        lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
-        lock.clock = lambda: at
-        return lock
+        """The worker of this host started again: a new `Claims`, its clocks at `at`."""
+        return clocked(without_fetch(local_claims(tmp_path, remote, "operator-one/w1")), [at])
     assert worker.take_job_lease(restarted(10_000.0), key, 3600) == claims.HELD     # the first sight
     assert worker.take_job_lease(restarted(10_000.0 + bound), key, 3600) == claims.HELD
     # The holder renews: another oid, whose wait starts at its own first sight.
@@ -2168,14 +2176,16 @@ def test_a_clock_set_back_does_not_shorten_the_wait_for_an_unreadable_lease(tmp_
     key = claims.job_key(PROJECT, "REV-PKG-Foo")
     assert local_claims(tmp_path, remote, "reviewer-one/comment").acquire(key, 3600) == claims.ACQUIRED
     lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
-    at = [50_000.0]
-    lock.clock = lambda: at[0]
+    real, offset = [0.0], [50_000.0]        # seconds since the first sight; the wall clock reads `real` + `offset`
+    lock.clock, lock.steady, lock.boot = lambda: real[0] + offset[0], lambda: 7_000.0 + real[0], lambda: "boot-1"
     assert lock.acquire(key, 3600) == claims.HELD and lock.held_unread
-    at[0] = 49_000.0 + 3600 + 1                         # the clock set back 1,000 s: 3,601 s on it, 2,601 s in fact
+    real[0], offset[0] = 3601.0, 49_000.0   # the clock set back 1,000 s: 2,601 s on it, 3,601 s in fact
     assert lock.acquire(key, 3600) == claims.HELD
-    at[0] = 50_000.0 - 3600 - 2                         # set back further than the bound, before the first sight
+    real[0], offset[0] = 3700.0, 40_000.0   # set back past the first sight: it is in the future, and kept
     assert lock.acquire(key, 3600) == claims.HELD
-    at[0] = 50_000.0 + 3600 + 1
+    real[0] = 3700.0 + 3601                 # 3,601 s since then on both clocks, still before the first sight's time
+    assert lock.acquire(key, 3600) == claims.HELD
+    real[0] = 13_601.0                      # 3,601 s past the first sight on the wall clock
     assert lock.acquire(key, 3600) == claims.ACQUIRED
 
 
@@ -2200,8 +2210,8 @@ def test_a_reviewing_comment_claims_a_job_whose_lease_cannot_be_read_once_the_bo
     monkeypatch.setattr(claims.Claims, "ensure_repo", ensure_repo)
     now = [100_000.0]
     monkeypatch.setattr(claims.time, "time", lambda: now[0])
-    shared = claims.Claims(repo=str(remote), gitdir=tmp_path / "board-host.git", owner="board-bot/board",
-                           operator="board-bot", project=PROJECT)
+    shared = clocked(claims.Claims(repo=str(remote), gitdir=tmp_path / "board-host.git", owner="board-bot/board",
+                                   operator="board-bot", project=PROJECT), now)
     cfg = example_config()
     cfg.review.comment_reviewers = ["reviewer-one"]
     job = boardmod.new_job("REV-PKG-Foo")
@@ -2245,9 +2255,8 @@ def test_a_worker_skips_a_job_whose_lease_it_cannot_read_and_takes_it_after_the_
     cfg = example_config()
 
     def round_at(at: float) -> list[str]:
-        """One round of the worker of this host, started again, its clock at `at`."""
-        lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
-        lock.clock = lambda: at
+        """One round of the worker of this host, started again, its clocks at `at`."""
+        lock = clocked(without_fetch(local_claims(tmp_path, remote, "operator-one/w1")), [at])
         gh = FakeIssuesGH([job_issue(1, "REV-PKG-Foo", "available")])
         ctx = Context(cfg=cfg, gh=gh, board=boardmod.Board(cfg, gh), claims=lock, worker_id="w1",
                       operator="operator-one", agent="codex", model="m")
@@ -2260,3 +2269,608 @@ def test_a_worker_skips_a_job_whose_lease_it_cannot_read_and_takes_it_after_the_
     assert skipped in round_at(10_000.0 + boardpr.COMMENT_CLAIM_TTL)
     started = round_at(10_000.0 + boardpr.COMMENT_CLAIM_TTL + 1)               # from the first sight, not the restart
     assert skipped not in started and any(line.startswith("start REV-PKG-Foo") for line in started)
+
+
+# --- an unclaimed run's heartbeat over a lease it cannot read ---------------------------------------------------------
+
+def times_out_once(lock):
+    """`lock`, whose next `ls-remote` times out (`subprocess.run` raises), as a namespace that hangs does."""
+    real, done = lock._git, []
+
+    def git(*args, stdin=None):
+        if args[0] == "ls-remote" and not done:
+            done.append(args)
+            raise subprocess.TimeoutExpired(["git", *args], 120)
+        return real(*args, stdin=stdin)
+    lock._git = git
+    return lock
+
+
+@needs_git
+@pytest.mark.parametrize("restart", [False, True], ids=["one process", "restarted"])
+def test_an_unclaimed_run_s_heartbeat_waits_for_a_lease_it_cannot_read_as_long_as_the_worker(
+        tmp_path, monkeypatch, restart):
+    from tauceti_roadmap_worker.lanes import Context, LaneResult
+
+    from .fakes import job_issue
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    ref = f"{claims.NS}/{key}"
+    commenter = local_claims(tmp_path, remote, "reviewer-one/comment")
+    assert commenter.acquire(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
+    held = commenter.remote_oid(ref)
+    cfg = example_config()
+    cfg.claims.renew_seconds = 0.01
+
+    class Waits:
+        """A lane that runs until the heartbeat's first beat has taken the lease or lost it."""
+        agent_started = True
+
+        def eligible(self, job, ctx_):
+            return ""
+
+        def run(self, job, ctx_):
+            wait_until(lambda: fenced(ctx_.gh) or commenter.remote_oid(ref) != held)
+            return LaneResult(job.id, "failed", "the checks failed")
+    monkeypatch.setattr(worker, "lane_for", lambda job: Waits())
+    now = [10_000.0]
+    lock = clocked(without_fetch(local_claims(tmp_path, remote, "operator-one/w1")), now)
+
+    def round_() -> list[str]:
+        gh = FakeIssuesGH([job_issue(1, "REV-PKG-Foo", "available")])
+        ctx = Context(cfg=cfg, gh=gh, board=boardmod.Board(cfg, gh), claims=lock, worker_id="w1",
+                      operator="operator-one", agent="codex", model="m")
+        lines: list[str] = []
+        worker.work_once(ctx, None, log=lines.append)
+        return lines
+    assert "skip REV-PKG-Foo: its lease could not be read" in round_()      # the first sight
+    now[0] += 3601                                       # a worker's lease would have run out by now
+    if restart:
+        lock = clocked(without_fetch(local_claims(tmp_path, remote, "operator-one/w1")), now)
+    times_out_once(lock)                                 # the acquisition answers ERROR: the round goes on unclaimed
+    lines = round_()
+    assert "REV-PKG-Foo: the lease could not be registered; proceeding unclaimed (fail-open)" in lines
+    assert f"lease {key} lost: another owner holds it; nothing more is written for it" in lines
+    assert commenter.remote_oid(ref) == held and commenter.read(key)["owner"] == "reviewer-one/comment"
+
+
+# --- first sights on two clocks ---------------------------------------------------------------------------------------
+
+@needs_git
+def test_a_wall_clock_set_forward_takes_no_live_lease_that_cannot_be_read(tmp_path):
+    remote = bare(tmp_path)
+    holder = local_claims(tmp_path, remote, "intake:run-3")
+    assert holder.acquire(LOCK, intake.LOCK_TTL) == claims.ACQUIRED      # a full pass's lock: 900 s to live
+    taker = without_fetch(local_claims(tmp_path, remote, "intake:host-1 for #12"))
+    real, ahead = [0.0], [0.0]
+    taker.clock, taker.steady, taker.boot = lambda: 80_000.0 + real[0] + ahead[0], lambda: 300.0 + real[0], lambda: "b1"
+
+    def take():
+        return intake.take_reviews_lock(taker, PROJECT, ttl=intake.SINGLE_TTL)[0]
+    assert take() == claims.HELD                         # the first sight
+    real[0] = 5.0
+    assert take() == claims.HELD
+    real[0], ahead[0] = 6.0, 1000.0                      # the wall clock stepped forward 1,000 s
+    assert take() == claims.HELD
+    assert holder.renew(LOCK, intake.LOCK_TTL) == claims.ACQUIRED and holder.read(LOCK)["owner"] == "intake:run-3"
+
+
+@needs_git
+@pytest.mark.parametrize("boots", [("b1", "b2"), ("", "")], ids=["another boot id", "a steady clock behind"])
+def test_after_a_restart_of_the_host_the_wait_counts_on_the_wall_clock_alone(tmp_path, boots):
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert local_claims(tmp_path, remote, "reviewer-one/comment").acquire(key, 3600) == claims.ACQUIRED
+
+    def lock(wall: float, steady: float, boot: str):
+        made = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
+        made.clock, made.steady, made.boot = lambda: wall, lambda: steady, lambda: boot
+        return made
+    assert lock(50_000.0, 9_000.0, boots[0]).acquire(key, 3600) == claims.HELD
+    assert lock(50_000.0 + 3600, 60.0, boots[1]).acquire(key, 3600) == claims.HELD     # the host restarted
+    assert lock(50_000.0 + 3601, 61.0, boots[1]).acquire(key, 3600) == claims.ACQUIRED
+
+
+# --- the file of first sights -----------------------------------------------------------------------------------------
+
+def unread_lease(tmp_path, key: str, ttl: int = 3600):
+    """A live lease at `key` of another holder (returned first), and a `Claims` of this host that cannot fetch its
+    commit, on the clocks `now` (returned last)."""
+    remote = bare(tmp_path)
+    holder = local_claims(tmp_path, remote, "reviewer-one/comment")
+    assert holder.acquire(key, ttl) == claims.ACQUIRED
+    now = [10_000.0]
+    return holder, clocked(without_fetch(local_claims(tmp_path, remote, "operator-one/w1")), now), now
+
+
+def sights(lock) -> dict:
+    return json.loads(lock._sights_file().read_text(encoding="utf-8") or "{}")
+
+
+@needs_git
+@pytest.mark.parametrize("failing", ["_write_sights", "_read_sights"], ids=["write", "read"])
+def test_a_first_sights_file_that_cannot_be_written_or_read_keeps_the_sight_in_memory(tmp_path, monkeypatch, failing):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    _holder, lock, now = unread_lease(tmp_path, key)
+    lock._sights_file().write_text("{}", encoding="utf-8")
+
+    def fails(*args):
+        raise OSError(errno.ENOSPC if failing == "_write_sights" else errno.EIO, "the disk said no")
+    monkeypatch.setattr(claims, failing, fails)
+    assert lock.acquire(key, 3600) == claims.HELD and lock.held_unread
+    now[0] += 3600
+    assert lock.acquire(key, 3600) == claims.HELD
+    assert sights(lock) == {} and set(lock.unread) == {f"{claims.NS}/{key}"}
+    now[0] += 1
+    assert lock.acquire(key, 3600) == claims.ACQUIRED and lock.unread == {}
+    # The reviews lock likewise: held, not an error.
+    run_ = local_claims(tmp_path, tmp_path / "board.git", "intake:run-3")
+    assert run_.acquire(LOCK, intake.LOCK_TTL) == claims.ACQUIRED
+    taker = clocked(without_fetch(local_claims(tmp_path, tmp_path / "board.git", "intake:host-1 for #12")), now)
+    assert intake.take_reviews_lock(taker, PROJECT, ttl=intake.SINGLE_TTL) == (
+        claims.HELD, "pull-request reviews already running (its lease could not be read); left to that run")
+
+
+@needs_git
+def test_a_first_sight_kept_in_memory_goes_into_the_file_s_next_write(tmp_path, monkeypatch):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    _holder, lock, now = unread_lease(tmp_path, key)
+    real = claims._write_sights
+
+    def full(fd, text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(claims, "_write_sights", full)
+    assert lock.acquire(key, 3600) == claims.HELD and not lock._sights_file().read_text(encoding="utf-8")
+    monkeypatch.setattr(claims, "_write_sights", real)
+    now[0] += 60
+    assert lock.acquire(key, 3600) == claims.HELD and lock.unread == {}
+    assert sights(lock)[f"{claims.NS}/{key}"]["at"] == 10_000.0                   # the sight of the first look
+    restarted = clocked(without_fetch(local_claims(tmp_path, tmp_path / "board.git", "operator-one/w1")),
+                        [10_000.0 + 3601])
+    assert restarted.acquire(key, 3600) == claims.ACQUIRED
+
+
+@needs_git
+def test_entries_of_the_first_sights_file_older_than_a_day_past_their_bound_go_at_the_next_write(tmp_path):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    _holder, lock, now = unread_lease(tmp_path, key)
+    now[0] = 200_000.0
+
+    def entry(at: float, bound: int = 3600) -> dict:
+        return {"oid": "1" * 40, "at": at, "steady": 50.0, "boot": "boot-1", "bound": bound}
+    old, kept, long = (f"{claims.NS}/roadmap/{PROJECT}/job/{name}" for name in ("Old", "Kept", "Long"))
+    lock._sights_file().write_text(json.dumps({old: entry(now[0] - 3600 - claims.SIGHT_KEEP - 1),
+                                               kept: entry(now[0] - 3600 - claims.SIGHT_KEEP),
+                                               long: entry(now[0] - 3600 - claims.SIGHT_KEEP - 1, 7200)}),
+                                   encoding="utf-8")
+    assert lock.sighted(f"roadmap/{PROJECT}/job/Old") and old in sights(lock)      # (nothing changed: not written)
+    assert lock.acquire(key, 3600) == claims.HELD                       # a first sight: written
+    assert set(sights(lock)) == {kept, long, f"{claims.NS}/{key}"}
+
+
+@needs_git
+def test_a_first_sights_file_whose_lock_another_process_holds_too_long_keeps_the_sight_in_memory(
+        tmp_path, monkeypatch):
+    import fcntl
+    import os
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    _holder, lock, now = unread_lease(tmp_path, key)
+    monkeypatch.setattr(claims, "SIGHT_PAUSE", 0.01)
+    other = os.open(lock._sights_file(), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(other, fcntl.LOCK_EX)                   # another process holds the lock, and keeps it
+    try:
+        answers: list = []
+        thread = threading.Thread(target=lambda: answers.append(lock.acquire(key, 3600)), daemon=True)
+        thread.start()
+        thread.join(5)
+        assert answers == [claims.HELD] and set(lock.unread) == {f"{claims.NS}/{key}"}
+        now[0] += 3601
+        assert lock.acquire(key, 3600) == claims.ACQUIRED
+    finally:
+        os.close(other)
+
+
+@needs_git
+@pytest.mark.parametrize("at", [0, True, False, -5.0, float("nan"), float("inf"), "10000", None],
+                         ids=["0", "true", "false", "negative", "NaN", "Infinity", "text", "null"])
+def test_a_time_in_the_first_sights_file_that_is_not_a_finite_positive_number_is_no_entry(tmp_path, at):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    holder, lock, now = unread_lease(tmp_path, key)
+    ref = f"{claims.NS}/{key}"
+    for field_ in ("at", "steady", "bound"):
+        entry = {"oid": holder.remote_oid(ref), "at": 1.0, "steady": 1.0, "boot": "boot-1", "bound": 3600, field_: at}
+        lock._sights_file().write_text(json.dumps({ref: entry}), encoding="utf-8")
+        assert lock.acquire(key, 3600) == claims.HELD, field_           # a first sight, not one long past
+        assert sights(lock)[ref]["at"] == now[0]
+    now[0] += 3601
+    assert lock.acquire(key, 3600) == claims.ACQUIRED                   # counted from that first sight
+
+
+@needs_git
+def test_a_first_sights_file_that_cannot_be_opened_or_holds_no_object_counts_from_memory_or_afresh(tmp_path):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    _holder, lock, now = unread_lease(tmp_path, key)
+    ref = f"{claims.NS}/{key}"
+    for text in ("[1, 2]", "{\"", "\xff"):              # a list, a cut-off object, not UTF-8
+        lock._sights_file().write_bytes(text.encode("latin-1"))
+        assert lock.acquire(key, 3600) == claims.HELD and set(sights(lock)) == {ref}
+        now[0] += 3601
+        assert lock.acquire(key, 3600) == claims.ACQUIRED and sights(lock) == {}
+        assert lock.release(key)
+        _holder.acquire(key, 3600)
+    lock._sights_file().unlink()
+    lock._sights_file().mkdir()                         # a directory where the file should be: memory
+    assert lock.acquire(key, 3600) == claims.HELD and set(lock.unread) == {ref}
+    now[0] += 3601
+    assert lock.acquire(key, 3600) == claims.ACQUIRED and lock.unread == {}
+
+
+@needs_git
+def test_a_first_sight_is_forgotten_once_the_lease_reads_again_and_the_file_stays_whole(tmp_path):
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    holder, lock, now = unread_lease(tmp_path, key)
+    ref = f"{claims.NS}/{key}"
+    other = f"{claims.NS}/roadmap/{PROJECT}/job/Other"
+    lock._sights_file().write_text(json.dumps({other: {"oid": "2" * 40, "at": now[0], "steady": now[0],
+                                                       "boot": "boot-1", "bound": 3600}}), encoding="utf-8")
+    assert lock.acquire(key, 3600) == claims.HELD and set(sights(lock)) == {ref, other}
+    holder.release(key)                                 # the lease is gone: the ref reads as free
+    assert lock.acquire(key, 3600) == claims.ACQUIRED and set(sights(lock)) == {other}
+
+
+@needs_git
+def test_first_sights_written_at_once_by_two_processes_are_both_kept(tmp_path, monkeypatch):
+    key, second = claims.job_key(PROJECT, "REV-PKG-Foo"), claims.job_key(PROJECT, "REV-PKG-Bar")
+    holder, lock, now = unread_lease(tmp_path, key)
+    assert holder.acquire(second, 3600) == claims.ACQUIRED
+    other = clocked(without_fetch(local_claims(tmp_path, tmp_path / "board.git", "operator-one/w1")), now)
+    real, started = claims._write_sights, []
+
+    def write(fd, text):                                # while one writes, the other records its own first sight
+        if not started:
+            started.append(threading.Thread(target=lambda: other.acquire(second, 3600), daemon=True))
+            started[0].start()
+            started[0].join(0.5)
+        real(fd, text)
+    monkeypatch.setattr(claims, "_write_sights", write)
+    assert lock.acquire(key, 3600) == claims.HELD
+    started[0].join(5)
+    assert set(sights(lock)) == {f"{claims.NS}/{key}", f"{claims.NS}/{second}"}
+
+
+# --- who said the lease could not be read -----------------------------------------------------------------------------
+
+def fetching(lock, allowed: list):
+    """`lock`, whose fetches fail unless `allowed[0]`."""
+    real = lock._git
+
+    def git(*args, stdin=None):
+        if args[0] == "fetch" and not allowed[0]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: the remote end hung up unexpectedly")
+        return real(*args, stdin=stdin)
+    lock._git = git
+    return lock
+
+
+@needs_git
+def test_held_unread_says_whether_the_last_acquisition_could_not_read_the_lease(tmp_path):
+    remote = bare(tmp_path)
+    unread, readable = claims.job_key(PROJECT, "REV-PKG-Foo"), claims.job_key(PROJECT, "REV-PKG-Bar")
+    assert local_claims(tmp_path, remote, "reviewer-one/comment").acquire(unread, 3600) == claims.ACQUIRED
+    assert local_claims(tmp_path, remote, "operator-two/w2").acquire(readable, 3600) == claims.ACQUIRED
+    allowed = [False]
+    lock = clocked(fetching(local_claims(tmp_path, remote, "operator-one/w1"), allowed), [10_000.0])
+    assert lock.acquire(unread, 3600) == claims.HELD and lock.held_unread
+    allowed[0] = True
+    assert lock.acquire(readable, 3600) == claims.HELD and not lock.held_unread       # a live lease it reads
+
+
+@needs_git
+def test_a_worker_says_another_worker_holds_a_job_whose_lease_it_reads(tmp_path, monkeypatch):
+    from tauceti_roadmap_worker.lanes import Context
+
+    from .fakes import job_issue
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert local_claims(tmp_path, remote, "operator-two/w2").acquire(key, 3600) == claims.ACQUIRED
+    lock = clocked(local_claims(tmp_path, remote, "operator-one/w1"), [10_000.0])
+    lock.held_unread = True                             # (what an earlier acquisition left)
+    cfg = example_config()
+    gh = FakeIssuesGH([job_issue(1, "REV-PKG-Foo", "available")])
+    ctx = Context(cfg=cfg, gh=gh, board=boardmod.Board(cfg, gh), claims=lock, worker_id="w1", operator="operator-one",
+                  agent="codex", model="m")
+    lines: list[str] = []
+    monkeypatch.setattr(worker, "lane_for", lambda job: SimpleNamespace(eligible=lambda job_, ctx_: ""))
+    worker.work_once(ctx, None, log=lines.append)
+    assert "skip REV-PKG-Foo: another worker holds it" in lines
+
+
+# --- a `reviewing` comment over a lease -------------------------------------------------------------------------------
+
+def comment_scan(tmp_path, monkeypatch, now: list, allowed: list, ttl: int = 0):
+    """(the job `REV-PKG-Foo` of a board, scan(comments) -> lines, the board host's `Claims`), on a board host whose
+    fetches of lease commits fail unless `allowed[0]`, on the clocks `now`; `ttl`: a worker's lease lifetime."""
+    real = claims.Claims._git
+
+    def git(self, *args, stdin=None):
+        if args[0] == "fetch" and not allowed[0]:
+            return subprocess.CompletedProcess(args, 128, "", "fatal: the remote end hung up unexpectedly")
+        return real(self, *args, stdin=stdin)
+
+    def ensure_repo(self):
+        if not self.gitdir.is_dir():
+            subprocess.run(["git", "init", "-q", "--bare", str(self.gitdir)], check=True)
+        real(self, "remote", "remove", "origin")
+        real(self, "remote", "add", "origin", self.repo)
+    monkeypatch.setattr(claims.Claims, "_git", git)
+    monkeypatch.setattr(claims.Claims, "ensure_repo", ensure_repo)
+    monkeypatch.setattr(boardpr, "now", lambda: boardpr.dt.datetime.fromtimestamp(now[0], boardpr.dt.UTC))
+    shared = clocked(claims.Claims(repo=str(tmp_path / "board.git"), gitdir=tmp_path / "board-host.git",
+                                   owner="board-bot/board", operator="board-bot", project=PROJECT), now)
+    cfg = example_config()
+    cfg.review.comment_reviewers = ["reviewer-one"]
+    if ttl:
+        cfg.claims.job_ttl_seconds = ttl
+    job = boardmod.new_job("REV-PKG-Foo")
+    job.number, job.state, job.inputs = 7, "available", {"board_pr": 12}
+    ctx = SimpleNamespace(cfg=cfg, board=FakeBoard(jobs=[job]))
+
+    def scan(comments) -> list[str]:
+        out: list[str] = []
+        boardpr.reviews_for(ctx, job, comments, "a" * 40, [job], shared, 12, out)
+        return out
+    return job, scan, shared
+
+
+def stamp(at: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+
+
+def reviewing(at: float | None = None) -> list[dict]:
+    """The `reviewing` comment of a listed login, written at `at` (not said when None)."""
+    return [{"id": 5, "user": {"login": "reviewer-one"}, "body": "reviewing (chatgpt)",
+             **({"created_at": stamp(at)} if at is not None else {})}]
+
+
+REAL_TIME = time.time
+
+
+def dead_lease(tmp_path, monkeypatch, ttl: int = 3600):
+    """A lease of `REV-PKG-Foo` a worker took two hours ago and left, `ttl` seconds long (its owner's `Claims`)."""
+    dead = local_claims(tmp_path, bare(tmp_path), "operator-two/w9")
+    with monkeypatch.context() as m:
+        m.setattr(claims.time, "time", lambda: REAL_TIME() - 7200)
+        assert dead.acquire(claims.job_key(PROJECT, "REV-PKG-Foo"), ttl) == claims.ACQUIRED
+    return dead
+
+
+WAITS = "REV-PKG-Foo: claim by reviewer-one waits (its lease could not be read); tried again"
+LATE = ("REV-PKG-Foo: claim by reviewer-one not taken: it waited for a lease that could not be read longer than a "
+        "comment's claim lives (4 h)")
+
+
+@needs_git
+@pytest.mark.parametrize("frees", ["outwaited", "read again"])
+def test_a_reviewing_comment_that_waited_longer_than_its_claim_lives_claims_nothing(tmp_path, monkeypatch, frees):
+    dead = dead_lease(tmp_path, monkeypatch)
+    now, allowed = [1_800_000_000.0], [False]
+    job, scan, _shared = comment_scan(tmp_path, monkeypatch, now, allowed)
+    comments = reviewing(now[0])
+    assert scan(comments) == [WAITS]
+    now[0] += 12_000
+    assert scan(comments) == [WAITS] and "handled" not in job.inputs
+    now[0] += 3600                                      # the comment is 15,600 s old: the bound has passed
+    allowed[0] = frees == "read again"                  # (or the board host reads the lease again: run out)
+    assert scan(comments) == [LATE] and job.inputs["handled"] == [5] and job.state == "available"
+    assert dead.read(claims.job_key(PROJECT, "REV-PKG-Foo"))["owner"] == "operator-two/w9"     # no lease taken
+    assert scan(comments) == []
+
+
+@needs_git
+def test_a_reviewing_comment_younger_than_its_claim_claims_once_the_lease_it_waited_for_frees(tmp_path, monkeypatch):
+    dead_lease(tmp_path, monkeypatch)
+    now, allowed = [1_800_000_000.0], [False]
+    job, scan, shared = comment_scan(tmp_path, monkeypatch, now, allowed)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert shared.acquire(key, 3600, longest=boardpr.COMMENT_CLAIM_TTL) == claims.HELD     # seen first by a worker
+    now[0] += 3 * 3600
+    comments = reviewing(now[0])
+    assert scan(comments) == [WAITS]
+    now[0] += 3600 + 1
+    assert scan(comments) == ["REV-PKG-Foo claimed by reviewer-one"] and job.state == "claimed"
+
+
+@needs_git
+def test_a_reviewing_comment_over_a_live_lease_it_reads_is_handled_at_once(tmp_path, monkeypatch):
+    remote = bare(tmp_path)
+    assert local_claims(tmp_path, remote, "operator-two/w9").acquire(claims.job_key(PROJECT, "REV-PKG-Foo"),
+                                                                       3600) == claims.ACQUIRED
+    now, allowed = [REAL_TIME()], [True]
+    job, scan, _shared = comment_scan(tmp_path, monkeypatch, now, allowed)
+    assert scan(reviewing(now[0])) == [] and job.inputs["handled"] == [5] and job.state == "available"
+
+
+@needs_git
+def test_a_reviewing_comment_waits_for_a_lease_it_cannot_read_as_long_as_a_worker_s_longer_lease_lives(
+        tmp_path, monkeypatch):
+    dead_lease(tmp_path, monkeypatch, ttl=6 * 3600)
+    now, allowed = [1_800_000_000.0], [False]
+    job, scan, shared = comment_scan(tmp_path, monkeypatch, now, allowed, ttl=6 * 3600)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert worker.take_job_lease(shared, key, 6 * 3600) == claims.HELD       # seen first by a worker
+    now[0] += 5 * 3600
+    comments = reviewing(now[0])
+    assert scan(comments) == [WAITS]                    # four hours have passed, a worker's six have not
+    now[0] += 3600 + 1
+    assert scan(comments) == ["REV-PKG-Foo claimed by reviewer-one"] and job.state == "claimed"
+
+
+# --- the state write on the board itself: the labels given, nothing else ----------------------------------------------
+
+class Writes(FakeIssuesGH):
+    """The board's job issues; a write of `failing` ((method, end of its path)) fails while listed, and the labels
+    `taken_off` leave an issue just after each read of its labels (another writer, between a read and a write)."""
+
+    def __init__(self, issues, failing=(), taken_off=()):
+        super().__init__(issues)
+        self.failing, self.taken_off = set(failing), set(taken_off)
+
+    def api(self, path, paginate=False):
+        found = super().api(path, paginate)
+        if path.endswith("/labels") and self.taken_off:
+            issue = self.issues[int(path.split("/")[4])]
+            issue["labels"] = [label for label in issue["labels"] if label["name"] not in self.taken_off]
+        return found
+
+    def write(self, method, path, payload=None):
+        if any(method == verb and path.endswith(end) for verb, end in self.failing):
+            raise GHError(f"{method} {path}: HTTP 502")
+        return super().write(method, path, payload)
+
+
+def label_posts(gh) -> list[list[str]]:
+    return [payload["labels"] for verb, path, payload in gh.writes if verb == "POST" and path.endswith("/labels")]
+
+
+BAR = {"pr": 13, "head": H1, "owner": "carol", "name": "Bar"}
+
+
+def test_supersede_writes_the_state_and_superseded_alone():
+    from .fakes import job_issue
+    gh = Writes([job_issue(42, "PRREVIEW-Bar~1", "available", inputs=BAR)])
+    b = boardmod.Board(example_config(), gh)
+    [job] = b.kind_jobs("prreview")
+    assert intake.supersede(SimpleNamespace(board=b), job, "Closed: #13 is closed")
+    assert label_posts(gh)[0] == ["state:done", boardmod.SUPERSEDED_LABEL] and gh.issues[42]["state"] == "closed"
+
+
+def test_a_worker_s_claim_and_release_write_the_state_alone_and_a_label_taken_off_meanwhile_stays_off(
+        tmp_path, monkeypatch):
+    from tauceti_roadmap_worker.lanes import Context, LaneResult
+
+    from .fakes import FakeClaims, job_issue
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    issue = job_issue(1, "REV-PKG-Foo", "available")
+    issue["labels"].append({"name": "priority:high"})
+    gh = Writes([issue], taken_off={"priority:high"})
+    monkeypatch.setattr(worker, "lane_for", lambda job: SimpleNamespace(
+        agent_started=True, eligible=lambda job_, ctx_: "", run=lambda job_, ctx_: LaneResult(job_.id, "failed", "no")))
+    cfg = example_config()
+    ctx = Context(cfg=cfg, gh=gh, board=boardmod.Board(cfg, gh), claims=FakeClaims(owner="operator-one/w1"),
+                  worker_id="w1", operator="operator-one", agent="codex", model="m")
+    worker.work_once(ctx, None, log=lambda line: None)
+    assert label_posts(gh) == [["state:claimed"], ["state:available"]]
+    assert gh.labels(1) == ["roadmap-job", "kind:review", "state:available"]
+
+
+@pytest.mark.parametrize("failing", [("POST", "/issues/42/comments"), ("PATCH", "/issues/42")],
+                         ids=["the closing comment", "the patch"])
+def test_a_round_set_done_whose_closing_failed_is_closed_by_a_later_pass_on_the_board(failing):
+    from .fakes import job_issue
+    gh = Writes([job_issue(42, "PRREVIEW-Bar~1", "available", inputs=BAR)], failing={failing})
+    content = ContentGH([node(12, H2)], pulls=closed_pr(13))
+    b = boardmod.Board(example_config(), gh)
+
+    def bar(out) -> list[str]:
+        return [line for line in out if "PRREVIEW-Bar~1" in line]
+    [line] = bar(run(content, b)[0])
+    assert line.startswith("#13: PRREVIEW-Bar~1 set done, not closed (") and gh.issues[42]["state"] == "open"
+    assert gh.states(42) == ["done"] and boardmod.SUPERSEDED_LABEL in gh.labels(42)
+    gh.failing.clear()
+    assert bar(run(content, b)[0]) == ["#13: PRREVIEW-Bar~1 closed (set done as superseded by an earlier run)"]
+    assert gh.issues[42]["state"] == "closed" and bar(run(content, b)[0]) == []
+
+
+# --- the later pass over rounds set done ------------------------------------------------------------------------------
+
+class ReadBoard(FakeBoard):
+    """A board whose issues read by number are those of `issues` where given (a listing that lags them), each read
+    logged in `reads`."""
+
+    def __init__(self, jobs, issues=None):
+        super().__init__(jobs=list(jobs))
+        self.issues, self.reads = dict(issues or {}), []
+
+    def issue(self, number):
+        self.reads.append(number)
+        return copy.deepcopy(self.issues[number]) if number in self.issues else super().issue(number)
+
+
+def set_done(number: int, pr: int, name: str = "Bar", state: str = "done"):
+    """A round of #pr whose issue carries `superseded`, in `state` (open)."""
+    job = review_job(number, 1, pr, H1, state, name=name)
+    job.labels.append(boardmod.SUPERSEDED_LABEL)
+    return job
+
+
+def issue_as(number: int, state: str, *labels: str) -> dict:
+    return {"number": number, "state": state,
+            "labels": [{"name": label} for label in ("roadmap-job", "kind:prreview", *labels)]}
+
+
+def test_the_later_pass_closes_a_round_set_done_only_while_its_issue_reads_open_done_and_superseded():
+    closed, reopened, done = set_done(42, 13), set_done(43, 14, name="Baz"), set_done(44, 15, name="Qux")
+    board = ReadBoard([closed, reopened, done], issues={
+        42: issue_as(42, "closed", "state:done", boardmod.SUPERSEDED_LABEL),      # closed a moment ago
+        43: issue_as(43, "open", "state:available")})                             # put back since
+    out, _board = run(ContentGH([node(12, H2)], pulls=closed_pr(13)), board)
+    assert board.reads == [42, 43, 44] and board.closed == ["PRREVIEW-Qux~1"]
+    assert [line for line in out if "~1 closed" in line] == [
+        "#15: PRREVIEW-Qux~1 closed (set done as superseded by an earlier run)"]
+    assert [number for number, _body in board.posted] == [44] and closed.closed and not reopened.closed
+
+
+def test_the_later_pass_reads_no_round_the_listing_shows_untaken_taken_or_done_without_the_label():
+    untaken, taken = set_done(42, 12, name="Foo", state="available"), set_done(43, 7, state="claimed")
+    plain = review_job(44, 1, 13, H1, "done", name="Baz")
+    board = ReadBoard([untaken, taken, plain])
+    out, _board = run(ContentGH([node(12, H1), node(7, H1, paths=folder("Bar"))], pulls=closed_pr(13)), board)
+    assert board.reads == [] and board.posted == [] and not getattr(board, "closed", [])
+    assert not [line for line in out if "~1 closed" in line or "not closed" in line]
+
+
+def test_a_run_for_one_pull_request_closes_no_other_pull_request_s_round_set_done():
+    board = ReadBoard([set_done(42, 13)])
+    out, _board = run(ContentGH([node(12, H2)], pulls=closed_pr(13)), board, only=12)
+    assert board.reads == [] and not [line for line in out if "PRREVIEW-Bar~1" in line]
+    out, _board = run(ContentGH([node(12, H2)], pulls=closed_pr(13)), board, only=13)
+    assert [line for line in out if "PRREVIEW-Bar~1" in line] == [
+        "#13: PRREVIEW-Bar~1 closed (set done as superseded by an earlier run)"]
+
+
+def test_a_later_pass_that_cannot_read_or_close_a_round_says_so_once():
+    class Unread(ReadBoard):
+        def issue(self, number):
+            raise GHError(f"GET issues/{number}: HTTP 502")
+    for board, why in ((Unclosing(jobs=[set_done(42, 13)]), "PATCH issues/42: HTTP 502"),
+                       (Unread([set_done(42, 13)]), "GET issues/42: HTTP 502")):
+        out, _board = run(ContentGH([node(12, H2)], pulls=closed_pr(13)), board)
+        assert [line for line in out if "PRREVIEW-Bar~1" in line] == [
+            f"#13: PRREVIEW-Bar~1 set done, not closed ({why})"]
+
+
+@pytest.mark.parametrize("stop", [claims.LeaseLost(f"the lease {LOCK} was lost: another owner holds it"),
+                                  GHHalt("HTTP 401: Bad credentials")], ids=["lease lost", "halt"])
+@pytest.mark.parametrize("where", ["read", "close"])
+def test_a_lost_lock_or_a_halt_in_the_later_pass_stops_the_pass(stop, where):
+    class Stopping(ReadBoard):
+        def issue(self, number):
+            if where == "read":
+                raise stop
+            return super().issue(number)
+
+        def close(self, job, comment, label):
+            raise stop
+    with pytest.raises(type(stop)):
+        run(ContentGH([node(12, H2)], pulls=closed_pr(13)), Stopping([set_done(42, 13)]))
+
+
+def test_a_round_set_done_of_a_pull_request_done_for_its_run_is_not_tried_again_in_the_pass(every_look):
+    board = Unclosing(jobs=[set_done(42, 13)])
+    leases = Leases("intake:run-3", {ask(13, "host-1"): lease("intake:host-1 for #13")})
+    out, _board = run(ContentGH([node(12, H2)], pulls=closed_pr(13)), board, lock=leases)
+    assert "#13: done for the run that asked for it" in out
+    assert [line for line in out if "PRREVIEW-Bar~1" in line] == [
+        "#13: PRREVIEW-Bar~1 set done, not closed (PATCH issues/42: HTTP 502)"]

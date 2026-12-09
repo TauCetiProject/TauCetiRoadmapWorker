@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from urllib.parse import quote
@@ -1032,6 +1033,7 @@ def camel_name(text: str) -> str:
 # --- I/O ------------------------------------------------------------------------------------------
 
 SINCE_MARGIN = 300      # seconds an incremental read looks back past the newest change it has seen
+REREAD = 60             # seconds: an issue this run created that a listing does not show yet is read at most this often
 
 
 def since_before(stamp: str, margin: int = SINCE_MARGIN) -> str:
@@ -1065,6 +1067,8 @@ class Board:
         self.cfg = cfg
         self.gh = gh or GH()
         self.writer = writer or self.gh
+        if self.writer is not self.gh and getattr(self.writer, "fence", None) is None:
+            self.writer.fence = lambda: check_fence(self.gh)    # (asked again after its own wait for a slot)
         self.refused = 0                    # writes the second identity was refused, made as the operator instead
         self.repo = cfg.repositories.board_repo()
         self.ns = cfg.board.namespace_label
@@ -1075,6 +1079,9 @@ class Board:
         self._seen_since = ""                        # the newest `updated_at` a listing of the namespace gave
         self._kinds: dict[tuple[str, str], dict[int, dict]] = {}  # (kind, state) -> number -> issue (`_kind_issues`)
         self._kind_since: dict[tuple[str, str], str] = {}         # ... -> the newest `updated_at` a listing of it gave
+        self._created: dict[int, tuple[float, dict]] = {}  # issue number -> (`clock` at its last read, the issue
+        #                                                    then): the issues this run created (`_unlisted`)
+        self.clock = time.monotonic
 
     def _write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
         """One of the board's own writes to a job issue: under `writer` when the host has one, else (and
@@ -1134,17 +1141,18 @@ class Board:
         clock, never this machine's), less a margin for a listing that lags, and merges them in. An
         issue this run creates is held at once (`create`) and does not move that point: it is newer
         than changes the listing has not read yet, and a creation can wait long for a write slot
-        (`throttle`). While no listing has returned an issue, every call reads the whole listing,
-        and an issue the run created that it does not show yet is read by its number (`_unlisted`).
-        A long-lived worker leaves it unset: it reads the board rarely, and would hold every issue
-        in memory between reads."""
+        (`throttle`). While no listing has returned an issue, every call reads the whole listing, and
+        it holds each issue the run created that it does not show yet, those created before the
+        first call included (`_unlisted`). A long-lived worker leaves it unset: it reads the board
+        rarely, and would hold every issue in memory between reads."""
         path = f"repos/{self.repo}/issues?labels={self.ns}&state=all&per_page=100"
         if not self.incremental:
             return self.gh.api(path, paginate=True) or []
         since = since_before(self._seen_since)
         if self._seen is None or not since:
             listed = self.gh.api(path, paginate=True) or []
-            self._seen = self._unlisted(self._seen, {int(i["number"]): i for i in listed}, {self.ns}, "all")
+            held = self._seen if self._seen is not None else self._creations({self.ns}, "all")
+            self._seen = self._unlisted(held, {int(i["number"]): i for i in listed}, {self.ns}, "all")
         else:
             listed = self.gh.api(f"{path}&since={since}", paginate=True) or []
             for issue in listed:
@@ -1152,17 +1160,32 @@ class Board:
         self._seen_since = max([self._seen_since, *(i.get("updated_at") or "" for i in listed)])
         return [self._seen[n] for n in sorted(self._seen, reverse=True)]
 
-    def _unlisted(self, held: dict[int, dict] | None, listed: dict[int, dict], labels: set[str],
+    def _creations(self, labels: set[str], issue_state: str) -> dict[int, dict]:
+        """The issues this run created that carry `labels` and are in `issue_state`, as last read."""
+        return {number: issue for number, (_at, issue) in self._created.items()
+                if labels <= {label["name"] for label in issue.get("labels", [])}
+                and issue_state in ("all", issue.get("state"))}
+
+    def _unlisted(self, held: dict[int, dict], listed: dict[int, dict], labels: set[str],
                   issue_state: str) -> dict[int, dict]:
-        """`listed`, a whole listing, with each issue `held` before that it does not return (one this run
-        created that the listing does not show yet: no listing that returned an issue came before) read by
-        its number, and kept while it carries `labels` and is in `issue_state`; one that cannot be read is
-        kept as held. So a whole listing that lags drops no issue this run made."""
-        for number in sorted(set(held or {}) - set(listed)):
-            try:
-                issue = self.gh.api(f"repos/{self.repo}/issues/{number}") or {}
-            except GHError:
-                issue = held[number]
+        """`listed`, a whole listing, with each issue `held` that it does not return: one this run created
+        that the listing does not show yet (no listing of it has returned an issue so far). Such an issue
+        is kept, as last read, while it carries `labels` and is in `issue_state`. It is read again by its
+        number at most once a listing, and only once `REREAD` seconds have passed since its last read (its
+        creation counts as one); a read that fails keeps it as last read. So a whole listing that lags
+        drops no issue this run made, and its reads grow with the creations it hides, not with their
+        square. Leaving a read for later hides no change longer than the lag does: a listing that does not
+        show an issue lags behind that issue's creation, and the issue as last read is no older than that."""
+        now = self.clock()
+        for number in sorted(set(held) - set(listed)):
+            at, issue = self._created.get(number, (None, held[number]))
+            if at is None or now - at >= REREAD:
+                try:
+                    issue = self.issue(number)
+                except GHError:
+                    pass
+                if number in self._created:
+                    self._created[number] = (now, issue)
             if labels <= {label["name"] for label in issue.get("labels", [])} and issue_state in (
                     "all", issue.get("state")):
                 listed[number] = issue
@@ -1177,8 +1200,9 @@ class Board:
         once per run that asked for a turn) reads it whole once. The `since` of a listing held counts from
         the newest change a listing of it returned (`_kind_since`), never from an issue this run created
         and holds at once (`create`): that issue is newer than changes the listing has not read yet. While
-        no listing of it has returned an issue, each call reads it whole and reads by number an issue the run
-        created that the listing does not show yet (`_unlisted`).
+        no listing of it has returned an issue, each call reads it whole and holds each issue of the kind the
+        run created that the listing does not show yet, those created before its first call included
+        (`_unlisted`).
         Every `board` command sets `incremental` (`cli.board_cmd`). An issue whose kind or namespace label is
         taken off during the run is not returned by a listing filtered by that label, and stays held until
         the run ends."""
@@ -1191,8 +1215,10 @@ class Board:
         since = since_before(self._kind_since.get((kind, issue_state), ""))
         if held is None or not since:
             listed = self.gh.api(path, paginate=True) or []
-            held = self._kinds[(kind, issue_state)] = self._unlisted(held, {int(i["number"]): i for i in listed},
-                                                                     {self.ns, f"kind:{kind}"}, issue_state)
+            labels = {self.ns, f"kind:{kind}"}
+            held = self._kinds[(kind, issue_state)] = self._unlisted(
+                held if held is not None else self._creations(labels, issue_state),
+                {int(i["number"]): i for i in listed}, labels, issue_state)
         else:
             changed = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state=all&per_page=100&since={since}"
             listed = self.gh.api(changed, paginate=True) or []
@@ -1251,12 +1277,18 @@ class Board:
         number = int(created["number"]) if created else 0
         if number:
             self.made[title_key(payload["title"])] = job.number = number
+            if created.get("updated_at"):
+                self._created[number] = (self.clock(), created)     # (for the listings read whole later)
             if self._seen is not None and created.get("updated_at"):
                 self._seen[number] = created     # held at once: the next listing may not show it yet
             for (kind, issue_state), held in self._kinds.items():
                 if kind == job.kind and created.get("updated_at") and issue_state in ("all", created.get("state")):
                     held[number] = created       # (likewise in a listing by kind held)
         return number
+
+    def issue(self, number: int) -> dict:
+        """The issue as GitHub holds it now, read by its number (a listing may lag a change)."""
+        return self.gh.api(f"repos/{self.repo}/issues/{number}") or {}
 
     def current_state(self, job: Job) -> str:
         """The job's state as its issue carries it now: a listing read earlier in the run may lag a
@@ -1295,8 +1327,8 @@ class Board:
         if state not in STATES:
             raise ValueError(state)
         if expect:
-            labels = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
-            if state_labels(labels) != [expect]:
+            carried = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
+            if state_labels(carried) != [expect]:
                 return False
         new = f"state:{state}"
         current = label_names(self._write("POST", f"repos/{self.repo}/issues/{job.number}/labels",

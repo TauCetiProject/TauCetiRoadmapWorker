@@ -58,6 +58,14 @@ def now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
 
 
+def written(comment: dict) -> float | None:
+    """When a comment was written (its `created_at`, epoch seconds), or None when it does not say."""
+    try:
+        return dt.datetime.fromisoformat(str(comment.get("created_at") or "")).timestamp()
+    except ValueError:
+        return None
+
+
 def repo(ctx) -> str:
     return ctx.cfg.repositories.packages_repo()
 
@@ -348,21 +356,30 @@ def independent(ctx, login: str, parsed: prreviews.Parsed, job: Job, jobs: list[
     return all(claims.independent(mode, reviewer, claims.authorship(r)) for rs in records.values() for r in rs)
 
 
-def claim(ctx, job: Job, login: str, agent: str, shared) -> str | None:
+def claim(ctx, job: Job, login: str, agent: str, shared, asked: float | None = None) -> str | None:
     """A `reviewing` comment from a listed login takes an available review job (a lease under that
     login, held as long as an author record). None when the job's lease could not be read: the comment
     is tried again at the next scan, and takes the job once the host has seen that lease unread for longer
     than the longest lease a holder of a job takes (`claims.Claims.acquire`, which keeps the first sight
-    for every call)."""
+    for every call). `asked`: when the comment was written (epoch seconds; None: not known). A comment
+    older than the claim it would take lives (`COMMENT_CLAIM_TTL`) that waited for such a lease (the host
+    keeps a first sight of it) claims nothing: a line says so, and the comment is handled."""
     if job.state != "available":
         return ""
     if shared:
         holder = claims.Claims(repo=shared.repo, gitdir=shared.gitdir, owner=f"{login}/comment", operator=login,
-                               project=shared.project, dry_run=shared.dry_run)
-        if holder.acquire(claims.job_key(ctx.cfg.project.name, job.id), COMMENT_CLAIM_TTL,
-                          extra={"agent": agent or "browser"},
+                               project=shared.project, dry_run=shared.dry_run, clock=getattr(shared, "clock", None),
+                               steady=getattr(shared, "steady", None), boot=getattr(shared, "boot", None),
+                               unread=getattr(shared, "unread", {}))
+        key = claims.job_key(ctx.cfg.project.name, job.id)
+        late = (f"{job.id}: claim by {login} not taken: it waited for a lease that could not be read longer than "
+                f"a comment's claim lives ({COMMENT_CLAIM_TTL // 3600} h)"
+                if asked is not None and now().timestamp() - asked > COMMENT_CLAIM_TTL else "")
+        if late and holder.sighted(key):
+            return late
+        if holder.acquire(key, COMMENT_CLAIM_TTL, extra={"agent": agent or "browser"},
                           longest=max(COMMENT_CLAIM_TTL, ctx.cfg.claims.job_ttl_seconds)) == claims.HELD:
-            return None if holder.held_unread else ""
+            return (late or None) if holder.held_unread else ""
     ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by `{login}` ({agent or 'browser'}), by a comment on "
                                         f"#{job.inputs.get('board_pr')}.")
     return f"{job.id} claimed by {login}"
@@ -399,7 +416,7 @@ def reviews_for(ctx, job: Job, comments: list[dict], head: str, jobs: list[Job],
             continue        # it answered an earlier round
         if parsed.kind == "claim":
             if cid not in handled and (login in ctx.cfg.review.comment_reviewers):
-                done = claim(ctx, job, login, parsed.agent, shared)
+                done = claim(ctx, job, login, parsed.agent, shared, written(c))
                 if done is None:
                     out.append(f"{job.id}: claim by {login} waits (its lease could not be read); tried again")
                     continue

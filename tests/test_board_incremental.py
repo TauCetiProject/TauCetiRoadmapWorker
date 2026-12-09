@@ -305,13 +305,14 @@ def test_a_listing_of_one_kind_empty_when_first_read_holds_an_issue_the_run_crea
     gh = Clocked()
     gh.put(1, "PRREVIEW-Old~1", "done", closed=True)
     b = board.Board(config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example"), gh=gh)
-    b.incremental = True
+    b.incremental, b.clock = True, lambda: gh.at
     assert open_gates(b) == {}
     gh.hide_new, gh.at = True, 5
     number = b.create(new_job("GATE-Gamma~1"))          # the listing does not show it yet
     assert open_gates(b) == {"GATE-Gamma~1": "available"}
     gh.at += 5
     gh.put(number, "GATE-Gamma~1", "done", closed=True)  # closed by another writer, still not listed
+    gh.at += board.REREAD
     assert open_gates(b) == {}
     # The whole namespace likewise, empty at its first read.
     gh = Clocked()
@@ -321,3 +322,85 @@ def test_a_listing_of_one_kind_empty_when_first_read_holds_an_issue_the_run_crea
     gh.hide_new = True
     b.create(new_job("GATE-Gamma~1"))
     assert [j.id for j in b.all_jobs()] == ["GATE-Gamma~1"]
+
+
+# --- the issues a run created that a listing does not show yet -----------------------------------------------------
+
+def lagging_board(*present: tuple[int, str]):
+    """A board on `Clocked` whose listings show none of this run's creations yet, its reads by number spaced by the
+    server's clock; `present`: (number, job id) of issues already there."""
+    gh = Clocked()
+    for number, job_id in present:
+        gh.put(number, job_id, "done", closed=True)
+    b = board.Board(config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example"), gh=gh)
+    b.incremental, b.clock, gh.hide_new = True, lambda: gh.at, True
+    return b, gh
+
+
+def by_number(gh) -> list[int]:
+    return [int(path.rsplit("/", 1)[1]) for path in gh.paths if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", path)]
+
+
+def test_an_issue_the_run_created_before_a_listing_s_first_read_is_held_there():
+    b, gh = lagging_board((1, "PRREVIEW-Old~1"))
+    b.create(new_job("GATE-Gamma~1"))                   # no listing read yet, and none shows it
+    assert open_gates(b) == {"GATE-Gamma~1": "available"}
+    assert {j.id for j in b.all_jobs()} == {"PRREVIEW-Old~1", "GATE-Gamma~1"}
+    assert {j.id for j in b.kind_jobs("prreview")} == {"PRREVIEW-Old~1"} and by_number(gh) == []
+
+
+def test_reads_by_number_of_the_creations_a_listing_hides_are_one_a_listing_at_most_and_spaced():
+    b, gh = lagging_board()
+    for k in range(5):                                  # a creation every 3 s, a listing after each
+        b.create(new_job(f"GATE-G{k}~1"))
+        gh.at += 3
+        assert len(open_gates(b)) == k + 1
+    assert by_number(gh) == []                          # none within a minute of its creation
+    gh.at = board.REREAD
+    open_gates(b)
+    assert by_number(gh) == [1]
+    gh.at = board.REREAD + 12
+    open_gates(b)
+    open_gates(b)
+    assert by_number(gh) == [1, 2, 3, 4, 5]
+    gh.at = 2 * board.REREAD
+    open_gates(b)
+    assert by_number(gh) == [1, 2, 3, 4, 5, 1]
+
+
+class Failing(Clocked):
+    """`Clocked` whose reads by number fail while `failing` is set."""
+    failing = False
+
+    def api(self, path, paginate=False):
+        if self.failing and re.fullmatch(r"repos/[^/]+/[^/]+/issues/\d+", path):
+            self.paths.append(path)
+            raise GHError(f"GET {path}: HTTP 502")
+        return super().api(path, paginate)
+
+
+def test_a_creation_a_listing_hides_is_kept_as_last_read_when_a_read_fails_and_as_read_otherwise():
+    gh = Failing()
+    b = board.Board(config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example"), gh=gh)
+    b.incremental, b.clock, gh.hide_new = True, lambda: gh.at, True
+    number = b.create(new_job("GATE-Gamma~1"))
+    gh.at += 5
+    gh.put(number, "GATE-Gamma~1", "claimed")           # taken by a worker, still not listed
+    gh.at, gh.failing = board.REREAD, True
+    assert open_gates(b) == {"GATE-Gamma~1": "available"} and by_number(gh) == [number]     # as last read
+    assert [j.id for j in b.all_jobs()] == ["GATE-Gamma~1"]
+    gh.at, gh.failing = 2 * board.REREAD, False
+    assert open_gates(b) == {"GATE-Gamma~1": "claimed"}                                     # as read
+    assert [j.state for j in b.all_jobs()] == ["claimed"]
+
+
+def test_a_creation_a_listing_hides_leaves_it_once_it_is_read_without_the_listing_s_labels():
+    b, gh = lagging_board()
+    gamma, delta = b.create(new_job("GATE-Gamma~1")), b.create(new_job("GATE-Delta~1"))
+    assert open_gates(b) == {"GATE-Gamma~1": "available", "GATE-Delta~1": "available"}
+    assert {j.id for j in b.all_jobs()} == {"GATE-Gamma~1", "GATE-Delta~1"}
+    for number, label in ((gamma, "kind:gate"), (delta, "roadmap-job")):   # another writer takes a label off
+        gh.issues[number]["labels"] = [x for x in gh.issues[number]["labels"] if x["name"] != label]
+    gh.at += board.REREAD
+    assert open_gates(b) == {}                          # (a listing by kind asks for both labels)
+    assert {j.id for j in b.all_jobs()} == {"GATE-Gamma~1"}

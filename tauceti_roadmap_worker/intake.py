@@ -4281,10 +4281,18 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                        answered=max(same, key=round_key).id if same and (dispute or text_round) else "",
                        final=after_pass)
 
-    # The rounds an earlier pass set done as superseded but could not close (`supersede`): closed here.
+    # The rounds an earlier pass set done as superseded but could not close (`supersede`): each is read by its
+    # number first (a listing may still show one closed a moment ago as open), and closed only while it is open,
+    # `state:done` and `superseded`.
     for job in [j for j in reviews if j.state == "done" and not j.closed and board.SUPERSEDED_LABEL in j.labels
                 and pr_of(j) not in served and (not only or pr_of(j) == only)]:
         try:
+            issue = ctx.board.issue(job.number)
+            carried = [label["name"] for label in issue.get("labels", [])]
+            if (issue.get("state") != "open" or board.SUPERSEDED_LABEL not in carried
+                    or board.state_labels(carried) != ["done"]):
+                job.closed = job.closed or issue.get("state") == "closed"
+                continue
             ctx.board.close(job, "Set done as superseded by an earlier run; closed by the board.",
                             board.SUPERSEDED_LABEL)
         except GHError as exc:

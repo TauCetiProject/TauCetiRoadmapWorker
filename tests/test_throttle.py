@@ -1,7 +1,9 @@
 """The host-wide throttle on GitHub content writes: a token bucket in one file that every process on
 the host shares, so the operator's account stays under GitHub's secondary rate limit."""
 
-from tauceti_roadmap_worker import throttle
+import pytest
+
+from tauceti_roadmap_worker import claims, throttle
 from tauceti_roadmap_worker.gh import GH
 
 from .fakes import example_config
@@ -62,3 +64,27 @@ def test_gh_writes_take_a_slot_but_reads_and_dry_runs_do_not(monkeypatch, tmp_pa
     gh.api("repos/o/r")                                                  # a read never waits
     GH(dry_run=True).write("POST", "repos/o/r/issues/1/comments", {})   # nor a dry run
     assert len(clock.slept) == before
+
+
+class Standing:
+    """A claims namespace whose lease stands: every renewal succeeds."""
+
+    def renew(self, key, ttl=0):
+        return claims.ACQUIRED
+
+
+def test_a_write_whose_lease_runs_out_while_it_waits_for_a_slot_is_not_made(monkeypatch, tmp_path):
+    clock = Clock()
+    t = throttle.WriteThrottle(tmp_path / "w.json", per_minute=1, per_hour=100, clock=clock, sleep=clock.sleep)
+    monkeypatch.setattr(GH, "throttle", t)
+    calls = []
+    monkeypatch.setattr(GH, "_run", lambda self, args, stdin=None: calls.append(args) or "{}")
+    gh = GH()
+    gh.write("POST", "repos/o/r/issues/1/comments", {"body": "the minute's slot"})
+    for write in (lambda: gh.write("POST", "repos/o/r/issues/1/comments", {"body": "x"}),
+                  lambda: gh.cli_write("pr", "ready", "7", "-R", "o/r")):
+        # A lease of 30 s, taken now: the write waits a minute for a slot, and the lease runs out meanwhile.
+        with claims.Heartbeat(Standing(), "roadmap/P/job/Foo", 30, 3600, gh=gh, clock=clock, steady=clock,
+                              since=clock()), pytest.raises(claims.LeaseLost):
+            write()
+    assert len(calls) == 1 and len(clock.slept) == 2

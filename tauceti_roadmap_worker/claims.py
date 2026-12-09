@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import socket
 import subprocess
@@ -49,6 +50,44 @@ GIT_ID = {"GIT_AUTHOR_NAME": "tauceti-claim", "GIT_AUTHOR_EMAIL": "claim@tauceti
 
 ACQUIRED, HELD, ERROR = 0, 1, 2
 PUSH_TRIES, PUSH_PAUSE = 3, 2.0   # a refused push that left the ref as expected is pushed again, after 2 s, then 4 s
+# The file of first sights of unreadable leases (`Claims._sights`): its lock is tried this many times, this
+# far apart (two seconds in all), and an entry goes at a write once it is older than its bound by a day.
+SIGHT_TRIES, SIGHT_PAUSE, SIGHT_KEEP = 40, 0.05, 24 * 3600
+
+
+def boot_id() -> str:
+    """This boot of the host, from which the steady clock (`time.monotonic`) counts ('' when it cannot be read)."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _when(value) -> bool:
+    """A time of the file of first sights: a finite positive number."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def _sight(entry) -> bool:
+    """An entry of the file of first sights (`Claims._sights`); anything else counts as none."""
+    return (isinstance(entry, dict) and isinstance(entry.get("oid"), str) and isinstance(entry.get("boot"), str)
+            and all(_when(entry.get(name)) for name in ("at", "steady", "bound")))
+
+
+def _read_sights(fd: int) -> str:
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks = []
+    while chunk := os.read(fd, 1 << 16):
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
+
+
+def _write_sights(fd: int, text: str) -> None:
+    data = text.encode("utf-8")
+    done = 0
+    while done < len(data):
+        done += os.pwrite(fd, data[done:], done)
+    os.ftruncate(fd, len(data))
 
 
 def ref_safe(job_id: str) -> str:
@@ -153,7 +192,9 @@ class Claims:
     dry_run: bool = False
     last_push_error: str = ""      # git's words for the last refused lease push (diagnostics only)
     clock: object = None            # the wall clock a lease that cannot be read is waited out by (`time.time`)
-    unread: dict = field(default_factory=dict)      # first sights (`_sights`) when their file cannot be used
+    steady: object = None           # ... and the steady clock beside it (`time.monotonic`), within one boot
+    boot: object = None             # this boot of the host (`boot_id`)
+    unread: dict = field(default_factory=dict)      # first sights (`_sights`) the file does not hold
     replaced: dict = field(default_factory=dict)    # key -> the lease the last acquisition of it replaced, or None
     held_unread: bool = False       # the last acquisition answered HELD for a lease it could not read
 
@@ -258,10 +299,10 @@ class Claims:
         another run's push took between this run's read and its own push, when that run's lease cannot be
         read either (`_after_refused_push` says ERROR then: the ref moved); `held_unread` says so. Only
         once this host has seen that same oid unreadable for longer than `longest` seconds (`ttl` when 0:
-        the longest lifetime a lease of `key` has), counted on the wall clock (`clock`) from its first
-        failed read, which the host keeps (`_sights`) for every call and every process, is it taken: a
-        live holder renews, which writes another oid and starts the wait again, so the lease of that oid
-        has run out by then. `replaced`: key -> the lease the acquisition replaced (None: no ref, or
+        the longest lifetime a lease of `key` has), counted from its first failed read, which the host
+        keeps (`_sights`) for every call and every process, is it taken (`_outwaited`): a live holder
+        renews, which writes another oid and starts the wait again, so the lease of that oid has run out
+        by then. `replaced`: key -> the lease the acquisition replaced (None: no ref, or
         one whose lease could not be read), which carries what the release before it left (`release`'s
         `record`)."""
         self.held_unread = False
@@ -287,21 +328,43 @@ class Claims:
         except (OSError, subprocess.SubprocessError):
             return ERROR
 
+    def _now(self) -> tuple[float, float, str]:
+        """(the wall clock, the steady clock, the boot id) now."""
+        return (self.clock or time.time)(), (self.steady or time.monotonic)(), (self.boot or boot_id)()
+
     def _outwaited(self, ref: str, oid: str, longest: int) -> bool:
         """Whether this host has seen `oid` at `ref`, its lease unreadable, for longer than `longest`
-        seconds by the wall clock, from its first sight of it (`_sights`); a first sight of it (or of
-        another oid) starts the count. A clock set back makes the count shorter, so the wait longer."""
-        at = (self.clock or time.time)()
+        seconds from its first sight of it (`_sights`); a first sight of it (or of another oid) starts the
+        count. Within one boot of the host that long must have passed on the wall clock and on the steady
+        clock alike, so a wall clock set forward takes nothing early, and one set back makes the wait
+        longer; after a restart of the host (another boot id, or a steady clock behind the first sight),
+        on the wall clock alone."""
+        wall, steady, boot = self._now()
         with self._sights() as seen:
             first = seen.get(ref)
-            if not isinstance(first, dict) or first.get("oid") != oid or not isinstance(first.get("at"), (int, float)):
-                seen[ref] = {"oid": oid, "at": at}
+            if not _sight(first) or first["oid"] != oid:
+                seen[ref] = {"oid": oid, "at": wall, "steady": steady, "boot": boot, "bound": longest}
                 return False
-            return at - first["at"] > longest
+            first["bound"] = max(first["bound"], longest)
+            same = first["boot"] == boot and steady >= first["steady"]
+            return wall - first["at"] > longest and (not same or steady - first["steady"] > longest)
+
+    def sighted(self, key: str) -> bool:
+        """Whether this host keeps a first sight of an unreadable lease at `key`: it has waited for one there
+        (`boardpr.claim`)."""
+        with self._sights() as seen:
+            return _sight(seen.get(self._ref(key)))
 
     def _forget(self, ref: str) -> None:
-        """Drops the first sight of an unreadable lease at `ref` (its lease reads again)."""
-        if ref in self.unread or self._sights_file() is not None and self._sights_file().exists():
+        """Drops the first sight of an unreadable lease at `ref` (its lease reads again). The file is locked
+        and written only when it names `ref`."""
+        self.unread.pop(ref, None)
+        path = self._sights_file()
+        try:
+            named = path is not None and json.dumps(ref) in path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            named = False
+        if named:
             with self._sights() as seen:
                 seen.pop(ref, None)
 
@@ -310,34 +373,66 @@ class Claims:
         git directory, in the state directory (`open_claims`, `intake.board_lock`)."""
         return Path(f"{self.gitdir}.unread.json") if isinstance(self.gitdir, (str, os.PathLike)) else None
 
+    def _locked(self) -> int | None:
+        """The file of first sights, opened and locked; None when it cannot be opened, or another process
+        holds its lock longer than `SIGHT_TRIES` tries `SIGHT_PAUSE` seconds apart."""
+        path = self._sights_file()
+        if path is None:
+            return None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            return None
+        for attempt in range(SIGHT_TRIES):
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if attempt < SIGHT_TRIES - 1:
+                    time.sleep(SIGHT_PAUSE)
+            except OSError:
+                break
+        os.close(fd)
+        return None
+
     @contextmanager
     def _sights(self):
-        """ref -> {"oid", "at"}: the first sight on this host of the oid at a ref whose lease could not be
-        read, and when (the wall clock), kept in `_sights_file` under a lock, so that every `Claims` and
-        every process of the host (a restarted worker, the next board run, each `reviewing` comment) counts
-        from it; in memory (`unread`) when the file cannot be used. Written back when it changed."""
-        path = self._sights_file()
-        try:
-            if path is None:
-                raise OSError("no state directory")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            handle = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+", encoding="utf-8")
-        except OSError:
+        """ref -> {"oid", "at", "steady", "boot", "bound"}: the first sight on this host of the oid at a ref
+        whose lease could not be read, when (the wall clock, the steady clock and the boot it counts in), and
+        the longest bound it was waited out by; kept in `_sights_file` under a lock, so that every `Claims`
+        and every process of the host (a restarted worker, the next board run, each `reviewing` comment)
+        counts from it. Written back when it changed; an entry older than its bound by `SIGHT_KEEP` goes then,
+        and so does anything that is not a sight (`_sight`: a time that is not a finite positive number is
+        none). A file that cannot be opened, locked in time or read leaves the sights in memory (`unread`),
+        and one that cannot be written keeps there what changed: those go into its next write."""
+        fd = self._locked()
+        if fd is None:
             yield self.unread
             return
-        with handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
             try:
-                seen = json.loads(handle.read() or "{}")
+                kept = json.loads(_read_sights(fd) or "{}")
             except ValueError:
-                seen = {}
-            seen = seen if isinstance(seen, dict) else {}
-            before = json.dumps(seen, sort_keys=True)
+                kept = {}
+            except OSError:
+                yield self.unread
+                return
+            kept = kept if isinstance(kept, dict) else {}
+            before = json.dumps(kept, sort_keys=True)
+            seen = {**json.loads(json.dumps(self.unread)), **kept}
             yield seen
             if json.dumps(seen, sort_keys=True) != before:
-                handle.seek(0)
-                handle.truncate()
-                handle.write(json.dumps(seen, sort_keys=True))
+                wall = (self.clock or time.time)()
+                fresh = {ref: e for ref, e in seen.items() if _sight(e) and wall - e["at"] <= e["bound"] + SIGHT_KEEP}
+                try:
+                    _write_sights(fd, json.dumps(fresh, sort_keys=True))
+                except OSError:
+                    self.unread.update({ref: e for ref, e in seen.items() if kept.get(ref) != e})
+                else:
+                    self.unread.clear()
+        finally:
+            os.close(fd)
 
     def renew(self, key: str, ttl: int = JOB_TTL) -> int:
         """0 renewed (its acquisition time kept) · 1 lost (the lease is gone, or another owner's) ·
@@ -482,12 +577,15 @@ class Heartbeat:
     it renewed runs out. The lifetime is measured on the steady clock as well (`steady`, from
     `steady_since`, the same moment as `since` on it, `lease_start`; else what is left of it by the wall
     clock when the heartbeat is made): the fence closes when either clock says the lease ran out, so a
-    wall clock set back does not keep it open past the lease."""
+    wall clock set back does not keep it open past the lease. `longest`: what an unclaimed run's attempt
+    passes to `Claims.acquire`, the longest lease a holder of the key takes (`ttl` when 0), so that it never
+    takes a lease it cannot read sooner than the acquisition it stands in for would."""
 
     def __init__(self, claims: Claims | None, key: str, ttl: int, every: float, *, held: bool = True, gh=None,
-                 log=None, clock=None, since: float | None = None, steady=None, steady_since: float | None = None):
+                 log=None, clock=None, since: float | None = None, steady=None, steady_since: float | None = None,
+                 longest: int = 0):
         clock, steady = clock or time.time, steady or time.monotonic       # (the clocks `lease_start` reads)
-        self.claims, self.key, self.ttl, self.every = claims, key, ttl, every
+        self.claims, self.key, self.ttl, self.every, self.longest = claims, key, ttl, every, longest
         self.gh, self.log, self.clock, self.steady = gh, log, clock, steady
         self.held = held and claims is not None
         self.expires = (clock() if since is None else since) + ttl if self.held else 0.0
@@ -504,7 +602,8 @@ class Heartbeat:
             return
         wall, steady = self.clock(), self.steady()
         start = int(wall)               # (the lease counts from a whole second: see the class docstring)
-        status = self.claims.renew(self.key, self.ttl) if self.held else self.claims.acquire(self.key, self.ttl)
+        status = (self.claims.renew(self.key, self.ttl) if self.held
+                  else self.claims.acquire(self.key, self.ttl, longest=self.longest))
         if status == ACQUIRED:
             self.held, self.expires = True, start + self.ttl
             self.steady_expires = steady - (wall - start) + self.ttl
