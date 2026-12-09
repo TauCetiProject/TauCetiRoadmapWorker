@@ -121,13 +121,15 @@ main_extended = []
 # "contract" declares a supplier gap (`gap:<slug>`, a `What <Supplier> must provide` line), which the
 # intake announces and a review may accept conditionally; "add" leaves no gap: the same pull request
 # adds the statement to the supplier as a new section at the end of one of its layers or groups, purely
-# additively (the next id there, or one past ids the supplier's README mentions; entries in the
-# supplier's downstream consumers, references and own list of suppliers in their own forms; no old
-# line changed but by a sentence appended at its end in those lists; nothing else in the supplier's
-# folder changed), or states it in the roadmap itself when it is special to it. Under "add" the gate
-# counts every gap a pull request introduces (`gaps`), takes a supplier addition outside the folder as
-# no outside-folder hit and builds the supplier's file, and no review accepts conditionally. See
-# docs/OPERATORS.md.
+# additively (the next id there, or one past ids the supplier's README mentions; any lines inside the
+# supplier's own lists, its suppliers, a layer's Dependencies, its downstream consumers and its
+# references, which the review reads and its brief quotes; no old line changed but by growing at its end
+# inside those lists, a heading never; no gap and no HTML comment in what it adds, and no code fence or raw
+# HTML block left open over old text; no other file of the supplier's folder changed), or states it in
+# the roadmap itself when it is special to it. Under "add" the gate counts every gap a pull request
+# introduces (`gaps`), takes a supplier addition outside the folder as no outside-folder hit and builds
+# the supplier's file, and no review accepts conditionally. Switch only when every worker runs a build
+# with these rules (its start line in rounds.log names its build). See docs/OPERATORS.md.
 supplier_gaps = "contract"
 
 [gates]

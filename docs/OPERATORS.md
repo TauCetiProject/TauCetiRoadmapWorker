@@ -568,75 +568,141 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   inside its last unit, `#### F.1 Examples` inside `### F.1.10`) is never a unit, and a rule (`---`)
   ends the unit before it.
 - **What an addition is** (`additions.supplier_addition`): the change to `TauCetiRoadmap/<Supplier>/`
-  is purely additive. Its README, read without its section tags (a tag added to an old heading changes
-  no line, and a change of tags alone is no change; a tag the old README has stays), keeps every old
-  line, in order, and gains no blank line of its own between old lines; an old line changes only by
-  growing at its end (the old line an exact prefix of the new one), and only in the lists below. Every
-  other added line lies inside a new unit placed right after the last unit of an existing layer (after
-  its opening text when it has none), or of a group of one, before what closes it (`### Examples`,
-  `### Dependencies`, the next group, the next layer); the new unit ends where the old text resumes.
-  It has the form of the last unit there by position (the heading level, a bold label, a bold label in
-  a list item, the `§` before the id), and a deeper heading only at a level the supplier's units hold
-  one. Where the layer's last units are those of a group (`### D7.7` holding `#### D7.7.1` …
-  `#### D7.7.6`), both the next unit of the group (`#### D7.7.7`) and the next unit of the layer at the
-  group's level (`### D7.8`) end it. Its id continues the numbering of the last unit there in the
-  supplier's style (`additions.candidates`): the next id in sequence, which is the last unit's id with
-  its last number (or its capital letter: `10C`, `10D`) raised to the first value no heading or label
-  opens with, prefix, separators and zero padding kept (numbering that runs on into the next layer is
-  skipped over); or a later id when every id it skips is mentioned in the README before the change.
-  An id is mentioned when it stands outside code fences as a token of its own, not inside a longer id or
-  number: after a section sign or a word, in a table, in a sentence such as "the section numbers 2.30
-  and 2.52 are not used", as a bare decimal (`4.16` is not mentioned by `(2.4.16)` or by `14.16`); an id
-  inside a range after a section sign is mentioned too (`2.9` in `§§2.8–2.10`). Nothing the change adds
-  makes an id mentioned, and an id that is itself mentioned is no reason to refuse it. The worker
-  (`additions.next_ids`, `additions.apply_addition`, the renumbering at the port) skips fewer: it takes
-  the next id in sequence that is not taken, past only the ids the README before the change mentions as
-  a reference to a section or numbered item (`additions.referenced_ids`): after a section sign (`§2.9`,
-  and in `§§2.8–2.10` the range's inner ids too), after a locator noun (Section, Chapter, Theorem,
-  Proposition, Lemma, Corollary, Remark, Definition, Example, Exercise, Equation, their plurals, and
-  Thm., Prop., Lem., Cor., Rem., Def., Sec., Eq.; with the list of ids after it, `Lemmas 2.6 and 2.7`),
-  or in a sentence saying numbers are not used ("not used", "unused", "not assigned"). A bare decimal
-  (`1.5 times`, `at most 1.2`) is no reason for it to skip. Every id it gives is one the checker
-  accepts, and a unit that carries an id the checker accepts there keeps it. A lettered id (`2.11a`) is
-  accepted only when the plain id after the last unit is taken, and otherwise refused with the id to
-  take named. In a layer with no unit, when the README numbers the units of each other layer by that
-  layer's identifier (`2.1`, `2.2` in `Layer 2`), the new unit takes the first id of that numbering
-  (`3.1` in `Layer 3`), or none. In a layer whose units carry no id, the new unit carries
-  none and has a title no heading or label of the README has. It has a title, a statement (the rest of a
-  label line counts) and a needs line: `*Needs:*`, or the labelled line the layer's own units write for
-  what they rest on (`*Prerequisites:*`, `*Source and prerequisites.*`, `*Rests on:*`), compared without
-  case, a plural `s` or the closing punctuation (`*Sources and prerequisites.*` is that line). No other
-  labelled line is demanded: a record line (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`, `*Origin:*`,
-  `*Method of the formal proof:*`) never is, and the sources are the review's matter (a new unit cites a
-  source only with a locator the consumer's or the supplier's README already gives; one without a
-  source line derives its statement from the sections in its needs line). It introduces no supplier gap
-  in the supplier (no `gap:<slug>`, no "must provide" entry). The other lines allowed:
-  - In the supplier's downstream consumers, one entry or sentence for each consumer roadmap it names (a
-    list item or paragraph, which may wrap over lines, or a sentence appended at the end of an existing
-    line, which then changes by that suffix only); any other change there is refused with what is
-    allowed there.
-  - In a references list, one entry for each source a new unit cites that the list lacks. It is tied to
-    the new unit by its key (`**Abc90**`, `[Abc90]`), by a "cited as <KEY>" clause whose key the unit
-    uses, or by an author's surname both carry, and it is a reference in the form of its neighbours: an
-    author list (after its key, if it has one), with a title in italics, quotes or a link where most of
-    them have one; a list made of `### Reference: <key>` headings takes a heading of that form, with its
-    entry under it. A list item that is no reference (a statement written as one) is refused.
-  - In the supplier's own list of suppliers (`## Exact supplier contracts` and its subsections, a
-    `### From other roadmaps` subsection, a layer's `### Dependencies`), an entry for each roadmap a new
-    unit's needs line names, naming it and the sections used, in the list's own form: a `### From
-    <Roadmap>` (or deeper `#### From …`) subsection at the level of the list's own, for a roadmap that
-    has none there, added where a subsection ends; a paragraph, list item, bold-labelled paragraph or
-    table row after the last line of the subsection of that roadmap; a list item in a list, a paragraph
-    among paragraphs (in a layer's `### Dependencies`, a paragraph of its own after its paragraph), a
-    bold-labelled paragraph among bold-labelled paragraphs, a table row in a table, a link definition
-    among link definitions; and a sentence appended at the end of a paragraph or entry, its last line
-    growing or a line added under it. A new section of a roadmap the list names already is such a new
-    entry or sentence; an old entry never changes in its middle. The roadmap may be written
-    `TauCetiRoadmap.<Name>` where the README writes names so. Every refusal of an entry there says what
-    that list takes.
-  - A line of a contents section that comes before the first layer.
+  is purely additive, checked mechanically by these rules and no others.
+  - **Old lines.** The README, read without its section tags, keeps every old line, in order, and gains
+    no blank line of its own between old lines. An old line changes only by growing at its end (the old
+    line an exact prefix of the new one), and only inside one of the supplier's own lists (below);
+    neighbouring old lines may each grow, with new lines between them. An old heading never grows, in a
+    list or out of one ("an old heading stays as it is"). A section tag added is no change; a tag of the
+    old README removed, or moved to another line, is one, and a tag occurs once: an old tag copied onto
+    a new unit is refused. A final newline gone, or come, is no change on its own.
+  - **Code and raw HTML.** Every old heading and bold label the outline reads outside code and raw HTML
+    is read again in the new README, as it stands, on its own line (`additions._outline_problems`): an
+    added line that opens a code fence it does not close, or a raw HTML block (`<pre>`, `<script>`,
+    `<?`, `<!X`, `<details>` and CommonMark's other kinds, `additions.HTML_BLOCKS`) that runs over old
+    text, is refused, "an added line turns old text into code" (or "into a raw HTML block"), naming the
+    old line and the line that opens the block; so is an added line that runs into an old label, which
+    then no longer opens a block of its own. A fence or an HTML block that the added text closes is
+    accepted, and the text inside it is not read.
+  - **New units.** Every other added line lies inside a new unit or inside one of those lists. A new
+    unit stands right after the last unit of an existing layer (after its opening text when it has
+    none), or of a group of one, before what closes it (`### Examples`, `### Dependencies`, the next
+    group, the next layer), and ends where the old text resumes. It has the form of the last unit there
+    by position (the heading level, a bold label, a bold label in a list item, the `§` before the id),
+    and a deeper heading only at a level the supplier's units hold one. Where the layer's last units are
+    those of a group (`### D7.7` holding `#### D7.7.1` … `#### D7.7.6`), the next unit of the group
+    (`#### D7.7.7`) and the next unit of the layer at the group's level (`### D7.8`) end it, each alone or
+    both in one change, the group's first. Its id continues the numbering of the last unit there in the
+    supplier's style (`additions.candidates`): the next id in sequence, which is the last unit's id with
+    its last number (or its capital letter: `10C`, `10D`) raised to the first value no heading or label
+    opens with, prefix, separators and zero padding kept (numbering that runs on into the next layer is
+    skipped over); or a later id when every id it skips is mentioned in the README before the change. An
+    id is mentioned when it stands outside code fences as a token of its own, not inside a longer id or
+    number (after a section sign or a word, in a table, in a sentence such as "the section numbers 2.30
+    and 2.52 are not used", as a bare decimal; `4.16` is not mentioned by `(2.4.16)` or by `14.16`), when
+    it lies inside a range after a section sign (`2.9` in `§§2.8–2.10`), and when the worker skips it
+    (below). Nothing the change adds makes an id mentioned, and an id that is itself mentioned is no
+    reason to refuse it. A lettered id (`2.11a`) is accepted only when the plain id after the last unit is
+    taken, and otherwise refused with the id to take named. In a layer with no unit, when the README
+    numbers the units of each other layer by that layer's identifier (`2.1`, `2.2` in `Layer 2`), the new
+    unit takes the first id of that numbering (`3.1` in `Layer 3`), or none. In a layer whose units carry
+    no id, the new unit carries none and has a title no heading or label of the README has. It has a
+    title, a statement (the rest of a label line counts) and a needs line: `*Needs:*`, or the labelled
+    line the layer's own units write for what they rest on (`*Prerequisites:*`, `*Source and
+    prerequisites.*`, `*Rests on:*`), compared without case, a plural `s` or the closing punctuation
+    (`*Sources and prerequisites.*` is that line). No other labelled line is demanded: a record line
+    (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`, `*Origin:*`, `*Method of the formal proof:*`) never is,
+    and the sources are the review's matter (a new unit cites a source only with a locator the
+    consumer's or the supplier's README already gives; one without a source line derives its statement
+    from the sections in its needs line).
+  - **The worker's id** (`additions.next_ids`, `additions.apply_addition`, the renumbering at the port):
+    the next id in sequence that is not taken, past only the ids the README on main names in a sentence
+    saying numbers are not used (a word of "number", "numbering", "id", "identifier", or their plural,
+    with "not used", "unused", "not assigned", "skipped" or "reserved"; a sentence ends at its full
+    stop, at a blank line and at the end of its list item, and "Neighbouring roadmaps, not used here"
+    is none) or cites after a bare section
+    sign, one that no roadmap's name or source's key precedes (`see §2.9`, `(§2.9)`, `§§2.8–2.10` with
+    its inner ids; not `Gears §2.9`, `[Quill], §2.9` or `p. 3, §2.9`; a capitalised word other than a
+    common one such as See, In, By or Cf. counts as a name, and so does a word with a digit), which
+    would read as a citation of the new unit (`additions.referenced_ids`). A sign cites another roadmap
+    or a source, and is not bare, also when it stands under a heading of the list of suppliers that names
+    a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`, `### GearTrains`), in the text of a link
+    out of the folder (`[§2.9](../Gears/README.md)`, `[§2.9](/Gears/README.md)`), or after a roadmap's
+    name, a source's key or a link out of the folder earlier in its sentence, list item or paragraph
+    (`GearTrains Layer 2 (§2.4 a cog, §2.9 a train)`, `GearTrains gives a cog, and its §2.9 a train`); a
+    roadmap's name there is a capitalised compound word (`GearTrains`, `XYZSprings`,
+    `TauCetiRoadmap.Gears`) and a source's key one in brackets (`[Quill]`, or a link to an anchor of the
+    page, `[Quill](#quill)`) or of letters and a year (`Quill94`). Nor is a sign bare after an author
+    earlier in its sentence (`additions._sourced`: a name, `Quill` or `Quill–Pen`, that does not open the
+    sentence and goes on as a citation does, with a comma, a year or "et al.": `(Quill, the cog lemma;
+    and §2.9)`, `Quill (<year>) shows in §2.9`; a name followed by a word, `Penlow transforms (§2.9)`
+    or `Nibson inputs`, is none), after a key in lower case right after a bracket (`(quill, §2.9`), or
+    before a page locator (`§2.9, p. 45`, `§2.9 (pp. 4–5)`); a sentence ends there at `.`, `!`, `?` or
+    `:` before a capital. A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason
+    to skip, and an empty layer takes its first id unless one of those says otherwise. The checker
+    counts every id after any section sign (`§6.8's` too), and every id the worker skips, as mentioned,
+    so every id the worker gives is one it accepts; a unit that carries an id the checker accepts there
+    keeps it.
+  - **The supplier's own lists** (`additions._list_blocks`): its list of suppliers (`## Exact supplier
+    contracts` with its subsections, whatever their headings; a `From other roadmaps` section or
+    subsection), a layer's Dependencies (`### Dependencies`, a Dependencies heading numbered by its run,
+    `#### F.1 Dependencies`, or the paragraph a `**Dependencies:**` label opens, up to a blank line or a
+    heading, the label's own line one of its lines and a paragraph added after it one of its own), its
+    downstream consumers and its references,
+    whatever the form of their entries and headings. The headings of the three lists of the README take
+    a number before them and an "and …" after them (`## 3. Exact supplier contracts`, `## 9. Downstream
+    consumers`, `## Downstream consumers and boundaries`, `### Consumers and boundaries`, `## 10.
+    References`, `## References and source versions`, `## Sources and locators`). Inside one, any line
+    may be added anywhere: a paragraph, a list item, a table row, a line under an old one, a heading
+    below the list's own heading and not above the list's own highest subsections; and an old line other
+    than a heading may grow at its end. Nothing about an entry is checked: its form, the roadmap it names,
+    whether a new unit needs or cites it, where it stands. A heading at the list's own level or above, a
+    new `##` section, is no line of the list. What the lines say is the review's to read (below), and
+    the check hands them to it: `Addition.lines` holds each line it added to a list, each old line it
+    grew there (with what it appends) and each contents line, with its line number.
+  - **A contents line:** one list item per new unit in a contents section that comes before the first
+    layer.
+  - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of
+    a code fence is not read): a gap, `gap:<slug>` in any letter case and with or without a space after
+    the colon, or the words "must provide", "to be provided" (with "by" after it or not), "is requested
+    from", "requested of", in any letter case (`additions.ADDED_GAP_WORDS`), read with the line ends of
+    the added text as spaces (`must` ending an added line and `provide` opening the next) and with the
+    old text of a line before its growth (an old line ending `Gears must` that grows by `provide a
+    pawl`); an HTML comment (`<!--`, anywhere in a line; a
+    section tag's anchor is none); text that extends an old entry that states a contract, one that holds
+    "must provide" in any letter case (`additions.CONTRACT_WORDS`): its line growing, or a line going on
+    directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
+    of its own and no extension; an old line that names a `gap:<slug>` among other needs (a layer's
+    Dependencies paragraph, a needs list) states no contract and grows at its end like any line of a
+    list, its growth holding no gap. Under a heading inside the list of suppliers that states a contract
+    or lists gaps, one holding "must provide", "gap", "gaps" or "to be provided" in any letter case
+    (`additions.CONTRACT_HEADING_WORDS`, whatever stands before or after the words: `### What Gears must
+    provide`, `### 2. Supplier gaps and open questions`), nothing is added: no line grows, and no line,
+    paragraph, list item, table row or deeper heading goes in ("the contracts of … are not extended"); a
+    subsection after it, at its level or above, is one of its own. A list of suppliers whose own heading
+    holds those words (`## Exact supplier contracts and gaps`) is closed as a whole.
 
-  An old line that grows anywhere else (a statement, a proof, a check) is a changed line.
+  An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
+  refusal of a line names the rule: in a supplier's README a change may add units at the ends of layers
+  and lines inside its own lists or its contents; the line is neither.
+
+  **What the check does not read, and who reads it.** The check reads where an added line stands and
+  that the old text stands; of what an added list line or an old line's growth says it reads only a
+  gap's wording and an HTML comment. It does not read whether a list line is true, what it names, or
+  whether it carries a statement, a proof, an instruction, or a correction or change of what an old
+  entry or an old section says; nor a gap in other words (`### What Cogs shall deliver`, `### Open
+  obligations of Gears`, `must *provide*`, `gap : x`, a zero-width character inside a wording); nor
+  text a reader of the rendered page does not see: a link's title, an image's text, a link reference
+  definition, a `[//]: #` comment, a hidden span, a details block, a processing instruction or another
+  raw HTML block that closes, a zero-width or bidirectional character, an anchor that is no section
+  tag; nor the text inside a code fence. All of that is the reviewing model's to read, under the
+  general rule on untrusted text (`prompts/sections/untrusted.md`): the review brief of a supplier's
+  folder says that the worker checked only that the old text stands and that the added sections are
+  placed and numbered by the rule, that it read none of the added list lines, and that a statement, a
+  proof, an instruction, a correction of or a change to an old entry or section in a list line is a
+  finding; and it quotes those lines with their line numbers (`lanes/prreview.ADDITION`,
+  `addition_lines`), or says in one sentence that there are none. The add-mode section on supplier
+  additions says the same to every review.
 
   Its `Suggested.lean` keeps every old line and gains whole declarations at the end of the file or of
   a namespace or section body, and imports in the header; no `variable`, `include`, `open`,
@@ -646,7 +712,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   added, at the margin or indented, whatever attributes or modifiers stand before it (`private axiom`,
   `@[simp] axiom`); `open ... in` inside a declaration is allowed. The gate's text checks of a
   `Suggested.lean` find nothing new in it (a hit is compared with the old file's by its text, the line
-  numbers it names aside). Nothing else in the folder changes. An addition is made only to a roadmap
+  numbers it names aside). No other file of the folder changes. An addition is made only to a roadmap
   on main under the active directory.
 - **The gate.** A substance count `gaps` fails for every `gap:<slug>`, every `What <Supplier> must
   provide` line and every list item of a gap subsection under `## Exact supplier contracts` that the
@@ -656,9 +722,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   place adds one. A folder the change moves is compared with its README where it was; a new roadmap
   fails for each gap it names. The gaps already there are a note, `N supplier gaps inherited from
   main: ...`, never counted. A change to another roadmap's folder that is an addition is no
-  `outside-folder` hit and is listed in the result's `additions`, a change of its README's section
-  tags alone is no hit either, and a change that is neither stays a hit, naming the line changed or
-  removed. The targeted build then builds the supplier's module and its
+  `outside-folder` hit and is listed in the result's `additions`, a change of its README alone in
+  section tags added is no hit either (a tag removed or moved, or another file changed beside it, is
+  one: `additions.tags_only_change`), and a change that is neither stays a hit, naming the line changed
+  or removed. The targeted build then builds the supplier's module and its
   importers too. In the gate of a folder's review the other folders of its pull request are its
   own and allowed, except on a pull request the worker's port opened (the reviews, below).
   `tauceti-roadmap gate --supplier-gaps contract|add` checks in a mode other than the configuration's;
@@ -674,8 +741,7 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `group` names (its heading's text or its id; when it names none, the group whose numbering the unit's
   id goes on with; a heading at the level of a group whose units end the layer, `### D7.8`, ends the
   layer), under the id the unit carries when the checker accepts it there on main, else under the
-  worker's id there (the next id in sequence past those the supplier's README on main mentions as a
-  reference, above), and its declarations at the end of the supplier's `Suggested.lean`; a unit never
+  worker's id there (above), and its declarations at the end of the supplier's `Suggested.lean`; a unit never
   moves to another group. It finds the layer by the
   heading's text, else, when main has reworded the heading, by its identifier (`Layer 3`, `B4.`); it
   refuses a unit of another form than the last unit there, one without an id where the units carry
@@ -726,8 +792,12 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   A citation of a missing section is P1, one of a section that does not state what is used P2, a
   dependency named only in prose P2. The sources of a new unit are checked by the review: a source
   cited with a locator neither README gives is a finding, and so is a unit without a source line whose
-  statement does not follow from the sections in its needs line. A pull-request review of a supplier's
-  folder whose change is an addition reviews the added sections only, as a review of the change. On a
+  statement does not follow from the sections in its needs line. The lines an addition adds to the
+  supplier's own lists, which the worker's check does not read (above), are the review's: they are
+  true, they name only what a new unit needs or cites or which roadmap uses it, and they carry no
+  statement, proof or instruction; a correction of or a change to what an old entry or an old section
+  says is a finding. A pull-request review of a supplier's folder whose change is an addition reviews,
+  as a review of the change, the added sections and every added list line, which its brief quotes. On a
   pull request the worker's port opened (its marker, its label and a listed author, below), the gate of
   each folder's review, and of the review's repair, holds the pull request's other folders that are on
   main to the additive rule, read since the merge base with the pull request's base, for the roadmap
@@ -749,6 +819,18 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
 **Switching to `"add"`.** No record needs a hand migration. What was made under `"contract"` stays
 under it, by a mode stamp (`"supplier_gaps": "add"`) that everything made under `"add"` carries and
 that `"contract"` never writes; under `"contract"` every stamp is ignored.
+
+- **Every worker first runs a build that has the rules above.** A worker on an older build reads the
+  key as well, but under `"add"` it holds suppliers to older rules: it refuses list lines this build
+  accepts (under a numbered list heading, a heading with an "and …", a `**Dependencies:**` label),
+  accepts a fence or a `<pre>` that turns old text into code, and briefs its reviews that an addition
+  changes nothing but its added sections, without the list lines. So the switch is made only when every
+  worker of every operator runs a build that has this change. To check: install the tool at that
+  change or later on every host; each worker logs its build when it starts, in the line `worker <id>
+  as @<operator>, …, build <version>+<hash>` at the head of a run in `workers/<id>/rounds.log`, and a
+  worker whose installed build changed exits at its next round boundary (`installed build changed (old
+  → new); exiting for restart`) and starts on the new one. Switch when the last start line of every
+  worker names the build of that install; a worker that has not restarted since names an older one.
 
 - A review is held to the mode of the brief it was written from: a worker's comment by the stamp in
   its marker, a comment review without one by the stamp of the brief pinned on the pull request (a
