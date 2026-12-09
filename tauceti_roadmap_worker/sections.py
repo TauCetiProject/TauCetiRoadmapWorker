@@ -66,23 +66,33 @@ def classify(output: str, errors: str, returncode: int, new: bool) -> SectionChe
 
 def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int | None = None) -> SectionCheck:
     """The checkout's own script on the roadmap `name`, from the checkout's root, bounded by `timeout`
-    (default `TIMEOUT`)."""
+    (default `TIMEOUT`). It writes no bytecode (`PYTHONDONTWRITEBYTECODE`, which the Python processes
+    it starts inherit): the script imports modules of its own directory, and the content repository
+    does not ignore `__pycache__/`, so a run would leave the checkout it checks changed. Its output is
+    read as UTF-8, a byte that is not replaced."""
     if not available(root):
         return SectionCheck()
     limit = timeout or TIMEOUT
     command = [sys.executable, SCRIPT, *(("--base", base) if base else ()), "--roadmap", name]
     try:
-        # Its own process group: on a timeout the git processes it started go with it, and none keeps
-        # the pipes open.
+        # Its own process group: on a timeout the git processes it started go with it.
         proc = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                start_new_session=True)
+                                encoding="utf-8", errors="replace", start_new_session=True,
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     except OSError as exc:
         return SectionCheck(ran=True, new=new, base=base, failure=f"{SCRIPT} did not run: {exc}")
     try:
         output, errors = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        # The output is not read to its end: a descendant that left the group (a session of its own)
+        # could hold the pipes open long after.
+        proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            pipe.close()
         return SectionCheck(ran=True, new=new, base=base, failure=f"{SCRIPT} did not finish within {limit} s")
     check = classify(output, errors, proc.returncode, new)
     check.base = base

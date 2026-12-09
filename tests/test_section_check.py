@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import textwrap
+import time
 
 import pytest
 
@@ -25,15 +26,19 @@ ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COM
        "GIT_COMMITTER_EMAIL": "t@x"}
 
 FAKE_SCRIPT = textwrap.dedent("""\
-    import json, os, sys, time
+    import json, os, subprocess, sys, time
     spec = json.load(open(os.environ["FAKE_SECTIONS"]))
     with open(spec["log"], "a") as log:
         log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+    if spec.get("orphan"):          # a descendant in a session of its own, holding the output open
+        subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({spec['orphan']})"], start_new_session=True)
     time.sleep(spec.get("sleep", 0))
     if spec.get("crash"):
         raise RuntimeError("boom")
     for line in spec.get("lines", []):
         print(line)
+    sys.stdout.flush()
+    sys.stdout.buffer.write(spec.get("raw", "").encode("latin-1"))
     sys.exit(spec.get("code", 0))
     """)
 
@@ -50,16 +55,19 @@ def roadmap(root, name, readme=CLEAN_README):
     (folder / "metadata.toml").write_text('topic = "math.GR"\n')
 
 
-def content(tmp_path, script=True):
+def content(tmp_path, script=True, sibling=False):
     """A clone of a content repository whose main holds the roadmap Later (and, with `script`, the
-    section check); the clone adds the roadmap Toy on a branch."""
+    section check, importing a module of its own directory with `sibling`, as the real one does); the
+    clone adds the roadmap Toy on a branch."""
     origin, seed, wt = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "wt"
     subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(origin)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
     roadmap(seed, "Later")
     if script:
         (seed / sections.SCRIPT).parent.mkdir(parents=True)
-        (seed / sections.SCRIPT).write_text(FAKE_SCRIPT)
+        (seed / sections.SCRIPT).write_text(("import fake_sections_lib\n" if sibling else "") + FAKE_SCRIPT)
+    if sibling:
+        (seed / sections.SCRIPT).with_name("fake_sections_lib.py").write_text("KINDS = ('CYCLE',)\n")
     git(seed, "add", "-A")
     git(seed, "commit", "-q", "-m", "main")
     git(seed, "push", "-q", str(origin), "HEAD:refs/heads/main")
@@ -191,6 +199,41 @@ def test_a_script_that_outlives_its_time_is_stopped_and_fails_the_gate(tmp_path,
     r = gates.run_gate(wt, "Toy", opts(), base="origin/main")
     assert r.counts["section-check"] == 1 and "did not finish within 1 s" in r.details["section-check"][0]
     assert r.counts["section-needs"] == 0
+
+
+def test_a_descendant_that_keeps_the_output_open_does_not_hold_up_a_timed_out_check(tmp_path, fake, monkeypatch):
+    wt = content(tmp_path)
+    monkeypatch.setattr(sections, "TIMEOUT", 1)
+    fake(["CYCLE: Toy §1.1 -> §1.1"], sleep=60, orphan=8)
+    started = time.monotonic()
+    r = gates.run_gate(wt, "Toy", opts(), base="origin/main")
+    assert r.counts["section-check"] == 1 and "did not finish within 1 s" in r.details["section-check"][0]
+    assert time.monotonic() - started < 5
+
+
+def test_output_that_is_not_utf8_is_read_not_raised(tmp_path, fake):
+    wt = content(tmp_path)
+    fake(code=1, raw="CYCLE: Toy \xa71.1 -> \xff\n")
+    r = gates.run_gate(wt, "Toy", opts(), base="origin/main")
+    assert r.counts["section-needs"] == 1 and r.details["section-needs"][0].startswith("CYCLE: Toy ")
+
+
+def test_the_check_leaves_the_checkout_as_it_found_it_when_its_script_imports_a_sibling(tmp_path, fake, capsys,
+                                                                                        monkeypatch):
+    """The content repository's script imports modules of its own directory, and that repository ignores
+    only `/.lake/`: a run that wrote their bytecode would leave `.github/scripts/__pycache__/` untracked,
+    and the next gate at that head (a repair's, a carried one), or the review's check of its checkout,
+    would find the checkout changed."""
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    wt = content(tmp_path, sibling=True)
+    first = gates.run_gate(wt, "Toy", opts(), base="origin/main")
+    assert first.counts["dirty"] == 0 and git(wt, "status", "--short", "--ignored") == ""
+    second = gates.run_gate(wt, "Toy", opts(), base="origin/main")
+    assert second.counts["dirty"] == 0 and second.ok
+    readme = str(wt / "TauCetiRoadmap" / "Toy" / "README.md")
+    assert cli.main(["--conf", EXAMPLE, "gate", "--sections", readme, "--name", "Toy", "--content", str(wt),
+                     "--base", "origin/main"]) == 0
+    assert git(wt, "status", "--short", "--ignored") == "" and len(fake.calls()) == 3
 
 
 def test_an_unresolvable_base_fails_the_check_rather_than_checking_everything(tmp_path, fake):
