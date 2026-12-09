@@ -3577,7 +3577,7 @@ def test_above_the_cap_the_rows_are_shared_over_the_lists_and_the_note_names_the
                          "`### Dependencies` (line 40).")
 
 
-# --- the review's breaks that the suite did not catch, and those of this rework -------------------------------
+# --- a comment left open, the closing fence, a Dependencies label's paragraph ----------------------------------
 
 def test_an_html_comment_left_open_in_added_text_is_refused():
     new = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials use §1.3 <!-- a note\n")
