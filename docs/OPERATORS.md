@@ -1156,10 +1156,15 @@ batch size of 0, a query that failed) is read by its number (one REST read). A p
 head, review label or state has changed since the listing by the time its slice is read (a push
 during the run), or that cannot be read again, is left to the next run (`#N: left to the next run
 (its head moved to <head7> since this run listed it)`); no pull request is decided on the head the
-listing gave. The rounds of
-the pull requests the listing does not show (closed ones) are closed after the last slice, then the
-aggregates are labelled and the checks of accepted texts filed. A pull request that cannot wait for
-the next run gets its rounds from `board sync --reviews-only --pr N` (below).
+listing gave. The listing reads every label of a pull request: past its first 50, the rest by REST
+(one read more for such a pull request), so that a pull request with many labels is not found moved
+on every run. The rounds of the pull requests the listing does not show (closed ones) are closed
+before the first slice, so that a run cut off later has closed them; after the last slice the
+aggregates are labelled and the checks of accepted texts filed. The pull requests due a check of
+their text are read again first, in one batch: one whose head moved since its slice was read gets no
+check for the head it left (`#N: text not checked (its head moved to <head7> since its slice was
+read)`). A pull request that cannot wait for the next run gets its rounds from `board sync
+--reviews-only --pr N` (below).
 
 A review nobody has taken is closed as `superseded` (set
 done, with a comment `Superseded: #N is at <head7>` or `Closed: #N is closed`) when its pull request
@@ -2080,7 +2085,12 @@ take an expired lease). The round's work goes on, but it writes nothing more to 
 write it attempts (or its submission, which checks before its first push) ends the round as
 `lease-lost: the lease ... was lost: <why>`, a checked run is kept in `pending-push/` as a run whose
 push failed is (the next attempt on this worker pushes it without the agent), and the job is
-released only while it is still this worker's claim.
+released only while it is still this worker's claim. A lease whose commit cannot be read (its fetch
+fails, or it holds no lease) counts as another owner's live lease, never as a free one: a worker
+skips the job (`another worker holds it`) until it has seen that same lease unread for longer than the
+longest lease a holder of a job takes (a worker's, or the four hours of a `reviewing` comment's claim),
+by its own clock. A lease commit git cannot write (a full disk) is an error: nothing is pushed, and the
+ref keeps the lease it held.
 
 A worker id runs one process at a time (`workers/<id>/worker.lock`): at its start a worker releases
 any lease its previous process left behind (killed before it could release, or crashed), and any
@@ -2241,21 +2251,33 @@ board repository (the workers' lease mechanism; the hosted workflow's token and 
 both push it), renews it every three minutes while it runs, and releases it at the end, so the
 hosted run and a maintainer's shell never interleave, however long a run takes. A run that finds it
 held prints `intake already running (intake:run-<id or host>, since <time>); nothing done` and exits
-0: wait, or let the schedule pick things up. One step does not wait: a `board sync` that finds the
-board held (with `[prreview] enabled`) prints `intake already running (...); pull-request reviews
-only` and still reads the pull-request reviews (the review label, superseded rounds, new rounds),
+0: wait, or let the schedule pick things up. A lock whose lease cannot be read is held too
+(`intake already running (its lease could not be read); nothing done`); no board run waits for that
+lock, so such a ref holds every board run up until its lease can be read again or someone deletes it.
+One step does not wait: a `board sync` that finds the board held (with `[prreview] enabled`) prints
+`intake already running (...); pull-request reviews only` and still reads the pull-request reviews
+(the review label, superseded rounds, new rounds),
 since an intake with many submissions to merge holds the board for most of an hour, run after run.
 That step has a lock of its own (`roadmap/<project>/board/reviews`), which a full sync takes for the
 same step, so it runs once at a time: a run that finds it held prints `pull-request reviews already
-running (...); left to that run`. `board sync --reviews-only --yes` is that step and nothing else,
-and never takes the board lock: use it in a schedule that runs beside the hosted board run, where a
-plain sync landing between two hosted runs would take the board from the next one. Give that
-schedule's run `--wait-lock 600` as well: the hosted workflow's token writes to the board repository
-only, so its pass files and closes the review rounds but cannot set the review label on the content
-repository (its log says `ai-found-no-errors on <content repository> not added (... HTTP 403)`), and
-on a busy board hosted runs hold the reviews lock one after another; a run that can label and yields
-every time leaves accepted pull requests without their label. With the option it waits up to that
-many seconds for the lock and then does the step in full.
+running (...); left to that run`. A lock whose lease cannot be read (its commit could not be fetched,
+or holds no lease) is held, not free: `pull-request reviews already running (its lease could not be
+read)`, and the run waits or leaves the step as for any held lock. A run that has seen the same lease
+unread for longer than a full pass's lease lives (15 minutes), by its own clock, takes it: a live
+holder renews its lease every few minutes, which starts that wait again. Only a run that keeps trying
+that long gets there (a run for one pull request, below); a host on which that line comes back run
+after run cannot fetch the lease's commit (its network, or its credentials for the board repository),
+and its passes leave the step every time. Between runs the ref holds an expired lease that carries the
+record of the last rounds filed (below): the lock is free. Leave it: a run that finds it deleted has no
+record to read. `board sync --reviews-only
+--yes` is that step and nothing else, and never takes the board lock: use it in a schedule that runs
+beside the hosted board run, where a plain sync landing between two hosted runs would take the board
+from the next one. Give that schedule's run `--wait-lock 600` as well: the hosted workflow's token
+writes to the board repository only, so its pass files and closes the review rounds but cannot set
+the review label on the content repository (its log says `ai-found-no-errors on <content repository>
+not added (... HTTP 403)`), and on a busy board hosted runs hold the reviews lock one after another; a
+run that can label and yields every time leaves accepted pull requests without their label. With the
+option it waits up to that many seconds for the lock and then does the step in full.
 
 `board sync --reviews-only --pr N --yes` is that step for pull request N of the content repository
 alone, read afresh (one query by its number) and decided by the same rules: its superseded rounds, its
@@ -2289,25 +2311,52 @@ the lease of a full pass that died lasts) it deletes its request and leaves the 
 could not be written is said so (`a turn for #N could not be asked for`) and the run waits for the
 lock alone; a look that fails is no answer, never a sign that the step was done. A second run for
 the same pull request asks with a request of its own, and a step done for the first, whose read of the
-pull request came ahead of the second request, does not answer it. A request a killed run left behind is
-answered once by the next full pass. A request whose step fails stays for its run and is not tried
+pull request came ahead of the second request, does not answer it; each request carries a token of its
+own, so that one written again within the same second is never taken for the one answered. A request a
+killed run left behind is answered once by the next full pass, and deleted by the oid the pass listed,
+whatever its commit holds. A request whose step fails stays for its run and is not tried
 again in that pass (`#N: not done for the run that asked for it (...); left to that run`): GitHub did
-not answer, another error stopped the step, or a label write of the step was refused or failed (a
-hosted pass's token cannot label the content repository), so that the run does the step itself, with
-its own token, once the lock is free. A request that has expired by then (its run has stopped waiting) is
-deleted (`#N: the request of a run that has stopped waiting deleted (it expired)`).
+not answer, another error stopped the step, a label write of the step was refused or failed (a
+hosted pass's token cannot label the content repository), or the step left the pull request to the
+next run (it moved since it was read: `(the step left it to the next run)`), so that the run does the
+step itself, with its own token, once the lock is free. A request that has expired by then (its run
+has stopped waiting) is deleted (`#N: the request of a run that has stopped waiting deleted (it
+expired)`). The loss of the lock, and GitHub refusing the account or its rate limit spent, stop the
+pass, not just that step.
 
-A run that takes the lock after its last try found it held (it waited for another run) lets 30
-seconds pass before it reads the board: the board's issue listing may not show the rounds the run
-that held the lock filed last yet, and a round the listing does not show would be filed again under the same
-id. A run that finds the lock free at its first try reads the board at once. A listing that lags longer
-than that, or a run that finds the lock free a moment after another run gave it up, can still have a
-round filed twice; the intake keeps one of the two issues and closes the other as a duplicate
-(`repair_duplicates`).
+A round is numbered by its name (`PRREVIEW-<Leaf>~N`), and the board's issue listing may not show the
+last rounds filed yet: a round the listing does not show would be filed again under the same id. So
+a run gives the lock up with a record of the rounds filed in the last 30 seconds, by name, and how
+long ago, as far as it can tell: its own, and those of the record it took over, older by the time it
+held the lock. The record is the lock's own ref: the run's lease is replaced by one that has expired
+and carries it, so the lock is free, and the next run reads it in the same read that takes the lock.
+That run reads the board only once 30 seconds have passed since the last round of each name it may
+file: a pass for every name, before its listing; a run for one pull request for the names of that
+pull request's folders, after its read of that pull request, which it then reads again (a push while
+it waits is decided on, never left to the next run). Runs for pull requests of other names wait
+for nothing, so a queue of them is not held up 30 seconds a run. A record cannot be stale: it is
+written after the run's last write, only over the run's own lease, and replaced by the next run
+that takes the lock. A run that took the lock without a record to read (the ref was absent, or its
+holder stopped without giving it up, so its lease ran out) counts every name as filed when it took
+the lock in the record it leaves, and, when it waited for another run, lets the 30 seconds pass for
+every name before its first read; one that finds the lock free at its first try reads the board at
+once. A listing that lags longer than that, or a run that takes the lease of a run that stopped the
+moment it ran out, can still have a round filed twice; the intake keeps one of the two issues and
+closes the other as a duplicate (`repair_duplicates`). The record lists names and seconds only; the
+times are measured on each run's own clock, never compared between hosts.
+
+Every `board` command reads the board incrementally (`cli.board_cmd` sets it for all of them): the
+whole namespace, or the issues of one kind (open ones, or all), once in a run, and afterwards only the
+issues changed since the newest change a listing of them returned, less five minutes. An issue the run
+creates is held at once, and does not move that point. So a pass that answers runs for one pull request
+outside a full sync reads the board's rounds and the open gate rounds whole once. An issue whose kind
+or namespace label someone takes off during a run stays in that run's listings until the run ends (no
+listing filtered by that label returns it again; the board's own code takes off neither label); the
+next run reads the board whole.
 
 So the run waits, in the worst case, for the full pass to read its listing, the board and the
 verdicts, or to finish the slice it is in and wait out the minute between two looks, and then for the
-step itself (and the 30 seconds above when it took the lock from another run). No two runs ever hold
+step itself (and up to 30 seconds above when it took the lock from another run). No two runs ever hold
 the lock at once, and a pass keeps it from its first read to its last write. A full pass that finds the
 lock held by a run for one pull request waits for it, at most five
 minutes, instead of leaving the step to it: that run does the step for its own pull request only. In
@@ -2317,9 +2366,11 @@ sync go on. Whatever stops a pass, the lines of the slices it finished are print
 N` without `--reviews-only` is a full sync, the option being the intake's.
 
 A run that cannot
-take the board lock (no push access to the board repository, no network) prints `board lock not
-taken (the lock ref could not be written); nothing done` and exits 1. A run whose lock is lost (a
-renewal finds another owner, or every renewal fails until the 15 minutes run out) stops at its next
+take the board lock (no push access to the board repository, no network, a lease commit git cannot
+write) prints `board lock not taken (the lock ref could not be written); nothing done` and exits 1. A
+run whose lock is lost (a renewal finds another owner, or every renewal fails until the 15 minutes run
+out: they are measured on the host's steady clock as well as on its wall clock, so a wall clock set
+back does not lengthen them) stops at its next
 write with `stopped: the lease ... was lost: <why>; the next run carries on` and exits 1. Every job
 creation re-reads the live board first and skips a job whose issue exists (logged `already on the
 board as #n`), and each intake closes an open job issue that duplicates another open one (`Duplicate

@@ -357,7 +357,8 @@ def claim(ctx, job: Job, login: str, agent: str, shared) -> str:
         holder = claims.Claims(repo=shared.repo, gitdir=shared.gitdir, owner=f"{login}/comment", operator=login,
                                project=shared.project, dry_run=shared.dry_run)
         if holder.acquire(claims.job_key(ctx.cfg.project.name, job.id), COMMENT_CLAIM_TTL,
-                          extra={"agent": agent or "browser"}) == claims.HELD:
+                          extra={"agent": agent or "browser"},
+                          longest=max(COMMENT_CLAIM_TTL, ctx.cfg.claims.job_ttl_seconds)) == claims.HELD:
             return ""
     ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by `{login}` ({agent or 'browser'}), by a comment on "
                                         f"#{job.inputs.get('board_pr')}.")

@@ -1,7 +1,10 @@
 """The board's incremental reads: one full listing a run, then only what changed since."""
 from __future__ import annotations
 
+import copy
+import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from tauceti_roadmap_worker import board, config
 from tauceti_roadmap_worker.board import encode_spec, new_job, since_before
@@ -147,3 +150,123 @@ def test_a_moving_since_never_goes_through_the_etag_cache(tmp_path: Path):
         assert "cached" in str(exc)
     else:
         raise AssertionError("the comments thread did not go through the cache")
+
+
+# --- a listing of one kind held by an incremental run ------------------------------------------------------------
+
+class Clocked:
+    """The board's issues on a server with a clock of its own (`at`, seconds): a change by another writer
+    (`put`) or a creation by this run (`write`) stamps the issue with it (`updated_at`). A listing filters by
+    labels, state and `since` as GitHub's does, newest issue first; an issue in `hidden` is not listed yet."""
+
+    def __init__(self):
+        self.issues, self.paths, self.at, self.hidden, self.hide_new = {}, [], 0, set(), False
+        self.dry_run, self.fence = False, None
+
+    def stamp(self) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_000_000_000 + self.at))
+
+    def put(self, number: int, job_id: str, state: str = "available", closed: bool = False) -> None:
+        job = new_job(job_id)
+        self.issues[number] = {"number": number, "title": board.title_for(job), "body": encode_spec(job),
+                               "updated_at": self.stamp(), "state": "closed" if closed else "open",
+                               "labels": [{"name": "roadmap-job"}, {"name": f"kind:{job.kind}"},
+                                          {"name": f"state:{state}"}]}
+
+    def api(self, path, paginate=False):
+        self.paths.append(path)
+        query = parse_qs(urlsplit(path).query)
+        labels, state = set(query["labels"][0].split(",")), query.get("state", ["open"])[0]
+        since = query.get("since", [""])[0]
+        return [copy.deepcopy(i) for n, i in sorted(self.issues.items(), reverse=True)
+                if n not in self.hidden and labels <= {x["name"] for x in i["labels"]}
+                and state in ("all", i["state"]) and i["updated_at"] >= since]
+
+    def write(self, method, path, payload=None):
+        number = max(self.issues, default=0) + 1
+        self.issues[number] = {"number": number, "title": payload["title"], "body": payload["body"], "state": "open",
+                               "updated_at": self.stamp(), "labels": [{"name": n} for n in payload["labels"]]}
+        if self.hide_new:
+            self.hidden.add(number)
+        return copy.deepcopy(self.issues[number])
+
+
+def clocked_board():
+    gh = Clocked()
+    gh.put(1, "GATE-Alpha~1")
+    gh.put(2, "GATE-Beta~1")
+    b = board.Board(config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example"), gh=gh)
+    b.incremental = True
+    return b, gh
+
+
+def open_gates(b) -> dict[str, str]:
+    return {j.id: j.state for j in b.kind_jobs("gate", "open")}
+
+
+def test_an_issue_this_run_creates_never_hides_a_change_from_a_listing_of_open_issues_of_its_kind():
+    b, gh = clocked_board()
+    assert open_gates(b) == {"GATE-Alpha~1": "available", "GATE-Beta~1": "available"}
+    gh.at += 20
+    gh.put(1, "GATE-Alpha~1", "needs-references")      # another writer parks a gate round
+    gh.at += 301
+    b.create(new_job("GATE-Gamma~1"))                   # this run files one, 301 s later
+    assert open_gates(b) == {"GATE-Alpha~1": "needs-references", "GATE-Beta~1": "available",
+                             "GATE-Gamma~1": "available"}
+
+
+def test_an_issue_of_another_kind_this_run_creates_changes_nothing_in_a_listing_of_open_issues():
+    b, gh = clocked_board()
+    open_gates(b)
+    gh.at += 20
+    gh.put(2, "GATE-Beta~1", "claimed")
+    gh.at += 301
+    b.create(new_job("PRREVIEW-Foo~1"))
+    assert open_gates(b) == {"GATE-Alpha~1": "available", "GATE-Beta~1": "claimed"}
+    assert [i["number"] for i in b._kind_issues("gate", "open")] == [2, 1]
+
+
+def test_an_issue_closed_since_leaves_a_listing_of_open_issues():
+    b, gh = clocked_board()
+    open_gates(b)
+    gh.at += 60
+    gh.put(2, "GATE-Beta~1", "done", closed=True)
+    assert open_gates(b) == {"GATE-Alpha~1": "available"}
+    assert gh.paths[-1].endswith("kind:gate&state=all&per_page=100&since=" + time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_000_000_000 - 300)))           # changes since, open and closed alike
+    gh.at += 60
+    gh.put(2, "GATE-Beta~1", "available")              # reopened
+    assert open_gates(b) == {"GATE-Alpha~1": "available", "GATE-Beta~1": "available"}
+
+
+def test_an_issue_of_a_kind_the_run_created_is_held_before_the_listing_shows_it():
+    b, gh = clocked_board()
+    open_gates(b)
+    gh.hide_new = True
+    gh.at += 5
+    b.create(new_job("GATE-Gamma~1"))
+    assert open_gates(b) == {"GATE-Alpha~1": "available", "GATE-Beta~1": "available", "GATE-Gamma~1": "available"}
+
+
+def test_a_change_a_lagging_listing_of_one_kind_shows_late_is_still_read():
+    b, gh = clocked_board()
+    gh.at += 60
+    gh.put(1, "GATE-Alpha~1", "claimed")
+    gh.hidden.add(1)                                    # (the listing does not show that change yet)
+    gh.at += 60
+    gh.put(2, "GATE-Beta~1", "claimed")
+    assert open_gates(b) == {"GATE-Beta~1": "claimed"}
+    gh.hidden.clear()
+    gh.at += 5
+    assert open_gates(b) == {"GATE-Alpha~1": "claimed", "GATE-Beta~1": "claimed"}
+
+
+def test_a_listing_of_one_kind_held_comes_in_the_order_of_a_whole_listing():
+    b, gh = clocked_board()
+    gh.put(3, "GATE-Gamma~1")
+    open_gates(b)
+    gh.at += 60
+    gh.put(1, "GATE-Alpha~1", "claimed")
+    whole = board.Board(b.cfg, gh=gh)
+    assert [j.id for j in b.kind_jobs("gate", "open")] == [j.id for j in whole.kind_jobs("gate", "open")] == [
+        "GATE-Gamma~1", "GATE-Beta~1", "GATE-Alpha~1"]
