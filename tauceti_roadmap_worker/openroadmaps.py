@@ -56,15 +56,24 @@ FILES = ("README.md", "Suggested.lean")
 # must not stop every fetch.
 MISSING_HEAD = re.compile(r"couldn't find remote ref refs/pull/(\d+)/head")
 
+NODE = """number title isDraft headRefOid reviewDecision author { login } labels(first: 50) { nodes { name } }
+              commits(last: 1) { nodes { commit { oid committedDate } } }
+              files(first: 100) { totalCount nodes { path changeType } }"""
 QUERY = """query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title isDraft headRefOid reviewDecision author { login } labels(first: 50) { nodes { name } }
-              files(first: 100) { totalCount nodes { path changeType } } }
+      nodes { """ + NODE + """ }
     }
   }
 }"""
+
+
+def by_number(numbers) -> str:
+    """One GraphQL query for the pull requests `numbers`, each with the fields of the listing (`QUERY`)
+    and its state (`inventory`'s `numbers`)."""
+    fields = " ".join(f"p{int(n)}: pullRequest(number: {int(n)}) {{ state {NODE} }}" for n in numbers)
+    return f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
 
 
 def home(state: Path) -> Path:
@@ -144,27 +153,49 @@ def changed_files(gh, repo: str, pr: dict) -> list[dict]:
     return out
 
 
+def head_date(pr: dict) -> str:
+    """The committer date of a listed pull request's head commit (ISO 8601 in UTC, as GitHub gives it),
+    which a push of a new commit, a rebase or a merge of the base branch sets: when the head was made.
+    '' when the listing does not give it for that head."""
+    nodes = [n for n in ((pr.get("commits") or {}).get("nodes") or []) if isinstance(n, dict)]
+    commit = (nodes[-1].get("commit") or {}) if nodes else {}
+    return str(commit.get("committedDate") or "") if commit.get("oid") == pr.get("headRefOid") else ""
+
+
 def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip=(),
-              aggregates: list[dict] | None = None) -> list[dict]:
+              aggregates: list[dict] | None = None, numbers=None) -> list[dict]:
     """The repository's open pull requests that touch a roadmap folder: number, title, author, head,
-    draft, labels, the roadmap folders they touch (`roadmap_folders`), and every changed file with
-    how it changes (`changed_files`). With `any_file`, also those whose only changes under `dirs` are
-    other files (an extra Lean file of a roadmap).
+    the date of the head commit (`pushed`, `head_date`), draft, labels, the roadmap folders they touch
+    (`roadmap_folders`), and every changed file with how it changes (`changed_files`). With `any_file`,
+    also those whose only changes under `dirs` are other files (an extra Lean file of a roadmap).
     `skip`: pull request numbers that are left out (`[prreview] aggregate_prs`: an aggregate
     carries folders its members are reviewed in, and is nobody's roadmap pull request). When the list
     `aggregates` is given, the entry of each of them that touches a roadmap folder is appended to it
     instead (the same entry, with `aggregate: True`), so that what it carries can be found and read.
 
-    One GraphQL request per 50 open pull requests, each with its labels and first 100 changed files.
+    One GraphQL request per 50 open pull requests, each with its labels, its last commit and first 100
+    changed files.
     The change of a file is a field of the file nodes the request lists anyway, so it costs nothing:
     GitHub prices a request by the nodes its connections may return, not by their fields (about one
     point of the 5,000 an hour per page). A pull request with more than 100 changed files costs one
-    REST read more."""
+    REST read more.
+
+    `numbers`: those pull requests alone, read by number (`by_number`, one request per 50), the open
+    ones among them as the listing would give them."""
     owner, name = repo.split("/", 1)
     out, after, skipped = [], None, {int(n) for n in skip}
+    wanted = sorted({int(n) for n in numbers}) if numbers is not None else None
     while True:
-        data = gh.graphql(QUERY, owner=owner, name=name, after=after)
-        page = ((data.get("repository") or {}).get("pullRequests") or {})
+        if wanted is not None:
+            nodes = []
+            for i in range(0, len(wanted), 50):
+                found = gh.graphql(by_number(wanted[i:i + 50]), owner=owner, name=name).get("repository") or {}
+                nodes += [found[f"p{n}"] for n in wanted[i:i + 50]
+                          if isinstance(found.get(f"p{n}"), dict) and found[f"p{n}"].get("state") == "OPEN"]
+            page = {"nodes": nodes}
+        else:
+            data = gh.graphql(QUERY, owner=owner, name=name, after=after)
+            page = ((data.get("repository") or {}).get("pullRequests") or {})
         for pr in page.get("nodes") or []:
             aggregate = pr.get("number") in skipped
             if aggregate and aggregates is None:
@@ -175,6 +206,7 @@ def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip
             under = any_file and any(p.startswith(d.rstrip("/") + "/") for p in paths for d in dirs)
             if folders or under:
                 entry = {"pr": pr["number"], "title": pr.get("title", ""), "head": pr.get("headRefOid", ""),
+                         "pushed": head_date(pr),
                          "author": (pr.get("author") or {}).get("login", ""), "draft": bool(pr.get("isDraft")),
                          # a human has approved it: the board files nothing that could push to it
                          "approved": pr.get("reviewDecision") == "APPROVED",

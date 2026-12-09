@@ -306,7 +306,8 @@ class PRReview:
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
-    per_run: int = 3                 # new jobs filed per `board sync` run, oldest pull request first
+    per_run: int = 3                 # new jobs filed per `board sync` run, in the order of `intake.pass_order`;
+    #                                  a step done for a run that asked for one pull request counts for that run
     # Of those, at most this many check rounds of an accepted head's title and description, when the
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
