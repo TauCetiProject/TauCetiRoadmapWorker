@@ -562,6 +562,7 @@ def test_a_new_round_is_a_re_review_of_the_head_the_latest_done_review_read():
     first = review_job(40, 1, 12, H1, "done")
     skipped = review_job(41, 2, 12, H2, "done")              # superseded: it reviewed nothing
     skipped.labels.append(board.SUPERSEDED_LABEL)
+    skipped.closed = True
     elsewhere = review_job(42, 3, 11, H2, "done")            # the same leaf in another pull request
     out, fake = sync(ContentGH([node(12, H3)]), [first, skipped, elsewhere])
     [(job, _s, _p)] = fake.created
@@ -1571,7 +1572,7 @@ def test_a_review_of_the_present_head_counts_for_a_folder_that_changed_in_its_ta
     assert sync(gh, [foo], **TAGS)[0] == ["#12: ai-found-no-errors added (the AI review of 1111111 accepts it)"]
     # A round of this head closed as superseded does not count.
     foo, foo_file = foo_review("needs_changes")
-    foo.labels = [*foo.labels, board.SUPERSEDED_LABEL]
+    foo.labels, foo.closed = [*foo.labels, board.SUPERSEDED_LABEL], True
     assert sync(tags_gh(tagged(FOO_PLAIN), files=foo_file), [foo], **TAGS)[0] == ["#12: tags only: 1 roadmap folder"]
 
 

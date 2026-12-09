@@ -693,13 +693,14 @@ def one_pr(monkeypatch):
     at each wait)."""
     cfg = example_config()
     cfg.prreview.enabled = True
-    env = SimpleNamespace(cfg=cfg, ran=[], settled=[], slept=[], on_sleep=None, clock=[0.0], fail=None)
+    env = SimpleNamespace(cfg=cfg, ran=[], settled=[], slept=[], on_sleep=None, clock=[0.0], fail=None, fenced=[])
     env.leases = Leases(intake.lock_owner(12))
     monkeypatch.setattr(intake, "board_lock", lambda cfg, ctx, pr=0: env.leases)
 
     def step(ctx, only=0, lock=None, out=None, settle=0.0, last_filed=None):
         env.ran.append((only, env.leases.leases.get(LOCK, {}).get("owner")))
         env.settled.append(settle)
+        env.fenced.append(fenced(ctx.gh))                  # (the fence the step's writes would meet)
         out.append(f"#{only}: PRREVIEW-Foo~2 created")
         if env.fail:
             raise env.fail
@@ -724,6 +725,7 @@ def test_a_run_for_one_pull_request_that_finds_the_lock_free_does_the_step_itsel
     assert capsys.readouterr().out.splitlines() == ["#12: PRREVIEW-Foo~2 created"]
     assert one_pr.ran == [(12, one_pr.leases.owner)] and one_pr.slept == [] and one_pr.settled == [0.0]
     assert [e for e in one_pr.leases.log if e[0] != "renew"] == [("acquire", LOCK, intake.SINGLE_TTL), ("release", LOCK)]
+    assert one_pr.fenced == [False]          # the lock just taken: its fence is open, as in production
 
 
 def test_a_run_for_one_pull_request_is_done_once_a_full_pass_deleted_its_request(one_pr, capsys):
@@ -1873,10 +1875,10 @@ class RefusingBoard(FakeBoard):
         super().__init__(jobs=list(jobs))
         self.refused = set(refused)
 
-    def set_state(self, job, state: str, comment: str = "", expect: str = "") -> bool:
+    def set_state(self, job, state: str, comment: str = "", expect: str = "", labels=()) -> bool:
         if job.id in self.refused:
             raise GHError(f"POST issues/{job.number}/labels: HTTP 502")
-        return super().set_state(job, state, comment, expect)
+        return super().set_state(job, state, comment, expect, labels)
 
 
 def test_a_round_of_a_closed_pull_request_that_cannot_be_closed_stops_nothing_else():
@@ -2036,3 +2038,225 @@ def test_a_pull_request_whose_labels_past_the_first_page_cannot_be_read_is_left_
     out, board = run(gh, FakeBoard(jobs=[review_job(40, 1, 21, H1, "done")]))
     assert out == [f"#21: left to the next run ({LABEL} was added since this run listed it)"]
     assert gh.writes == [] and board.created == []
+
+
+# --- a full sync whose creation waits for a write slot ---------------------------------------------------------------
+
+def test_a_full_sync_whose_creation_waits_for_a_write_slot_files_no_round_twice():
+    from .test_board_incremental import Clocked, titled
+    gh = Clocked()
+    gh.put(1, "GATE-Alpha~1")
+    ctx = context(ContentGH([node(12, H2)]))
+    ctx.board = boardmod.Board(ctx.cfg, gh=gh)
+    ctx.board.incremental = True
+    ctx.board.all_jobs()                                # the full sync's whole read
+
+    def slot():                                         # this run's gate round waits 400 s for a write slot; 50 s
+        gh.at += 50                                     # in, another run files #12's round
+        gh.put(9, "PRREVIEW-Foo~1", inputs={"pr": 12, "head": H2, "owner": "carol", "name": "Foo", "folder": "Foo"})
+        gh.at += 350
+    gh.on_write = slot
+    ctx.board.create(boardmod.new_job("GATE-Gamma~1"))
+    gh.on_write = None
+    out = intake.sync_pr_reviews(ctx)                   # the review step
+    assert titled(gh, "PRREVIEW-Foo~1") == [9] and not [line for line in out if "created" in line]
+
+
+
+# --- a round set done whose closing failed; the step that closes such rounds ------------------------------------------
+
+class Unclosing(FakeBoard):
+    """A board whose closing of an issue fails while `fails` is set."""
+    fails = True
+
+    def close(self, job, comment: str, label: str) -> None:
+        if self.fails:
+            raise GHError(f"PATCH issues/{job.number}: HTTP 502")
+        super().close(job, comment, label)
+
+
+def closed_pr(number: int) -> dict:
+    return {number: {"number": number, "state": "closed", "head": {"sha": H1}}}
+
+
+def test_a_round_set_done_whose_closing_failed_is_closed_by_a_later_pass():
+    gone = review_job(42, 1, 13, H1, "available", name="Bar")
+    gh = ContentGH([node(12, H2)], pulls=closed_pr(13))
+    board = Unclosing(jobs=[gone])
+    out, _board = run(gh, board)
+    assert out[0] == "#13: PRREVIEW-Bar~1 set done, not closed (PATCH issues/42: HTTP 502)"
+    assert gone.state == "done" and boardmod.SUPERSEDED_LABEL in gone.labels and not gone.closed
+    board.fails = False
+    out, _board = run(gh, board)
+    assert out[0] == "#13: PRREVIEW-Bar~1 closed (set done as superseded by an earlier run)" and gone.closed
+    out, _board = run(gh, board)
+    assert not [line for line in out if "PRREVIEW-Bar~1" in line]
+
+
+@pytest.mark.parametrize("stop", [claims.LeaseLost(f"the lease {LOCK} was lost: another owner holds it"),
+                                  GHHalt("HTTP 401: Bad credentials")], ids=["lease lost", "halt"])
+def test_a_lost_lock_or_a_halt_while_closing_a_closed_pull_request_s_round_stops_the_pass(stop):
+    class Stopping(FakeBoard):
+        def set_state(self, job, state, comment="", expect="", labels=()):
+            raise stop
+    with pytest.raises(type(stop)):
+        run(ContentGH([node(12, H2)], pulls=closed_pr(13)), Stopping(jobs=[review_job(42, 1, 13, H1, "available",
+                                                                                     name="Bar")]))
+
+
+# --- releases, and the start of a lease --------------------------------------------------------------------------
+
+@needs_git
+def test_a_release_answers_whether_it_wrote(tmp_path):
+    remote = bare(tmp_path)
+    ref = f"{claims.NS}/{LOCK}"
+    mine = local_claims(tmp_path, remote, "intake:run-3")
+    other = local_claims(tmp_path, remote, "intake:host-1 for #12")
+    assert not mine.release(LOCK)                                           # no ref
+    assert other.acquire(LOCK, intake.SINGLE_TTL) == claims.ACQUIRED
+    held = other.remote_oid(ref)
+    assert not mine.release(LOCK) and not mine.release(LOCK, record={})      # another owner's lease
+    assert not other.release(LOCK, expect="0" * 40)                         # the ref holds another oid
+    assert not mine.release(LOCK, force=True, expect="0" * 40)
+    real = other._git
+    other._git = lambda *args, stdin=None: (subprocess.CompletedProcess(args, 1, "", "error: failed to push some refs")
+                                            if args[0] == "push" else real(*args, stdin=stdin))
+    assert not other.release(LOCK) and not other.release(LOCK, record={})    # its push refused
+    assert not other.release(LOCK, force=True, expect=held) and other.remote_oid(ref) == held
+    other._git = real
+    assert other.release(LOCK, record={"Foo": 1.0}) and not claims.lease_live(other.read(LOCK), int(time.time()))
+    assert other.release(LOCK) and other.remote_oid(ref) == ""              # its own lease, run out: deleted
+
+
+def test_the_start_of_a_lease_is_a_whole_second_on_both_clocks(monkeypatch):
+    monkeypatch.setattr(claims.time, "time", lambda: 1000.9)
+    monkeypatch.setattr(claims.time, "monotonic", lambda: 5000.9)
+    since, steady = claims.lease_start()
+    assert since == 1000 and isinstance(since, int) and steady == pytest.approx(5000.0)
+
+
+# --- leases that cannot be read: the host counts from its first sight -----------------------------------------------
+
+@needs_git
+def test_the_host_waits_for_an_unreadable_lease_from_its_first_sight_across_restarts(tmp_path, monkeypatch):
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    holder = local_claims(tmp_path, remote, "reviewer-one/comment")
+    assert holder.acquire(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
+    bound = boardpr.COMMENT_CLAIM_TTL
+
+    def restarted(at: float):
+        """The worker of this host started again: a new `Claims`, its clock at `at`."""
+        lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
+        lock.clock = lambda: at
+        return lock
+    assert worker.take_job_lease(restarted(10_000.0), key, 3600) == claims.HELD     # the first sight
+    assert worker.take_job_lease(restarted(10_000.0 + bound), key, 3600) == claims.HELD
+    # The holder renews: another oid, whose wait starts at its own first sight.
+    monkeypatch.setattr(claims.time, "time", lambda: float(holder.read(key)["acquired_at"] + 600))
+    assert holder.renew(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
+    monkeypatch.undo()
+    assert worker.take_job_lease(restarted(10_000.0 + bound + 1), key, 3600) == claims.HELD
+    assert worker.take_job_lease(restarted(10_000.0 + 2 * bound + 1), key, 3600) == claims.HELD
+    lock = restarted(10_000.0 + 2 * bound + 2)
+    assert worker.take_job_lease(lock, key, 3600) == claims.ACQUIRED and not lock.held_unread
+
+
+@needs_git
+def test_a_clock_set_back_does_not_shorten_the_wait_for_an_unreadable_lease(tmp_path):
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert local_claims(tmp_path, remote, "reviewer-one/comment").acquire(key, 3600) == claims.ACQUIRED
+    lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
+    at = [50_000.0]
+    lock.clock = lambda: at[0]
+    assert lock.acquire(key, 3600) == claims.HELD and lock.held_unread
+    at[0] = 49_000.0 + 3600 + 1                         # the clock set back 1,000 s: 3,601 s on it, 2,601 s in fact
+    assert lock.acquire(key, 3600) == claims.HELD
+    at[0] = 50_000.0 - 3600 - 2                         # set back further than the bound, before the first sight
+    assert lock.acquire(key, 3600) == claims.HELD
+    at[0] = 50_000.0 + 3600 + 1
+    assert lock.acquire(key, 3600) == claims.ACQUIRED
+
+
+@needs_git
+def test_a_reviewing_comment_claims_a_job_whose_lease_cannot_be_read_once_the_bound_has_passed(tmp_path, monkeypatch):
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    assert local_claims(tmp_path, remote, "operator-two/w9").acquire(key, 3600) == claims.ACQUIRED     # a dead worker's
+    real = claims.Claims._git
+
+    def git(self, *args, stdin=None):                   # the board host cannot fetch that lease's commit
+        if args[0] == "fetch":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: the remote end hung up unexpectedly")
+        return real(self, *args, stdin=stdin)
+
+    def ensure_repo(self):                              # (a local namespace, as `local_claims` sets up)
+        if not self.gitdir.is_dir():
+            subprocess.run(["git", "init", "-q", "--bare", str(self.gitdir)], check=True)
+        real(self, "remote", "remove", "origin")
+        real(self, "remote", "add", "origin", self.repo)
+    monkeypatch.setattr(claims.Claims, "_git", git)
+    monkeypatch.setattr(claims.Claims, "ensure_repo", ensure_repo)
+    now = [100_000.0]
+    monkeypatch.setattr(claims.time, "time", lambda: now[0])
+    shared = claims.Claims(repo=str(remote), gitdir=tmp_path / "board-host.git", owner="board-bot/board",
+                           operator="board-bot", project=PROJECT)
+    cfg = example_config()
+    cfg.review.comment_reviewers = ["reviewer-one"]
+    job = boardmod.new_job("REV-PKG-Foo")
+    job.number, job.state, job.inputs = 7, "available", {"board_pr": 12}
+    ctx = SimpleNamespace(cfg=cfg, board=FakeBoard(jobs=[job]))
+    comments = [{"id": 5, "user": {"login": "reviewer-one"}, "body": "reviewing (chatgpt)"}]
+
+    def scan() -> list[str]:
+        out: list[str] = []
+        boardpr.reviews_for(ctx, job, comments, "a" * 40, [job], shared, 12, out)
+        return out
+    waits = ["REV-PKG-Foo: claim by reviewer-one waits (its lease could not be read); tried again"]
+    assert scan() == waits and "handled" not in job.inputs
+    now[0] += max(boardpr.COMMENT_CLAIM_TTL, cfg.claims.job_ttl_seconds)
+    assert scan() == waits
+    now[0] += 1
+    assert scan() == ["REV-PKG-Foo claimed by reviewer-one"] and job.inputs["handled"] == [5]
+
+
+@needs_git
+def test_a_worker_skips_a_job_whose_lease_it_cannot_read_and_takes_it_after_the_bound_even_restarted(
+        tmp_path, monkeypatch):
+    from tauceti_roadmap_worker.lanes import Context, LaneResult
+
+    from .fakes import job_issue
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    remote = bare(tmp_path)
+    key = claims.job_key(PROJECT, "REV-PKG-Foo")
+    commenter = local_claims(tmp_path, remote, "reviewer-one/comment")
+    assert commenter.acquire(key, boardpr.COMMENT_CLAIM_TTL) == claims.ACQUIRED
+
+    class Fails:
+        agent_started = True
+
+        def eligible(self, job, ctx_):
+            return ""
+
+        def run(self, job, ctx_):
+            return LaneResult(job.id, "failed", "the checks failed")
+    monkeypatch.setattr(worker, "lane_for", lambda job: Fails())
+    cfg = example_config()
+
+    def round_at(at: float) -> list[str]:
+        """One round of the worker of this host, started again, its clock at `at`."""
+        lock = without_fetch(local_claims(tmp_path, remote, "operator-one/w1"))
+        lock.clock = lambda: at
+        gh = FakeIssuesGH([job_issue(1, "REV-PKG-Foo", "available")])
+        ctx = Context(cfg=cfg, gh=gh, board=boardmod.Board(cfg, gh), claims=lock, worker_id="w1",
+                      operator="operator-one", agent="codex", model="m")
+        lines: list[str] = []
+        worker.work_once(ctx, None, log=lines.append)
+        return lines
+    skipped = "skip REV-PKG-Foo: its lease could not be read"
+    assert skipped in round_at(10_000.0)
+    assert skipped in round_at(10_000.0 + cfg.claims.job_ttl_seconds + 1)     # a worker's lease would have run out
+    assert skipped in round_at(10_000.0 + boardpr.COMMENT_CLAIM_TTL)
+    started = round_at(10_000.0 + boardpr.COMMENT_CLAIM_TTL + 1)               # from the first sight, not the restart
+    assert skipped not in started and any(line.startswith("start REV-PKG-Foo") for line in started)

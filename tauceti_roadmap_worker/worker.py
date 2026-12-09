@@ -512,7 +512,8 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
         ttl = ctx.cfg.claims.job_ttl_seconds
         status = take_job_lease(ctx.claims, key, ttl) if ctx.claims and not ctx.dry_run else claims.ERROR
         if status == claims.HELD:
-            log(f"skip {job.id}: another worker holds it")
+            log(f"skip {job.id}: " + ("its lease could not be read" if ctx.claims.held_unread
+                                      else "another worker holds it"))
             continue
         if status == claims.ERROR and ctx.claims and not ctx.dry_run:
             log(f"{job.id}: the lease could not be registered; proceeding unclaimed (fail-open)"
@@ -524,8 +525,9 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
 
 def take_job_lease(lock: claims.Claims, key: str, ttl: int) -> int:
     """This worker's acquisition of a job's lease (`claims.Claims.acquire`). A lease of the job that cannot
-    be read is held until the worker has seen it unread for longer than the longest lease a holder of a job
-    key takes: a worker's (`ttl`) or a `reviewing` comment's (`boardpr.COMMENT_CLAIM_TTL`)."""
+    be read is held until the host has seen it unread for longer than the longest lease a holder of a job
+    key takes, a worker's (`ttl`) or a `reviewing` comment's (`boardpr.COMMENT_CLAIM_TTL`), counted from the
+    host's first sight of it, which outlives a restart (`claims.Claims._sights`)."""
     from .boardpr import COMMENT_CLAIM_TTL
     return lock.acquire(key, ttl, longest=max(ttl, COMMENT_CLAIM_TTL))
 

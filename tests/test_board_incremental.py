@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import copy
+import re
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from tauceti_roadmap_worker import board, config
 from tauceti_roadmap_worker.board import encode_spec, new_job, since_before
-from tauceti_roadmap_worker.gh import GH
+from tauceti_roadmap_worker.gh import GH, GHError
 from tauceti_roadmap_worker.paths import HERE
 
 LISTING = "issues?labels=roadmap-job&state=all&per_page=100"
@@ -157,17 +158,19 @@ def test_a_moving_since_never_goes_through_the_etag_cache(tmp_path: Path):
 class Clocked:
     """The board's issues on a server with a clock of its own (`at`, seconds): a change by another writer
     (`put`) or a creation by this run (`write`) stamps the issue with it (`updated_at`). A listing filters by
-    labels, state and `since` as GitHub's does, newest issue first; an issue in `hidden` is not listed yet."""
+    labels, state and `since` as GitHub's does, newest issue first; an issue in `hidden` is not listed yet, but
+    is read by its number. `on_write`, when set, is called ahead of a creation (a write that waits for a slot,
+    while others write)."""
 
     def __init__(self):
         self.issues, self.paths, self.at, self.hidden, self.hide_new = {}, [], 0, set(), False
-        self.dry_run, self.fence = False, None
+        self.dry_run, self.fence, self.on_write = False, None, None
 
     def stamp(self) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1_000_000_000 + self.at))
 
-    def put(self, number: int, job_id: str, state: str = "available", closed: bool = False) -> None:
-        job = new_job(job_id)
+    def put(self, number: int, job_id: str, state: str = "available", closed: bool = False, **spec) -> None:
+        job = new_job(job_id, **spec)
         self.issues[number] = {"number": number, "title": board.title_for(job), "body": encode_spec(job),
                                "updated_at": self.stamp(), "state": "closed" if closed else "open",
                                "labels": [{"name": "roadmap-job"}, {"name": f"kind:{job.kind}"},
@@ -175,6 +178,11 @@ class Clocked:
 
     def api(self, path, paginate=False):
         self.paths.append(path)
+        one = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)", path)
+        if one:
+            if int(one.group(1)) not in self.issues:
+                raise GHError(f"GET {path}: HTTP 404")
+            return copy.deepcopy(self.issues[int(one.group(1))])
         query = parse_qs(urlsplit(path).query)
         labels, state = set(query["labels"][0].split(",")), query.get("state", ["open"])[0]
         since = query.get("since", [""])[0]
@@ -183,6 +191,8 @@ class Clocked:
                 and state in ("all", i["state"]) and i["updated_at"] >= since]
 
     def write(self, method, path, payload=None):
+        if self.on_write:
+            self.on_write()
         number = max(self.issues, default=0) + 1
         self.issues[number] = {"number": number, "title": payload["title"], "body": payload["body"], "state": "open",
                                "updated_at": self.stamp(), "labels": [{"name": n} for n in payload["labels"]]}
@@ -270,3 +280,44 @@ def test_a_listing_of_one_kind_held_comes_in_the_order_of_a_whole_listing():
     whole = board.Board(b.cfg, gh=gh)
     assert [j.id for j in b.kind_jobs("gate", "open")] == [j.id for j in whole.kind_jobs("gate", "open")] == [
         "GATE-Gamma~1", "GATE-Beta~1", "GATE-Alpha~1"]
+
+
+def titled(gh, job_id: str) -> list[int]:
+    return sorted(n for n, i in gh.issues.items() if i["title"] == board.title_for(new_job(job_id)))
+
+
+def test_a_creation_that_waits_for_a_write_slot_hides_no_change_from_the_whole_listing():
+    b, gh = clocked_board()
+    b.all_jobs()                                        # a full sync's whole read
+
+    def slot():                                         # the write waits 400 s; 50 s in, another run files a round
+        gh.at += 50
+        gh.put(9, "PRREVIEW-Foo~1")
+        gh.at += 350
+    gh.on_write = slot
+    b.create(new_job("GATE-Gamma~1"))
+    gh.on_write = None
+    assert b.create(new_job("PRREVIEW-Foo~1")) == 9 and titled(gh, "PRREVIEW-Foo~1") == [9]
+    assert {j.id for j in b.all_jobs()} == {"GATE-Alpha~1", "GATE-Beta~1", "GATE-Gamma~1", "PRREVIEW-Foo~1"}
+
+
+def test_a_listing_of_one_kind_empty_when_first_read_holds_an_issue_the_run_creates():
+    gh = Clocked()
+    gh.put(1, "PRREVIEW-Old~1", "done", closed=True)
+    b = board.Board(config.parse((HERE / "tauceti-roadmap.toml.example").read_text(), "example"), gh=gh)
+    b.incremental = True
+    assert open_gates(b) == {}
+    gh.hide_new, gh.at = True, 5
+    number = b.create(new_job("GATE-Gamma~1"))          # the listing does not show it yet
+    assert open_gates(b) == {"GATE-Gamma~1": "available"}
+    gh.at += 5
+    gh.put(number, "GATE-Gamma~1", "done", closed=True)  # closed by another writer, still not listed
+    assert open_gates(b) == {}
+    # The whole namespace likewise, empty at its first read.
+    gh = Clocked()
+    b = board.Board(b.cfg, gh=gh)
+    b.incremental = True
+    assert b.all_jobs() == []
+    gh.hide_new = True
+    b.create(new_job("GATE-Gamma~1"))
+    assert [j.id for j in b.all_jobs()] == ["GATE-Gamma~1"]

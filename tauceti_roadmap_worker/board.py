@@ -1072,6 +1072,7 @@ class Board:
         self.reused: dict[str, int] = {}    # job id -> the issue the live board already had at creation
         self.incremental = False            # a batch run (`board intake`, `board sync`) sets it: see `_issues`
         self._seen: dict[int, dict] | None = None    # issue number -> issue, once an incremental run has read them all
+        self._seen_since = ""                        # the newest `updated_at` a listing of the namespace gave
         self._kinds: dict[tuple[str, str], dict[int, dict]] = {}  # (kind, state) -> number -> issue (`_kind_issues`)
         self._kind_since: dict[tuple[str, str], str] = {}         # ... -> the newest `updated_at` a listing of it gave
 
@@ -1129,20 +1130,43 @@ class Board:
         the ETag cache saves nothing: an intake that read the whole listing after every job it
         concluded advanced one pull request every three minutes, and its time limit cut it off with
         most of them unread. With `incremental` set, the first call reads the whole listing and each
-        later one only the issues updated since the newest `updated_at` already seen (GitHub's
-        clock, never this machine's), less a margin for a listing that lags, and merges them in.
+        later one only the issues updated since the newest `updated_at` a listing returned (GitHub's
+        clock, never this machine's), less a margin for a listing that lags, and merges them in. An
+        issue this run creates is held at once (`create`) and does not move that point: it is newer
+        than changes the listing has not read yet, and a creation can wait long for a write slot
+        (`throttle`). While no listing has returned an issue, every call reads the whole listing,
+        and an issue the run created that it does not show yet is read by its number (`_unlisted`).
         A long-lived worker leaves it unset: it reads the board rarely, and would hold every issue
         in memory between reads."""
         path = f"repos/{self.repo}/issues?labels={self.ns}&state=all&per_page=100"
         if not self.incremental:
             return self.gh.api(path, paginate=True) or []
-        since = since_before(max((i.get("updated_at") or "" for i in (self._seen or {}).values()), default=""))
+        since = since_before(self._seen_since)
         if self._seen is None or not since:
-            self._seen = {int(i["number"]): i for i in self.gh.api(path, paginate=True) or []}
+            listed = self.gh.api(path, paginate=True) or []
+            self._seen = self._unlisted(self._seen, {int(i["number"]): i for i in listed}, {self.ns}, "all")
         else:
-            for issue in self.gh.api(f"{path}&since={since}", paginate=True) or []:
+            listed = self.gh.api(f"{path}&since={since}", paginate=True) or []
+            for issue in listed:
                 self._seen[int(issue["number"])] = issue
+        self._seen_since = max([self._seen_since, *(i.get("updated_at") or "" for i in listed)])
         return [self._seen[n] for n in sorted(self._seen, reverse=True)]
+
+    def _unlisted(self, held: dict[int, dict] | None, listed: dict[int, dict], labels: set[str],
+                  issue_state: str) -> dict[int, dict]:
+        """`listed`, a whole listing, with each issue `held` before that it does not return (one this run
+        created that the listing does not show yet: no listing that returned an issue came before) read by
+        its number, and kept while it carries `labels` and is in `issue_state`; one that cannot be read is
+        kept as held. So a whole listing that lags drops no issue this run made."""
+        for number in sorted(set(held or {}) - set(listed)):
+            try:
+                issue = self.gh.api(f"repos/{self.repo}/issues/{number}") or {}
+            except GHError:
+                issue = held[number]
+            if labels <= {label["name"] for label in issue.get("labels", [])} and issue_state in (
+                    "all", issue.get("state")):
+                listed[number] = issue
+        return listed
 
     def _kind_issues(self, kind: str, issue_state: str = "all") -> list[dict]:
         """The namespace's issues that carry `kind:<kind>`: from the issues an incremental run holds
@@ -1152,7 +1176,9 @@ class Board:
         a listing of the open ones): a step that reads one kind again and again (the pull-request reviews,
         once per run that asked for a turn) reads it whole once. The `since` of a listing held counts from
         the newest change a listing of it returned (`_kind_since`), never from an issue this run created
-        and holds at once (`create`): that issue is newer than changes the listing has not read yet.
+        and holds at once (`create`): that issue is newer than changes the listing has not read yet. While
+        no listing of it has returned an issue, each call reads it whole and reads by number an issue the run
+        created that the listing does not show yet (`_unlisted`).
         Every `board` command sets `incremental` (`cli.board_cmd`). An issue whose kind or namespace label is
         taken off during the run is not returned by a listing filtered by that label, and stays held until
         the run ends."""
@@ -1165,7 +1191,8 @@ class Board:
         since = since_before(self._kind_since.get((kind, issue_state), ""))
         if held is None or not since:
             listed = self.gh.api(path, paginate=True) or []
-            held = self._kinds[(kind, issue_state)] = {int(i["number"]): i for i in listed}
+            held = self._kinds[(kind, issue_state)] = self._unlisted(held, {int(i["number"]): i for i in listed},
+                                                                     {self.ns, f"kind:{kind}"}, issue_state)
         else:
             changed = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state=all&per_page=100&since={since}"
             listed = self.gh.api(changed, paginate=True) or []
@@ -1254,7 +1281,8 @@ class Board:
                 groups.setdefault(title_key(job.title), []).append(job)
         return [sorted(g, key=lambda j: j.number) for g in groups.values() if len(g) > 1]
 
-    def set_state(self, job: Job, state: str, comment: str = "", expect: str = "") -> bool:
+    def set_state(self, job: Job, state: str, comment: str = "", expect: str = "",
+                  labels: tuple[str, ...] = ()) -> bool:
         """Make `state:<state>` the issue's only state label, whatever it carried before. The new
         label goes on first, so a failure part-way never leaves a job without a state (and out of
         every listing). Then every other `state:` label is removed: those on the issue now, as the
@@ -1262,7 +1290,8 @@ class Board:
         (another worker, `board sync` or a human may have added one since). A removal that fails
         leaves two labels, which `board sync` repairs. With `expect`, the move is conditional: the
         issue's labels are read again just before the write, and nothing is written unless
-        `state:<expect>` is the only state label they carry. Returns whether the state was written."""
+        `state:<expect>` is the only state label they carry. `labels`: added in the same write as the
+        state (`intake.supersede`'s `superseded`). Returns whether the state was written."""
         if state not in STATES:
             raise ValueError(state)
         if expect:
@@ -1271,7 +1300,7 @@ class Board:
                 return False
         new = f"state:{state}"
         current = label_names(self._write("POST", f"repos/{self.repo}/issues/{job.number}/labels",
-                                            {"labels": [new]}))
+                                            {"labels": [new, *labels]}))
         if current is None:
             try:
                 current = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
@@ -1283,7 +1312,7 @@ class Board:
                     self._write("DELETE", f"repos/{self.repo}/issues/{job.number}/labels/{quote(label, safe=':')}")
                 except GHError:
                     pass
-        job.labels = [label for label in (current or job.labels) if not label.startswith("state:")] + [new]
+        job.labels = [label for label in (current or [*job.labels, *labels]) if not label.startswith("state:")] + [new]
         if comment:
             self.comment(job.number, comment)
         job.state = state
@@ -1352,6 +1381,7 @@ class Board:
         except GHError:
             pass
         self._write("PATCH", f"repos/{self.repo}/issues/{job.number}", {"state": "closed"})
+        job.closed = True
 
     def reopen(self, job: Job, as_: Job, comment: str) -> None:
         """A job the board closed as `superseded` runs after all: its issue is open again and

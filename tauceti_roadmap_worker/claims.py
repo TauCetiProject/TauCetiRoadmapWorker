@@ -5,8 +5,8 @@ A lease is the TauCetiTools format (TauCetiWorker `scripts/claim.sh`): a custom 
 whose message is a JSON lease. Acquire, renew, takeover and release are all one atomic primitive,
 `git push --force-with-lease=<ref>:<expected>`: an empty expectation is create-only, an oid is a
 compare-and-swap, so races have exactly one winner and an expired lease never blocks anyone. A lease
-that cannot be read blocks as a live one does, until the run has seen it unchanged for longer than a
-lease of its key lives (`Claims.acquire`).
+that cannot be read blocks as a live one does, until the host has seen it unchanged for longer than a
+lease of its key lives, from its first sight, which the host keeps (`Claims.acquire`).
 
 Keys used by this project (all under `roadmap/<project>/`):
 
@@ -29,12 +29,14 @@ them, and the board's intake alone decides which of their submissions is taken i
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -150,9 +152,10 @@ class Claims:
     project: str
     dry_run: bool = False
     last_push_error: str = ""      # git's words for the last refused lease push (diagnostics only)
-    clock: object = time.monotonic  # this run's own clock, by which it waits out a lease it cannot read
-    unread: dict = field(default_factory=dict)      # ref -> (the oid whose lease could not be read, first seen at)
+    clock: object = None            # the wall clock a lease that cannot be read is waited out by (`time.time`)
+    unread: dict = field(default_factory=dict)      # first sights (`_sights`) when their file cannot be used
     replaced: dict = field(default_factory=dict)    # key -> the lease the last acquisition of it replaced, or None
+    held_unread: bool = False       # the last acquisition answered HELD for a lease it could not read
 
     # -- plumbing (git, with gh as the credential helper so no global setup is needed) --
     def _git(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -253,21 +256,24 @@ class Claims:
         A ref whose lease cannot be read (its commit could not be fetched, or holds no lease) is held,
         neither free nor expired: a holder whose lease this run cannot read may be alive. So is one that
         another run's push took between this run's read and its own push, when that run's lease cannot be
-        read either (`_after_refused_push` says ERROR then: the ref moved). Only a run that
-        has seen that same oid unreadable for longer than `longest` seconds (`ttl` when 0: the longest
-        lifetime a lease of `key` has), on its own clock (`clock`) from its first failed read, takes it:
-        a live holder renews, which writes another oid and starts the wait again, so the lease of that
-        oid has run out by then. `replaced`: key -> the lease the acquisition replaced (None: no ref, or
+        read either (`_after_refused_push` says ERROR then: the ref moved); `held_unread` says so. Only
+        once this host has seen that same oid unreadable for longer than `longest` seconds (`ttl` when 0:
+        the longest lifetime a lease of `key` has), counted on the wall clock (`clock`) from its first
+        failed read, which the host keeps (`_sights`) for every call and every process, is it taken: a
+        live holder renews, which writes another oid and starts the wait again, so the lease of that oid
+        has run out by then. `replaced`: key -> the lease the acquisition replaced (None: no ref, or
         one whose lease could not be read), which carries what the release before it left (`release`'s
         `record`)."""
+        self.held_unread = False
         try:
             self.ensure_repo()
             ref, now = self._ref(key), int(time.time())
             cur = self.remote_oid(ref)
             lease = self.lease_at(cur, ref) if cur else None
             if cur and lease is None and not self._outwaited(ref, cur, longest or ttl):
+                self.held_unread = True
                 return HELD
-            self.unread.pop(ref, None)
+            self._forget(ref)
             if cur and held_by_other(lease, self.owner, now):
                 return HELD
             new = self._build(lease_payload(key, self.owner, self.operator, self.project, ttl, now, extra=extra))
@@ -275,19 +281,63 @@ class Claims:
             if status == ACQUIRED:
                 self.replaced[key] = lease
             elif status == ERROR and self._remote(ref) not in (None, cur):
+                self.held_unread = True
                 return HELD         # (another run's push won, and its lease could not be read: held, as above)
             return status
         except (OSError, subprocess.SubprocessError):
             return ERROR
 
     def _outwaited(self, ref: str, oid: str, longest: int) -> bool:
-        """Whether this run has seen `oid` at `ref`, its lease unreadable, for longer than `longest`
-        seconds by its own clock; a first sight of it (or of another oid) starts the count."""
-        at, seen = self.clock(), self.unread.get(ref)
-        if seen is None or seen[0] != oid:
-            self.unread[ref] = (oid, at)
-            return False
-        return at - seen[1] > longest
+        """Whether this host has seen `oid` at `ref`, its lease unreadable, for longer than `longest`
+        seconds by the wall clock, from its first sight of it (`_sights`); a first sight of it (or of
+        another oid) starts the count. A clock set back makes the count shorter, so the wait longer."""
+        at = (self.clock or time.time)()
+        with self._sights() as seen:
+            first = seen.get(ref)
+            if not isinstance(first, dict) or first.get("oid") != oid or not isinstance(first.get("at"), (int, float)):
+                seen[ref] = {"oid": oid, "at": at}
+                return False
+            return at - first["at"] > longest
+
+    def _forget(self, ref: str) -> None:
+        """Drops the first sight of an unreadable lease at `ref` (its lease reads again)."""
+        if ref in self.unread or self._sights_file() is not None and self._sights_file().exists():
+            with self._sights() as seen:
+                seen.pop(ref, None)
+
+    def _sights_file(self) -> Path | None:
+        """The file in which this host keeps its first sights of unreadable leases: beside the namespace's
+        git directory, in the state directory (`open_claims`, `intake.board_lock`)."""
+        return Path(f"{self.gitdir}.unread.json") if isinstance(self.gitdir, (str, os.PathLike)) else None
+
+    @contextmanager
+    def _sights(self):
+        """ref -> {"oid", "at"}: the first sight on this host of the oid at a ref whose lease could not be
+        read, and when (the wall clock), kept in `_sights_file` under a lock, so that every `Claims` and
+        every process of the host (a restarted worker, the next board run, each `reviewing` comment) counts
+        from it; in memory (`unread`) when the file cannot be used. Written back when it changed."""
+        path = self._sights_file()
+        try:
+            if path is None:
+                raise OSError("no state directory")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle = os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+", encoding="utf-8")
+        except OSError:
+            yield self.unread
+            return
+        with handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                seen = json.loads(handle.read() or "{}")
+            except ValueError:
+                seen = {}
+            seen = seen if isinstance(seen, dict) else {}
+            before = json.dumps(seen, sort_keys=True)
+            yield seen
+            if json.dumps(seen, sort_keys=True) != before:
+                handle.seek(0)
+                handle.truncate()
+                handle.write(json.dumps(seen, sort_keys=True))
 
     def renew(self, key: str, ttl: int = JOB_TTL) -> int:
         """0 renewed (its acquisition time kept) · 1 lost (the lease is gone, or another owner's) ·
@@ -435,8 +485,8 @@ class Heartbeat:
     wall clock set back does not keep it open past the lease."""
 
     def __init__(self, claims: Claims | None, key: str, ttl: int, every: float, *, held: bool = True, gh=None,
-                 log=None, clock=time.time, since: float | None = None, steady=time.monotonic,
-                 steady_since: float | None = None):
+                 log=None, clock=None, since: float | None = None, steady=None, steady_since: float | None = None):
+        clock, steady = clock or time.time, steady or time.monotonic       # (the clocks `lease_start` reads)
         self.claims, self.key, self.ttl, self.every = claims, key, ttl, every
         self.gh, self.log, self.clock, self.steady = gh, log, clock, steady
         self.held = held and claims is not None

@@ -142,11 +142,12 @@ class FakeBoard:
         self.threads.setdefault(number, []).append({"id": 10_000 + len(self.posted), "body": body,
                                                     "user": {"login": "board-bot"}, "author_association": "MEMBER"})
 
-    def set_state(self, job, state: str, comment: str = "", expect: str = "") -> bool:
+    def set_state(self, job, state: str, comment: str = "", expect: str = "", labels=()) -> bool:
         if expect and job.state != expect:
             return False
         self.states.append((job.id, state))
         job.state = state
+        job.labels = [*job.labels, *(label for label in labels if label not in job.labels)]
         return True
 
     def current_state(self, job) -> str:
@@ -164,7 +165,8 @@ class FakeBoard:
     def close(self, job, comment: str, label: str) -> None:
         self.comment(job.number, comment)
         self.add_label(job, label)
-        job.labels = [*job.labels, label]
+        job.labels = [*job.labels, *([label] if label not in job.labels else [])]
+        job.closed = True
         self.closed = [*getattr(self, "closed", []), job.id]
 
     def reopen(self, job, as_, comment: str) -> None:
@@ -292,6 +294,7 @@ def job_issue(number: int, job_id: str, *states: str, namespace: str = "roadmap-
 class FakeClaims:
     """A claims namespace: every acquire succeeds; `live` keys read as live leases of another worker,
     `leases` as the lease records given."""
+    held_unread = False
 
     def __init__(self, live: tuple[str, ...] = (), leases: dict | None = None, owner: str = "alice/w1",
                  repo: str = "TauCetiProject/tauceti-roadmap-claims"):

@@ -348,9 +348,12 @@ def independent(ctx, login: str, parsed: prreviews.Parsed, job: Job, jobs: list[
     return all(claims.independent(mode, reviewer, claims.authorship(r)) for rs in records.values() for r in rs)
 
 
-def claim(ctx, job: Job, login: str, agent: str, shared) -> str:
+def claim(ctx, job: Job, login: str, agent: str, shared) -> str | None:
     """A `reviewing` comment from a listed login takes an available review job (a lease under that
-    login, held as long as an author record)."""
+    login, held as long as an author record). None when the job's lease could not be read: the comment
+    is tried again at the next scan, and takes the job once the host has seen that lease unread for longer
+    than the longest lease a holder of a job takes (`claims.Claims.acquire`, which keeps the first sight
+    for every call)."""
     if job.state != "available":
         return ""
     if shared:
@@ -359,7 +362,7 @@ def claim(ctx, job: Job, login: str, agent: str, shared) -> str:
         if holder.acquire(claims.job_key(ctx.cfg.project.name, job.id), COMMENT_CLAIM_TTL,
                           extra={"agent": agent or "browser"},
                           longest=max(COMMENT_CLAIM_TTL, ctx.cfg.claims.job_ttl_seconds)) == claims.HELD:
-            return ""
+            return None if holder.held_unread else ""
     ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by `{login}` ({agent or 'browser'}), by a comment on "
                                         f"#{job.inputs.get('board_pr')}.")
     return f"{job.id} claimed by {login}"
@@ -397,6 +400,9 @@ def reviews_for(ctx, job: Job, comments: list[dict], head: str, jobs: list[Job],
         if parsed.kind == "claim":
             if cid not in handled and (login in ctx.cfg.review.comment_reviewers):
                 done = claim(ctx, job, login, parsed.agent, shared)
+                if done is None:
+                    out.append(f"{job.id}: claim by {login} waits (its lease could not be read); tried again")
+                    continue
                 if done:
                     out.append(done)
                 handled.add(cid)
