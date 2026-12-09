@@ -14,12 +14,13 @@ import json
 import re
 from pathlib import Path
 
-from .. import depgraph, gates, gitops
+from .. import additions, depgraph, gates, gitops
 from ..board import Job
+from ..config import stamp
 from ..gh import GHError
-from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, count, dropped_names, ensure_in_order_logged,
-                   load_order, merged_for, open_cycle_inputs, open_roadmap_prs, order_path, repair_order_file, scan_problems,
-                   sibling_checkouts, sibling_readmes)
+from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, accepted_mode, count, dropped_names,
+                   ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
+                   order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes)
 from .pr import fresh_worktree, release_branch
 
 PORTED_ALREADY = ("{name} has an open pull request already (#{pr}, at `{head}`), opened by an earlier run of this "
@@ -80,17 +81,27 @@ def assistance_paragraph(agent: str, model: str, red_teamed: tuple[int, int] | N
 
 
 def compose_body(name: str, synopsis: str, active_dir: str, deps: str, gate: gates.GateResult, agent: str,
-                 model: str, job_id: str, assistance: str = "") -> str:
-    marker = f"<!-- {PR_MARKER} " + json.dumps({"roadmap": name, "job": job_id}) + " -->"
+                 model: str, job_id: str, assistance: str = "", mode: str = "contract") -> str:
+    marker = f"<!-- {PR_MARKER} " + json.dumps({"roadmap": name, "job": job_id, **stamp(mode)}) + " -->"
+    added = (["Supplier additions: " + ", ".join(f"`{active_dir}/{f}`" for f in gate.additions)
+              + " (new sections at the end of a layer, cited from this roadmap; nothing else in those folders "
+              "changes)."]
+             if gate.additions else [])
     return "\n\n".join([
         synopsis,
         f"Roadmap folder `{active_dir}/{name}` (README, `Suggested.lean`, `metadata.toml`); the Lean states only "
         "real-bodied definitions and theorems statable against the pinned Mathlib and Tau Ceti; every target is in the README.",
+        *added,
         deps,
         validation_paragraph(gate),
         assistance or assistance_paragraph(agent, model, None),
         marker,
     ]) + "\n"
+
+
+UNAPPLIED = ("{name}: the package's supplier additions do not apply to main as it stands, so the port stops "
+             "before its agent: {problems}. An accepted package is changed by no lane: correct the package on the board (the record's "
+             "`layer` in additions.json, or the unit under additions/) and make this job available again.")
 
 
 class PortLane(Lane):
@@ -107,17 +118,43 @@ class PortLane(Lane):
         ws.extra["siblings"] = sibling_checkouts(ctx, prs, skip=job.name)
         wt = fresh_worktree(ctx, ws.content, job.name, "port", ws)
         release_branch(ws.content, f"roadmap/{gitops.kebab(job.name)}", keep=wt)   # the agent creates it here
+        if self.adding(job, ctx, ws) and not ctx.dry_run:
+            ws.extra["addition_ids"] = self.apply_additions(job, ctx, ws, wt)
         ws.extra["base"] = gitops.git(wt, "rev-parse", "HEAD").strip()
         ws.extra["branch"] = f"roadmap/{gitops.kebab(job.name)}"
         ws.extra["readme"] = wt / ctx.cfg.roadmap.active_dir / job.name / "README.md"
         ws.workdir = wt
         return ws
 
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The mode the package was accepted in (`accepted_mode`): the port follows the acceptance."""
+        return accepted_mode(ctx.cfg, job)
+
+    def apply_additions(self, job: Job, ctx: Context, ws: Workspace, wt: Path) -> dict[str, dict[str, str]]:
+        """The package's supplier additions applied to the supplier folders of the worktree, before the agent
+        runs (`additions.write_package`: each unit at the end of its layer under the next free id there, its
+        declarations in the supplier's Suggested.lean) and committed there, so that the agent's build and gate
+        see them; returns supplier -> the ids the package's units carry -> the ids they took, which `check`
+        makes the roadmap's citations follow once the agent has written it. A layer main does not have (by its
+        heading's text or its identifier), or a unit that does not apply there as an addition, blocks the port for
+        a human (`state:blocked`, with the reasons): no lane changes an accepted package."""
+        active = wt / ctx.cfg.roadmap.active_dir
+        written, _leans, ids, problems = additions.write_package(ws.package(ctx.cfg, job.name), job.name, active)
+        if problems:
+            raise LaneBlocked(UNAPPLIED.format(name=job.name, problems="; ".join(problems[:6])))
+        if written:
+            gitops.commit_paths(wt, [f"{ctx.cfg.roadmap.active_dir}/{p}" for p in written],
+                                f"{job.name}: supplier additions (new sections at the end of a layer)", ctx.operator)
+            self.note(ws, f"supplier additions applied: {', '.join(written)}"
+                      + (f"; renumbered {ids}" if ids else ""))
+        return ids
+
     def values(self, job: Job, ctx: Context, ws: Workspace) -> dict:
         module = gates.build_targets(ws.workdir, ctx.cfg.roadmap.active_dir, job.name)
         build = ctx.cfg.gates.build.format(module=module) if ctx.cfg.gates.build else "(no build configured: skip)"
         return {"BASE": ws.extra["base"][:7], "BRANCH": ws.extra["branch"], "BUILD": build,
-                "GATE": ctx.cli("gate", str(ws.workdir), job.name, "--base", f"origin/{ctx.cfg.project.branch}")}
+                "GATE": ctx.cli("gate", str(ws.workdir), job.name, "--base", f"origin/{ctx.cfg.project.branch}",
+                                *gate_mode_args(ctx.cfg, self.gap_mode(job, ctx, ws)))}
 
     def gate(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateResult:
         # The ported README may name a supplier the order lists after it: the port's submission
@@ -129,6 +166,7 @@ class PortLane(Lane):
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
+        opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         return gates.run_gate(ws.workdir, job.name, opts, base=f"origin/{ctx.cfg.project.branch}",
                               build_cmd=ctx.cfg.gates.build)
 
@@ -138,10 +176,28 @@ class PortLane(Lane):
             problems.append("no commit on the port branch")
         if problems:
             return problems
+        if self.adding(job, ctx, ws) and ws.extra.get("addition_ids") and not ctx.dry_run:
+            # The ids the additions took on main, where they differ from the package's: the roadmap cites those.
+            # Once: a later pass of the repair loop reads the citations rewritten (`1.3` -> `1.4`, `1.4` -> `1.5`
+            # applied again would turn the first into §1.5).
+            active, mapping = ctx.cfg.roadmap.active_dir, ws.extra.pop("addition_ids")
+            ws.extra["addition_ids_applied"] = mapping
+            cited = additions.rewrite_roadmap(ws.workdir / active, job.name, mapping)
+            if cited:
+                gitops.commit_paths(ws.workdir, [f"{active}/{p}" for p in cited],
+                                    f"{job.name}: cite the supplier additions by the ids they take on main",
+                                    ctx.operator)
         result = self.gate(job, ctx, ws)
         ws.extra["gate"] = result
         (ws.job_dir / "gate.json").write_text(json.dumps(result.to_dict(), indent=1) + "\n", encoding="utf-8")
         problems += scan_problems(result)
+        if self.adding(job, ctx, ws):
+            # Every addition the package records is in its supplier's folder here, and the roadmap cites it.
+            records, bad = additions.read_records(ws.package(ctx.cfg, job.name))
+            active = ws.workdir / ctx.cfg.roadmap.active_dir
+            readme = active / job.name / "README.md"
+            problems += bad + additions.worktree_record_problems(
+                records, job.name, readme.read_text(encoding="utf-8") if readme.is_file() else "", active)
         try:
             ws.extra["synopsis"] = extract_synopsis(ws.report.read_text(encoding="utf-8"))
         except LaneError as exc:
@@ -159,7 +215,8 @@ class PortLane(Lane):
                       if any(a.startswith("FIX-RT-") for a in job.after) else None)
         body = compose_body(job.name, ws.extra["synopsis"], cfg.roadmap.active_dir, deps, ws.extra["gate"],
                             ctx.agent, ctx.model, job.id,
-                            assistance_paragraph(ctx.agent, ctx.model, red_teamed, model_names(cfg)))
+                            assistance_paragraph(ctx.agent, ctx.model, red_teamed, model_names(cfg)),
+                            self.gap_mode(job, ctx, ws))
         title = f"{job.name}: roadmap"
         if ctx.dry_run:
             return f"[dry-run] would open a draft pull request {title!r}"

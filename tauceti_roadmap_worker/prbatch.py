@@ -143,9 +143,9 @@ def from_node(node: dict) -> PullData:
     return PullData(pull, reviews, comments, sorted(inline, key=lambda c: c["id"] or 0))
 
 
-def rest(gh, repo: str, number: int) -> PullData:
-    """The four REST reads of one pull request."""
-    return PullData(gh.api(f"repos/{repo}/pulls/{number}") or {},
+def rest(gh, repo: str, number: int, pull: dict | None = None) -> PullData:
+    """The four REST reads of one pull request (three when `pull`, its `pulls/N` read already, is given)."""
+    return PullData(pull if pull is not None else gh.api(f"repos/{repo}/pulls/{number}") or {},
                     gh.api(f"repos/{repo}/pulls/{number}/reviews?per_page=100", paginate=True) or [],
                     gh.api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True) or [],
                     gh.api(f"repos/{repo}/pulls/{number}/comments?per_page=100", paginate=True) or [])
@@ -158,10 +158,14 @@ def chunks(items: list, size: int) -> list[list]:
 class PullReader:
     """The pull requests `numbers` of `repo`, read `batch` at a time by GraphQL when it is created (0:
     none), and the rest by REST when asked for (`get`): those with more than a page of anything, and
-    those of a batch whose query failed. `queries` and `rest_reads` count what it did."""
+    those of a batch whose query failed. `queries` and `rest_reads` count what it did. `heads`: the
+    pull request alone (`PullData.pull`: head, state, labels) of every node a query returned with all
+    its labels, complete or not, and of each pull request `current` read by REST."""
 
     def __init__(self, gh, repo: str, numbers, batch: int):
         self.gh, self.repo, self.found, self.queries, self.rest_reads = gh, repo, {}, 0, 0
+        self.heads: dict[int, dict] = {}
+        self.by_rest: set[int] = set()        # the pull requests of `heads` read by REST (`pulls/N`)
         wanted = sorted({int(n) for n in numbers})
         if batch <= 0 or not wanted or not hasattr(gh, "graphql"):
             return
@@ -175,15 +179,35 @@ class PullReader:
             nodes = (data or {}).get("repository") or {}
             for n in chunk:
                 node = nodes.get(f"p{n}")
-                if node and complete(node):
-                    self.found[n] = from_node(node)
+                if not isinstance(node, dict) or not node:
+                    continue
+                got = from_node(node)
+                if not _more(node.get("labels")):
+                    self.heads[n] = got.pull
+                if complete(node):
+                    self.found[n] = got
+
+    def current(self, number: int) -> dict:
+        """The pull request alone, as `pulls/N` gives its head, state and labels, read after this reader
+        was created: the batch's node, complete or not, when it gave every label; else one REST read
+        (`pulls/N`), which `get` then uses. Raises `GHError` when REST does not answer."""
+        number = int(number)
+        if number in self.found:
+            return self.found[number].pull
+        if number not in self.heads:
+            self.rest_reads += 1
+            self.heads[number] = self.gh.api(f"repos/{self.repo}/pulls/{number}") or {}
+            self.by_rest.add(number)
+        return self.heads[number]
 
     def get(self, number: int) -> PullData:
-        """Everything of the pull request: the batch's, else its four REST reads."""
+        """Everything of the pull request: the batch's, else its four REST reads (three when `current`
+        read `pulls/N` already)."""
         number = int(number)
         if number not in self.found:
-            self.rest_reads += 1
-            self.found[number] = rest(self.gh, self.repo, number)
+            if number not in self.by_rest:
+                self.rest_reads += 1
+            self.found[number] = rest(self.gh, self.repo, number, self.heads[number] if number in self.by_rest else None)
         return self.found[number]
 
     def pull(self, number: int) -> dict:

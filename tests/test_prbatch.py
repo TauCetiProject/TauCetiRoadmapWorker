@@ -253,16 +253,17 @@ def test_the_label_rule_reads_the_verdicts_it_needs_in_one_query(monkeypatch):
             self.raw_reads += 1
             return super().raw_file(repo, path, ref)
     nodes = [node(10 + n, H1, paths=(f"TauCetiRoadmap/Foo{n}/README.md",)) for n in range(3)]
-    gh = VerdictGH(nodes, files=files)
+    gh = VerdictGH(nodes, files=files, rest_pulls=True)
     cfg = example_config()
     cfg.prreview.enabled = True
+    cfg.prreview.text_per_run = 0             # (the checks of the texts read the verdicts again: their own tests)
     out = intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), operator="bot",
                                                  dry_run=False))
     assert [line for line in out if "ai-found-no-errors added" in line] == [
         f"#{10 + n}: ai-found-no-errors added (the AI review of {H1[:7]} accepts it)" for n in range(3)]
     assert (gh.blob_queries, gh.raw_reads) == (1, 0)
     cfg.board.graphql_batch = 0
-    gh = VerdictGH(nodes, files=files)
+    gh = VerdictGH(nodes, files=files, rest_pulls=True)
     intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(jobs)), operator="bot", dry_run=False))
     assert (gh.blob_queries, gh.raw_reads) == (0, 3)
     # With `[prreview] tags_only`: nothing more here, since every folder has a review of the present head and so
@@ -273,7 +274,7 @@ def test_the_label_rule_reads_the_verdicts_it_needs_in_one_query(monkeypatch):
     cfg.prreview.tags_only = True
     for batch, reviewed, counts in ((15, jobs, (1, 0)), (0, jobs, (0, 3)), (15, [], (1, 0)), (0, [], (1, 0))):
         cfg.board.graphql_batch = batch
-        gh = VerdictGH(nodes, files=files)
+        gh = VerdictGH(nodes, files=files, rest_pulls=True)
         intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=FakeBoard(jobs=list(reviewed)), operator="bot",
                                                dry_run=False))
         assert (gh.blob_queries, gh.raw_reads) == counts, (batch, len(reviewed))

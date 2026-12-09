@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import depgraph, sections, sectiontags
+from . import additions, depgraph, sections, sectiontags
 from .board import NAME_RE
 
 
@@ -959,6 +959,16 @@ def scan_layer_ids(readme: str) -> list[Hit]:
             for lid, _title, line in readme_layers(readme) if not _BARE_LAYER_ID.match(lid)]
 
 
+def lean_text_hits(lean: str, statement_hygiene: bool = True) -> dict[str, list[Hit]]:
+    """The text checks of `scan_folder` that read a `Suggested.lean` alone, by their count's name: what a
+    supplier's file, changed by a supplier addition (`additions.lean_gate_problems`), is held to too."""
+    return {"set_option": scan_set_option(lean), "sorry-data": scan_sorry_data(lean),
+            "sorry-examples": scan_sorry_examples(lean), "residue": scan_lean_residue(lean),
+            "private-paths": scan_private_paths(lean),
+            "statement-hygiene": scan_lean_statement_hygiene(lean) if statement_hygiene else [],
+            "empty-sections": empty_lean_sections(lean)}
+
+
 # --- mechanical README/Lean agreement (mech_check.py) ----------------------------------------------
 
 TARGET_HEADING = re.compile(r"^\*\*([A-Z][^*\n]{2,150})\*\*", re.MULTILINE)
@@ -1177,6 +1187,9 @@ class GateResult:
     counts: dict[str, int] = field(default_factory=dict)
     details: dict[str, list] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # The other roadmap folders (relative to the active directory) whose change is a supplier addition
+    # (`[roadmap] supplier_gaps = "add"`): no outside-folder hit; the lanes and the review read them here.
+    additions: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -1195,8 +1208,11 @@ class GateResult:
         return f"gate {self.name}: " + " ".join(f"{k}={v}" for k, v in self.counts.items()) + (" OK" if self.ok else " FAIL")
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "ok": self.ok, "counts": self.counts, "notes": self.notes,
-                "details": {k: [h.__dict__ if isinstance(h, Hit) else h for h in v] for k, v in self.details.items()}}
+        out = {"name": self.name, "ok": self.ok, "counts": self.counts, "notes": self.notes,
+               "details": {k: [h.__dict__ if isinstance(h, Hit) else h for h in v] for k, v in self.details.items()}}
+        if self.additions:
+            out["additions"] = list(self.additions)
+        return out
 
 
 ROADMAP_FILES = ("README.md", "Suggested.lean", "metadata.toml")     # `[gates] roadmap_files` by default
@@ -1235,6 +1251,19 @@ class GateOptions:
     # on when that is not the gate's `base` (a repair diffs against the head it repaired).
     section_check: bool = True
     sections_base: str = ""
+    # `[roadmap] supplier_gaps`. Under "add" the gate counts the supplier gaps the README has and
+    # `base_readme` (the README before the change; None: not known, no count) did not (`gaps`), and a
+    # supplier addition to another roadmap's folder is no outside-folder hit (`additions.supplier_addition`).
+    supplier_gaps: str = "contract"
+    base_readme: str | None = None
+    # Under "add", the other roadmap folders (relative to the active directory) a pull request carries that are
+    # held to the additive rule instead of being allowed (the pull-request review of a pull request the worker
+    # ported): each that is on the merge base is a supplier addition for `addition_consumer` ('' : the roadmap
+    # checked), read since the merge base of `addition_base` ('' : `base`) with HEAD, or a hit naming the line;
+    # one that is not on it (a new roadmap) stays allowed.
+    carried_folders: list[str] = field(default_factory=list)
+    addition_base: str = ""
+    addition_consumer: str = ""
 
     @classmethod
     def from_config(cls, cfg, order=None, siblings=None, dropped=None, tauceti=None, merged=None,
@@ -1249,7 +1278,8 @@ class GateOptions:
                    merged=set(merged or ()),
                    statement_hygiene=cfg.prreview.statement_hygiene,
                    open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request,
-                   section_check=g.require_section_check)
+                   section_check=g.require_section_check,
+                   supplier_gaps=getattr(cfg.roadmap, "supplier_gaps", "contract"))
 
 
 def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateResult:
@@ -1294,6 +1324,12 @@ def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateRes
             problems += depgraph.open_cycles(name, readme, opts.open_readmes, opts.merged, opts.pull_request,
                                              set(opts.main_extended))
         r.add("depcheck", problems)
+    if opts.supplier_gaps == "add" and opts.base_readme is not None:
+        introduced, inherited = additions.new_gaps(opts.base_readme, readme)
+        r.add("gaps", [Hit(g.line, f"a supplier gap this change introduces: {g.text}") for g in introduced])
+        note = additions.inherited_note(inherited)
+        if note:
+            r.notes.append(note)
     return r
 
 
@@ -1383,6 +1419,12 @@ GATE_RULES = {
                 "the citation this README makes and state the item here, in this roadmap's own words (the special "
                 "case stays where it is: an acyclic merge order comes before citing the more general form), and "
                 "never ask another pull request to change",
+    "gaps": "a roadmap leaves no supplier gap: no `gap:<slug>`, no `What <Supplier> must provide` line and no entry "
+            "of a gap subsection under `## Exact supplier contracts` that the README before this change did not "
+            "have; a statement the supplier does not state is added to the supplier in the same pull request, as a "
+            "new section at the end of one of its layers (with its signature in the supplier's `Suggested.lean` when "
+            "its sections carry them), and cited `<Supplier> §<id>`, or stated here when it is special to this "
+            "roadmap; gaps already on main are a note, never counted",
 }
 
 
@@ -1410,6 +1452,7 @@ RULE_KINDS = {
     "missing-files": SUBSTANCE,         # no README or no Suggested.lean: nothing to review
     "source-material": SUBSTANCE,       # copied sources: a licence matter
     "git": SUBSTANCE,                   # nothing compared: the comparison is unverified
+    "gaps": SUBSTANCE,                  # a dependency written as if supplied that no roadmap states
     "latex": FORMAT,
     "tex": FORMAT,
     "prnum": FORMAT,
@@ -1555,16 +1598,35 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
         opts = _replace(opts, tauceti_sources=tauceti_sources(root))
     if opts.mathlib_sources is None:
         opts = _replace(opts, mathlib_sources=mathlib_sources(root))
+    adding = opts.supplier_gaps == "add"
+    if adding and base and opts.base_readme is None:
+        # The README before the change: on the merge base with `base` ('' for a roadmap new there).
+        try:
+            at = _git(root, "merge-base", base, "HEAD").strip()
+            opts = _replace(opts, base_readme=base_readme(root, at, folder, opts.active_dir) or "")
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            pass                              # the git count below reports it
     r = scan_folder(name, readme_path.read_text(encoding="utf-8", errors="replace"), lean, opts)
     r.add("metadata", metadata_problems(root, opts.active_dir, folder))
     r.add("stray-files", stray_files(root, folder, opts.roadmap_files))
     material = tree_source_problems(root, folder)
+    suppliers: list[str] = []                  # the supplier folders whose Suggested.lean an addition changes
     try:
         r.add("dirty", [line for line in _git(root, "status", "--short").splitlines() if line.strip()])
         if base:
             mb = _git(root, "merge-base", base, "HEAD").strip()
             changed = [p for p in _git(root, "diff", "--name-only", mb, "HEAD").splitlines() if p.strip()]
-            r.add("outside-folder", outside_folder(changed, folder, opts.outside_folder_allow))
+            outside = outside_folder(changed, folder, opts.outside_folder_allow)
+            if adding:
+                at = _git(root, "merge-base", opts.addition_base, "HEAD").strip() if opts.addition_base else mb
+                prefix = opts.active_dir.strip("/") + "/"
+                new = {f for f in opts.carried_folders if file_at(root, at, f"{prefix}{f}/README.md") is None}
+                outside = [p for p in outside if not any(p.startswith(f"{prefix}{f}/") for f in new)]
+                outside, found = supplier_additions(root, at, outside, opts.active_dir, opts.addition_consumer or name,
+                                                    opts.merged or None)
+                r.additions = [a.folder for a in found]
+                suppliers = [a.folder for a in found if a.lean]
+            r.add("outside-folder", outside)
             for p in changed:
                 if not p.startswith(folder.rstrip("/") + "/") and (root / p).is_file():
                     material += source_material_problems(p, (root / p).read_bytes())
@@ -1574,8 +1636,11 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     if opts.section_check:
         record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base))
     if build_cmd:
-        built = build_problems(root, build_cmd.format(module=build_targets(root, opts.active_dir, opts.folder or name)),
-                               folder=folder)
+        modules = build_targets(root, opts.active_dir, opts.folder or name)
+        for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
+            modules += "".join(f" {m}" for m in build_targets(root, opts.active_dir, supplier).split()
+                               if m not in modules.split())
+        built = build_problems(root, build_cmd.format(module=modules), folder=folder)
         r.add("build", explain_build_problems(lean, built, opts.tauceti_sources, opts.mathlib_sources))
     return r
 
@@ -1591,6 +1656,62 @@ def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     if check.other:
         r.notes.append(f"section check, not blocking for a roadmap on main: {len(check.other)} line(s), "
                        + "; ".join(check.other[:5]))
+
+
+def base_readme(root: Path, commit: str, folder: str, active_dir: str) -> str | None:
+    """The roadmap's README at `commit`: at its folder's path, else, for a folder the change moves (into a
+    family, out of one), the README of the folder of the same name elsewhere under the active directory
+    there; None when the roadmap is new."""
+    found = file_at(root, commit, f"{folder}/README.md")
+    if found is not None:
+        return found
+    leaf, prefix = folder.rstrip("/").rsplit("/", 1)[-1], active_dir.strip("/") + "/"
+    out = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", commit, "--", prefix],
+                         capture_output=True, text=True, timeout=120)
+    paths = out.stdout.splitlines() if out.returncode == 0 else []
+    moved = sorted(p for p in paths if p.endswith(f"/{leaf}/README.md"))
+    return file_at(root, commit, moved[0]) if moved else None
+
+
+def file_at(root: Path, commit: str, path: str) -> str | None:
+    """The text of `path` at `commit` in the checkout `root`, None when it is not there."""
+    out = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{path}"], capture_output=True, text=True,
+                         timeout=120)
+    return out.stdout if out.returncode == 0 else None
+
+
+def supplier_additions(root: Path, base: str, outside: list[str], active_dir: str, name: str,
+                       roadmaps: set[str] | None = None) -> tuple[list[str], list[additions.Addition]]:
+    """The outside-folder paths that remain hits under `[roadmap] supplier_gaps = "add"`, and the supplier
+    additions among them: the paths are grouped by the roadmap folder under the active directory that
+    holds them, and a folder whose change from `base` to the checkout is a supplier addition for `name`
+    (`additions.supplier_addition`) is no hit. Every path of another folder stays a hit, with the first
+    reason it is not an addition (the line changed or removed, the unit misplaced, ...). `roadmaps`: the
+    roadmaps' names, when known (what tells a roadmap's name from a source's in the supplier's text)."""
+    prefix = active_dir.strip("/") + "/"
+    groups: dict[str, list[str]] = {}
+    for p in outside:
+        if p.startswith(prefix) and p.count("/") >= 2:
+            groups.setdefault(p[len(prefix):].rsplit("/", 1)[0], []).append(p)
+    hits, found = [p for p in outside if not any(p in g for g in groups.values())], []
+    for folder, paths in groups.items():
+        files = {p.rsplit("/", 1)[1] for p in paths}
+
+        def read(file: str) -> tuple[str | None, str | None]:
+            path = root / active_dir / folder / file
+            return (file_at(root, base, f"{prefix}{folder}/{file}"),
+                    path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None)
+        old_readme, new_readme = read("README.md")
+        old_lean, new_lean = read("Suggested.lean")
+        result = additions.supplier_addition(
+            name, old_readme, new_readme if new_readme is not None else "", old_lean, new_lean,
+            others=sorted(files - {"README.md", "Suggested.lean"}), folder=f"{prefix}{folder}", roadmaps=roadmaps)
+        if result.ok and result.units:
+            found.append(_replace(result, folder=folder))
+            continue
+        why = result.problems[0] if result.problems else "no new unit"
+        hits += [f"{p}: not a supplier addition ({why})" for p in paths]
+    return hits, found
 
 
 BUILD_TIMEOUT = 3600

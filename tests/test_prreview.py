@@ -401,10 +401,13 @@ class ContentGH:
     (commit, path) -> a file's text at that commit (`prbatch.blob_texts`), "unread": the query fails.
     `reviews` and `inline`: pull request -> its reviews and inline comments as REST gives them; a listed
     pull request's reviews and comments are read by the batch query (`prbatch.PullReader`) too. `bases`:
-    head -> its merge base with main (`prbatch.merge_bases`; `base_reads` counts the reads)."""
+    head -> its merge base with main (`prbatch.merge_bases`; `base_reads` counts the reads). `rest_pulls`: a
+    listed pull request is read alone by REST (`pulls/N`) too, as the listing has it (else only those of
+    `pulls` are)."""
 
     def __init__(self, nodes=(), pulls=None, files=None, refuse=False, tree=(), comments=None, unreadable=False,
-                 compares=None, trees=None, entries=None, blobs=None, reviews=None, inline=None, bases=None):
+                 compares=None, trees=None, entries=None, blobs=None, reviews=None, inline=None, bases=None,
+                 rest_pulls=False):
         self.nodes, self.pulls, self.files, self.refuse = list(nodes), dict(pulls or {}), dict(files or {}), refuse
         self.comments, self.unreadable = dict(comments or {}), unreadable   # pull request -> its issue comments
         self.reviews, self.inline, self.pull_queries = dict(reviews or {}), dict(inline or {}), 0
@@ -415,6 +418,7 @@ class ContentGH:
         self.entries, self.layout_queries = dict(entries or {}), 0
         self.blobs = blobs if blobs == "unread" else dict(blobs or {})
         self.bases, self.base_reads = dict(bases or {}), 0
+        self.number_queries, self.rest_pulls = 0, rest_pulls
 
     def tree_id(self, sha, path):
         return (self.trees or {}).get((sha, path), f"{sha[:8]}:{path}") if self.trees != "unread" else None
@@ -464,6 +468,14 @@ class ContentGH:
                 raise GHError("graphql: 502")
             return {"repository": {alias: {"oid": (self.trees or {}).get((sha, path), f"{sha[:8]}:{path}")}
                                    for alias, sha, path in asked}}
+        numbered = [int(n) for n in re.findall(r"p(\d+): pullRequest\(number: \1\) \{ state ", query)]
+        if numbered:                               # `openroadmaps.inventory` of some pull requests, by number
+            self.number_queries += 1
+            listed = {n["number"]: n for n in self.nodes}
+            return {"repository": {f"p{n}": {"state": "OPEN", **listed[n]} if n in listed
+                                   else {"number": n, "state": "OPEN" if self.pulls[n].get("state") == "open" else "CLOSED",
+                                         "files": {"totalCount": 0, "nodes": []}} if n in self.pulls else None
+                                   for n in numbered}}
         self.listings += 1
         return {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": self.nodes}}}
 
@@ -471,6 +483,11 @@ class ContentGH:
         m = re.fullmatch(r"repos/[^/]+/[^/]+/pulls/(\d+)", path)
         if m and int(m.group(1)) in self.pulls:
             return self.pulls[int(m.group(1))]
+        listed = {n["number"]: n for n in self.nodes} if self.rest_pulls else {}
+        if m and int(m.group(1)) in listed:        # a listed pull request alone, as REST gives it
+            n = listed[int(m.group(1))]
+            return {"number": n["number"], "state": "open", "draft": n["isDraft"], "head": {"sha": n["headRefOid"]},
+                    "user": n["author"], "labels": [{"name": x["name"]} for x in n["labels"]["nodes"]]}
         m = re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/comments\?per_page=100", path)
         if m and not self.unreadable:
             return list(self.comments.get(int(m.group(1)), []))
@@ -1303,11 +1320,11 @@ def test_the_re_review_of_a_head_a_worker_repaired_is_left_to_another_worker(tmp
     # A head no reply records (the author pushed it) names no worker; a first review reads no comments.
     _out, fake = sync(ContentGH([node(12, H3)], comments={12: [reply]}), [done])
     assert "not_worker" not in fake.created[0][0].inputs
-    _out, fake = sync(ContentGH([node(12, H2)], unreadable=True))
+    _out, fake = sync(ContentGH([node(12, H2)], unreadable=True, rest_pulls=True))
     assert fake.created[0][0].inputs == {"pr": 12, "head": H2, "owner": "carol", "name": "Foo", "folder": "Foo",
                                          "rereview": False}
     # Comments that cannot be read leave the re-review to the next run.
-    out, fake = sync(ContentGH([node(12, H2)], unreadable=True), [done])
+    out, fake = sync(ContentGH([node(12, H2)], unreadable=True, rest_pulls=True), [done])
     assert fake.created == [] and out[0].startswith("#12: not filed this run (its comments could not be read")
 
 
@@ -2118,7 +2135,8 @@ def test_a_review_nobody_took_is_superseded_when_the_head_moves_or_the_pull_requ
     stale, gone = review_job(41, 1, 12, H1, "available"), review_job(42, 1, 13, H1, "available", name="Bar")
     gh = ContentGH([node(12, H2)], pulls={13: {"number": 13, "state": "closed", "head": {"sha": H1}}})
     out, fake = sync(gh, [stale, gone])
-    assert out == ["#12: PRREVIEW-Foo~1 superseded", "#13: PRREVIEW-Bar~1 superseded", "#12: PRREVIEW-Foo~2 created"]
+    # (the rounds of a pull request the listing does not show are closed after those of the listed ones)
+    assert out == ["#12: PRREVIEW-Foo~1 superseded", "#12: PRREVIEW-Foo~2 created", "#13: PRREVIEW-Bar~1 superseded"]
     assert fake.states == [("PRREVIEW-Foo~1", "done"), ("PRREVIEW-Bar~1", "done")]
     assert fake.posted[0] == (41, f"Superseded: #12 is at {H2[:7]}. This review is no longer needed; closed by the board.")
     assert fake.posted[1][1].startswith("Closed: #13 is closed.")

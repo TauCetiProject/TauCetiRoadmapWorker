@@ -10,8 +10,9 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import gates, sections
+from .. import additions, gates, sections
 from ..board import Job
+from ..config import gap_mode
 from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
                    open_cycle_inputs, repair_order_file, scan_problems, sibling_readmes)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
@@ -20,15 +21,18 @@ from .design import manifest_problems
 PACKAGE_FILES = ("README.md", "Suggested.lean", "metadata.toml", "sources.toml")
 
 
-def package_scan(ctx: Context, ws: Workspace, name: str, pkg: Path) -> list[str]:
+def package_scan(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str = "") -> list[str]:
     """Every text gate on a package folder (no git, no build), plus the sources manifest."""
-    return package_gate(ctx, ws, name, pkg)[0]
+    return package_gate(ctx, ws, name, pkg, mode)[0]
 
 
-def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path) -> tuple[list[str], gates.GateResult | None]:
+def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
+                 mode: str = "") -> tuple[list[str], gates.GateResult | None]:
     """`package_scan`'s problems, and the text gates' result behind them (every hit; None when the
     README or Suggested.lean is missing, so nothing could be scanned). A missing metadata.toml or
-    sources.toml is a problem of its own; the text gates still run."""
+    sources.toml is a problem of its own; the text gates still run. `mode`: the `[roadmap] supplier_gaps`
+    mode the lane holds the package to ('' : the configuration's); under "contract" every gap the README
+    names is declared in the plan (`gap_reference_problems`)."""
     missing = [f for f in PACKAGE_FILES if not (pkg / f).is_file()]
     if "README.md" in missing or "Suggested.lean" in missing:
         return [f"missing {', '.join(missing)}"], None
@@ -52,6 +56,8 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path) -> tuple[lis
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
         problems += manifest_problems(ctx, pkg / "sources.toml")
+    if (mode or gap_mode(ctx.cfg)) == "add":      # a gap is refused outright (`addition_problems`), declared or not
+        return problems, result
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
 
 
@@ -80,6 +86,40 @@ def gap_reference_problems(readme: str, plan_path: Path) -> list[str]:
     named = {m.rstrip(".") for m in GAP_REF.findall(readme)}
     return [f"README names gap:{slug}, which design/plan.json `gaps` does not declare (add the entry there, with "
             "`needs`, `supplier` and `section`)" for slug in sorted(named - declared)]
+
+
+def addition_problems(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str = "") -> list[str]:
+    """Under `[roadmap] supplier_gaps = "add"` (or `mode`, the lane's): the package leaves no gap, realises
+    every `gaps` entry of the accepted plan as a supplier addition or a section of its own, and each addition
+    it records applies as one to the supplier on main (`additions.package_problems`)."""
+    if (mode or gap_mode(ctx.cfg)) != "add":
+        return []
+    try:
+        plan = json.loads((pkg / "design" / "plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = None
+    return additions.package_problems(pkg, name, plan if isinstance(plan, dict) else None,
+                                      ws.content / ctx.cfg.roadmap.active_dir)
+
+
+def addition_elaboration_problems(ctx: Context, ws: Workspace, pkg: Path, name: str = "", mode: str = "") -> list[str]:
+    """Each supplier `Suggested.lean` the package's additions change (`additions.apply_package`, against the
+    supplier on main), elaborated as the package's own is (`elaboration_problems`), from a copy in the
+    workspace's scratch folder."""
+    if (mode or gap_mode(ctx.cfg)) != "add" or not (pkg / additions.RECORDS).is_file():
+        return []
+    carried, problems = additions.apply_package(pkg, name or pkg.name, ws.content / ctx.cfg.roadmap.active_dir)
+    if problems:
+        return []                  # the package check reports them
+    out = []
+    for c in carried.values():
+        if c.lean is None or c.lean == c.old_lean:
+            continue
+        copy = ws.scratch / additions.FOLDER / c.folder / "Suggested.lean"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(c.lean, encoding="utf-8")
+        out += [f"{c.supplier} (supplier addition): {p}" for p in elaboration_problems(ctx, ws, copy, name=c.folder)]
+    return out
 
 
 NOT_ELABORATED = "Suggested.lean: not elaborated — "
@@ -200,7 +240,7 @@ def targeted_build(ctx: Context, ws: Workspace, lean: Path, where: Path, name: s
     path for the build's duration, under the pin's lock (one build into the shared packages at a
     time), the disk guard and a timeout. Returns (problems, how it went)."""
     cfg = ctx.cfg
-    command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name}.Suggested")
+    command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name.replace('/', '.')}.Suggested")
     free = free_gb(ctx.state)
     if free is not None and free < MIN_FREE_GB_BUILD:
         return [NOT_ELABORATED + f"only {free:.0f} GB free on the state directory's disk; the targeted build that a "
@@ -257,9 +297,12 @@ class PackageLane(Lane):
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         problems = super().check(job, ctx, ws)
         pkg = ws.package(ctx.cfg, job.name)
-        problems += package_scan(ctx, ws, job.name, pkg)
+        problems += package_scan(ctx, ws, job.name, pkg)       # the package is in the configuration's mode
+        problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
+        if not problems:
+            problems += addition_elaboration_problems(ctx, ws, pkg, job.name, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += padding_problems(ctx, ws, pkg / "Suggested.lean")
         return problems

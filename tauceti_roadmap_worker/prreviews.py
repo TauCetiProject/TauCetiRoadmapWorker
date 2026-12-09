@@ -79,6 +79,7 @@ class Parsed:
     worker: dict = field(default_factory=dict)                      # the posting worker's marker, if any
     conditional: list[str] = field(default_factory=list)            # gaps an acceptance is conditional on
     evidence: int = 0                                               # rows of its adversarial tables
+    mode: str = "contract"          # the `[roadmap] supplier_gaps` mode it was written in, once the board read it
 
     @property
     def blocking(self) -> int:
@@ -230,7 +231,8 @@ EVIDENCE = ("the report has no adversarial table with computed values: an accept
             "on each side, result, change), one row per statement, with the values")
 
 
-def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None) -> list[str]:
+def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None, *, adding: bool = False,
+                      cites: list | None = None, body: str = "") -> list[str]:
     """Why a review or red-team pass does not count for `job` ([] when it does): the contract the
     review and red-team lanes hold a worker's report to, which the board applies to every comment,
     whichever route it came by, and a lane to the comment it is about to post.
@@ -244,7 +246,11 @@ def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None
     (`claims.family`), and one that requires a model, a pass whose worker marker names that model.
     A comment without a marker is trusted only from a listed login or the board's bot
     (`boardpr.trusted`): the name it signs with (`chatgpt`, `claude`, ...) is that login's
-    attestation of the family that ran, and its model is not checked."""
+    attestation of the family that ran, and its model is not checked.
+
+    `adding` (`[roadmap] supplier_gaps = "add"`): no acceptance is conditional on gaps, and when `cites`
+    lists the changed sections that cite another roadmap (`additions.citing_units`), the comment `body`
+    carries the table of supplier citations, with a row for each citation (`additions.table_problems`)."""
     problems = []
     unrated = [f for f, severity in parsed.findings if not severity]
     if unrated:
@@ -257,9 +263,15 @@ def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None
         problems.append(EVIDENCE)
     elif not parsed.evidence and parsed.kind == "redteam" and not parsed.findings:
         problems.append(EVIDENCE.replace("an acceptance", "a pass with no finding"))
-    if parsed.verdict == "accepted" and declared is not None and set(parsed.conditional) - declared:
+    if adding and parsed.conditional:
+        problems.append("it is conditional on gaps, and no acceptance is (a roadmap leaves no gap: a statement a "
+                        "supplier lacks is added to the supplier, or it is a finding)")
+    elif parsed.verdict == "accepted" and declared is not None and set(parsed.conditional) - declared:
         problems.append("it is conditional on gaps the plan at this head does not declare: "
                         + ", ".join(f"`{g}`" for g in sorted(set(parsed.conditional) - declared)))
+    if adding and cites and parsed.kind in ("review", "redteam"):
+        from .additions import table_problems
+        problems += table_problems(body, cites)
     if parsed.kind == "redteam" and job.requires_agent:
         agent, model = parsed.provenance
         if claims.family(agent) != claims.family(job.requires_agent):
@@ -1000,8 +1012,13 @@ def posted_from_report(report: str) -> Posted:
 
 # --- plain language: what a posted remark may not contain -------------------------------------------------
 
-def _rule_ids() -> re.Pattern:
-    keys = [k for k in gates.RULE_KINDS if k != "set_option"]
+# Checks a pull request is held to only under `[roadmap] supplier_gaps = "add"`: under "contract" their labels are
+# words a review may use (the design's "`gaps`" list).
+ADD_MODE_RULES = ("gaps",)
+
+
+def _rule_ids(adding: bool = False) -> re.Pattern:
+    keys = [k for k in gates.RULE_KINDS if k != "set_option" and (adding or k not in ADD_MODE_RULES)]
     hyphenated = [k for k in keys if "-" in k] + ["prnum", "depcheck"]
     return re.compile(r"`(?:" + "|".join(map(re.escape, keys)) + r")`"
                       r"|(?<![\w-])(?:" + "|".join(map(re.escape, hyphenated)) + r")(?![\w-])"
@@ -1016,12 +1033,13 @@ PRIVATE_FILE = re.compile(
 JOB_ID = re.compile(r"\b(?:PRREVIEW|GATE|REV|RT|FIX|PORT|PKG|DESIGN|TARGET|ERRATA)-[A-Z][\w~-]*")
 
 
-def plain_language_problems(report: str) -> list[str]:
+def plain_language_problems(report: str, adding: bool = False) -> list[str]:
     """What a pull-request review's report would post that names a check's label (`prnum`,
     `readme-ids-missing`, "gate: residue"), a file or folder of the worker (its check report, a
     scratch file, the brief, the job folder), a job id or a local path: each a problem asking for the
     sentence instead. Only what is posted is read (`posted_from_report`); the verified-sound evidence
-    stays in the report and may name what it likes."""
+    stays in the report and may name what it likes. The label `gaps` counts only with `adding` (a review
+    held to `[roadmap] supplier_gaps = "add"`, the mode in which that check runs)."""
     p = posted_from_report(report)
     parts = [("the summary", p.summary)]
     report_ids = report_finding_ids(report)
@@ -1029,7 +1047,7 @@ def plain_language_problems(report: str) -> list[str]:
               for k, f in enumerate(p.findings)]
     parts += [(r.id, "\n".join([r.title, *r.body])) for r in (*p.corrections, *p.notes)]
     parts += [(f"`## {h}`", text) for h, text in p.sections] + [("the line on checks set aside", x) for x in p.loose]
-    rule_id, out = _rule_ids(), []
+    rule_id, out = _rule_ids(adding), []
     for label, text in parts:
         for pattern, what in ((rule_id, "the label of an automatic check"),
                               (PRIVATE_FILE, "a file or folder of the worker, or a local path"), (JOB_ID, "a job id")):

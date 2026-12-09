@@ -91,6 +91,8 @@ out. Then `## Instances` (one line per statement: the instances tried and the re
 
 <!-- include: sections/remarks.md -->
 
+<!-- include when add: sections/gaps-and-order.md -->
+
 <!-- include: sections/adversarial.md -->
 
 <!-- include: sections/record.md -->

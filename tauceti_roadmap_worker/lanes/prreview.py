@@ -58,9 +58,10 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import (board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies, sectiontags, sources,
-               summary)
+from .. import (additions, board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies,
+               sectiontags, sources, summary)
 from ..board import Job
+from ..config import STAMP, adds_to_suppliers, gap_mode, stamp, stamped
 from ..depgraph import read_order
 from ..gh import GHError, transient
 from .base import (
@@ -75,9 +76,11 @@ from .base import (
     LaneError,
     Workspace,
     board_reports,
+    citable_names,
     dropped_names,
     elaborate_line,
     fetch_pr_base,
+    gate_mode_args,
     gate_order_file,
     kept_commit,
     library_description,
@@ -88,9 +91,12 @@ from .base import (
     open_roadmap_prs,
     owe,
     owes,
+    port_marker,
+    ported_by_worker,
     pr_answerers,
     pr_base,
     pr_head,
+    pr_mode,
     read_pending,
     repair_order_file,
     roadmap_readmes,
@@ -182,11 +188,11 @@ def folder_leans(folder: Path) -> list[Path]:
     return [suggested, *extra]
 
 
-def prreview_verdict_problems(data, job: Job) -> list[str]:
+def prreview_verdict_problems(data, job: Job, adding: bool = False) -> list[str]:
     """Why a pull-request review's verdict record is not one the board takes: the review verdict's
-    rules (`review.verdict_problems`), and the pull request, head and roadmap folder the job names (a
-    job without a `folder` input names no folder)."""
-    problems = verdict_problems(data, job.id)
+    rules (`review.verdict_problems`, with `adding` under `[roadmap] supplier_gaps = "add"`), and the pull
+    request, head and roadmap folder the job names (a job without a `folder` input names no folder)."""
+    problems = verdict_problems(data, job.id, adding=adding)
     review = data.get("review") if isinstance(data, dict) else None
     if not isinstance(review, dict):
         return problems
@@ -263,6 +269,9 @@ upward supplier, or a blocking line of the section check, is always a finding wh
 file: say what the rule is and why it matters here."""
 
 
+INHERITED_GAPS = re.compile(r"^\d+ supplier gaps? inherited from main: ")
+
+
 def gate_document(result: gates.GateResult | None, head: str) -> str:
     """The worker's automatic checks at the head reviewed, for the agent: every failing check under the
     plain description of what it protects (`gates.GATE_RULES`), whether it is about substance or about
@@ -272,9 +281,17 @@ def gate_document(result: gates.GateResult | None, head: str) -> str:
         return f"# The worker's automatic checks at {head[:7]}\n\nNot run (a dry run).\n"
     lines = [f"# The worker's automatic checks at {head[:7]} (data)", ""]
     failing = [k for k, v in result.counts.items() if v]
+    inherited = [n for n in result.notes if INHERITED_GAPS.match(n)]
+    plain = [n for n in result.notes if n not in inherited]
     # Notes are reported, never failures (a bare `import Mathlib`), and never become a remark of the review.
     notes = (["## Notes (no check failed for them; neither a finding nor a format note of the review)", "",
-              *(f"- {n}" for n in result.notes), ""] if result.notes else [])
+              *(f"- {n}" for n in plain), ""] if plain else [])
+    # Under `[roadmap] supplier_gaps = "add"`: the gaps the roadmap had on main already, which the review lists
+    # once as a remark (not blocking), and the other roadmaps' folders the pull request adds to.
+    notes += (["## Supplier gaps inherited from main (one remark of the review, not blocking: offer the same repair "
+               "as for a new gap)", "", *(f"- {n}" for n in inherited), ""] if inherited else [])
+    notes += (["## Supplier additions (other roadmaps' folders this pull request adds to; each is reviewed as an "
+               "addition)", "", *(f"- `{f}/`" for f in result.additions), ""] if result.additions else [])
     if not failing:
         return "\n".join(lines + ["Every check passed.", "", *notes]).rstrip() + "\n"
     lines += [GATE_PREAMBLE, ""] + notes
@@ -470,6 +487,8 @@ def review_mode(job: Job, cfg, extra: dict) -> str:
     small = lines is not None and lines <= cfg.prreview.small_change_lines
     if job.inputs.get("rereview") and small and extra.get("previous_report"):
         return "incremental"
+    if extra.get("addition") and extra.get("base_lines") is not None:
+        return "change"                # a supplier addition: its added sections are reviewed, not the supplier
     if cfg.prreview.review_changes_of_merged and extra.get("on_base") and extra.get("base_lines") is not None:
         return "change"
     return "full"
@@ -570,6 +589,16 @@ lines, set out in `{changes}`: the summary, the diff and the files changed outsi
 Every deliverable below is the same as in a full review."""
 
 
+ADDITION = """
+
+**This change is a supplier addition.** The pull request adds {ids} to this roadmap, which another roadmap \
+of the pull request cites, and changes nothing else in the folder (the worker checked that the old text \
+stands line for line). Review the added sections only, as the section on supplier additions says: each \
+belongs to this roadmap and to the layer it ends; it is stated in this roadmap's generality, not shaped by \
+one consumer; it is not already stated here, in another roadmap, in Mathlib or in Tau Ceti; it is precise \
+and sourced; the numbering of the existing units is untouched; its signature elaborates."""
+
+
 TEXT_ROUND = """
 
 **The files are unchanged; the title and description were rewritten.** The previous review of `{since}` \
@@ -619,9 +648,13 @@ def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
                  + (" First check finding by finding whether this head repairs the previous review's findings (quote "
                     "the passage; repaired, partly or not); one not repaired that lies in untouched text the change "
                     "does not affect is a remark of step 2. Then review the change as below." if previous else ""))
-        return CHANGE.format(base=extra.get("base_ref") or cfg.project.branch, lines=extra.get("base_lines"),
+        text = CHANGE.format(base=extra.get("base_ref") or cfg.project.branch, lines=extra.get("base_lines"),
                              merge_base=str(extra.get("merge_base") or "")[:7], changes=changes, previous=first,
                              untouched=UNTOUCHED)
+        if extra.get("addition"):
+            text += ADDITION.format(ids=", ".join(f"§{i}" if re.search(r"\d", i) and " " not in i else f"`{i}`"
+                                                  for i in extra["addition"]))
+        return text
     text = "**A full review.**"
     if why:
         text += f" This re-review of a repaired head is not incremental: {why}."
@@ -1342,16 +1375,21 @@ def merged_prose(base: str, ours: str, theirs: str) -> str | None:
     return merged if merged and merged.strip() and PARAGRAPH_MARK not in merged else None
 
 
-def save_gate(path: Path, head: str, result: gates.GateResult, section_check: bool) -> None:
-    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`)."""
+def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "contract", *,
+              section_check: bool) -> None:
+    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`)
+    and the `[roadmap] supplier_gaps` mode it was made in (`config.stamp`)."""
     data = {"head": head, "name": result.name, "counts": result.counts, "notes": result.notes,
             "section_check": section_check,
             "details": {k: [f"line {h.line}: {h.text}" if getattr(h, "line", 0) else str(getattr(h, "text", h))
-                            for h in v] for k, v in result.details.items()}}
+                            for h in v] for k, v in result.details.items()}, **stamp(mode)}
+    if result.additions:
+        data["additions"] = list(result.additions)
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateResult | None:
+def load_gate(path: Path, head: str, mode: str = "contract",
+              section_check: bool = False) -> gates.GateResult | None:
     """The gate result an earlier attempt of the job recorded at `head`, or None. With `section_check`,
     only a result whose gate ran the section check: one kept while `[gates] require_section_check` was
     off, or in a record that does not say, is None. A record made by another version of the gate may
@@ -1359,7 +1397,8 @@ def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateR
     and the record's `imports` count is zero too, those keys are dropped and the record is kept (its `ok`
     is that of the counts kept). It is set aside (None) when such a check failed, or when `imports`
     failed beside one (that count may be the other version's rule): the review's gate then runs again,
-    and a repair's record is incomplete."""
+    and a repair's record is incomplete. A record made in another `[roadmap] supplier_gaps` mode than
+    `mode` (its stamp, `config.stamped`; none: "contract") is set aside too."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1368,13 +1407,15 @@ def load_gate(path: Path, head: str, section_check: bool = False) -> gates.GateR
         return None
     if section_check and data.get("section_check") is not True:
         return None
+    if stamped(data) != mode:
+        return None
     removed = {k for k in data["counts"] if k not in gates.GATE_RULES}
     if removed and (any(data["counts"][k] for k in removed) or data["counts"].get("imports")):
         return None
     return gates.GateResult(str(data.get("name", "")),
                             counts={k: v for k, v in data["counts"].items() if k not in removed},
                             details={k: list(v) for k, v in (data.get("details") or {}).items() if k not in removed},
-                            notes=list(data.get("notes") or []))
+                            notes=list(data.get("notes") or []), additions=list(data.get("additions") or []))
 
 
 class PRReviewLane(Lane):
@@ -1383,6 +1424,12 @@ class PRReviewLane(Lane):
 
     def records_author(self, job: Job) -> bool:
         return False
+
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The mode the pull request's port fixed (`base.pr_mode`, read from the pull request in `prepare`):
+        "contract" for one the worker's port opened from a package accepted under "contract"; the
+        configuration's for every other."""
+        return ws.extra.get("pr_mode") or gap_mode(ctx.cfg)
 
     def eligible(self, job: Job, ctx: Context) -> str:
         reason = super().eligible(job, ctx)
@@ -1467,13 +1514,17 @@ class PRReviewLane(Lane):
         ws.extra["pr_text"] = str(ws.scratch / PULL_REQUEST_TEXT)
         ws.extra["pr_prose"] = description_prose(data.get("body") or "")
         ws.extra["pr_body"] = data.get("body") or ""
+        if adds_to_suppliers(cfg):
+            ws.extra["pr_mode"] = pr_mode(cfg, data, ctx.operator)
+            if ported_by_worker(cfg, data, ctx.operator):
+                ws.extra["ported"] = str((port_marker(data.get("body") or "") or {}).get("roadmap") or "")
         ws.extra["description_limit"] = description_limit(data.get("body") or "")
         ws.extra["pr_summary"] = summary.block_kind(data.get("body") or "")
         ws.extra["pr_text_digest"] = summary.text_digest(data.get("title") or "", data.get("body") or "")
         self.write_changes(job, ctx, ws)
         ws.extra["previous_report"] = self.previous_report(job, ctx, ws)
         ws.extra["deferred"] = self.previous_deferred(job, ctx)
-        against, why = self.change_against_base(job, ctx, ws, base)
+        against, why = self.review_against_base(job, ctx, ws, base)
         ws.extra["mode"] = review_mode(job, cfg, ws.extra)
         if ws.extra["mode"] == "change":      # the change since the merge base, in place of one since a previous head
             (ws.scratch / CHANGES).write_text(against, encoding="utf-8")
@@ -1530,6 +1581,40 @@ class PRReviewLane(Lane):
             return "", f"{folder}/ not compared with {base}: " + scrub_paths(reason, ctx.state, Path.home())[:200]
         ws.extra["base_lines"] = lines
         return (text, "") if lines is not None else ("", f"the merge base {ws.extra['merge_base'][:7]} cannot be read")
+
+    def review_against_base(self, job: Job, ctx: Context, ws: Workspace, base: str) -> tuple[str, str]:
+        """The change of the folder reviewed since its merge base with `base` that a review of the change
+        reads (`change_against_base`), and under `[roadmap] supplier_gaps = "add"` a supplier addition's
+        change in its place (`addition_against_base`). Returns (the change set's document, why there is none)."""
+        against, why = self.change_against_base(job, ctx, ws, base)
+        if self.adding(job, ctx, ws):
+            against = self.addition_against_base(job, ctx, ws, base) or against
+        return against, why
+
+    def addition_against_base(self, job: Job, ctx: Context, ws: Workspace, base: str) -> str:
+        """Under `[roadmap] supplier_gaps = "add"`: when the folder reviewed is on the base and its change since
+        the merge base is a supplier addition (`additions.supplier_addition`), its new ids in
+        `ws.extra["addition"]`, with the merge base and the change's lines, and the change set's document
+        (which a review of the change reads); '' otherwise. A failure to read git leaves the review as it
+        was: it never fails the job."""
+        wt, head = ws.workdir, ws.extra["head"]
+        folder = f"{ctx.cfg.roadmap.active_dir}/{board.prreview_folder(job)}"
+        try:
+            mb = gitops.git(wt, "merge-base", base, head).strip()
+            if not mb:
+                return ""
+            changed = [p for p in gitops.git(wt, "diff", "--name-only", mb, head, "--", folder).splitlines() if p]
+            found = gates.supplier_additions(wt, mb, changed, ctx.cfg.roadmap.active_dir, "")[1] if changed else []
+            if not found:
+                return ""
+            text, lines = change_set(wt, mb, head, folder, ctx.cfg.prreview.diff_cap_lines, base_branch(ctx, ws))
+        except (gitops.GitError, OSError, subprocess.SubprocessError):
+            return ""
+        if lines is None:
+            return ""
+        ws.extra.update(addition=found[0].ids, on_base=True, merge_base=mb, base_lines=lines)
+        self.note(ws, f"review mode: a supplier addition ({', '.join(found[0].ids)}) since the merge base {mb[:7]}")
+        return text
 
     def previous_report(self, job: Job, ctx: Context, ws: Workspace) -> Path | None:
         """The previous review's report, fetched from the board's main into the scratch folder: that of
@@ -1625,13 +1710,14 @@ class PRReviewLane(Lane):
         if ctx.dry_run:
             return None
         head, record = ws.extra["head"], ws.job_dir / GATE_RECORD
-        result = load_gate(record, head, section_check=ctx.cfg.gates.require_section_check)
+        mode = self.gap_mode(job, ctx, ws)
+        result = load_gate(record, head, mode, section_check=ctx.cfg.gates.require_section_check)
         if result is None:
             opts = self.gate_options(job, ctx, ws)
             result = gates.run_gate(ws.workdir, job.name, opts, base=fetch_pr_base(ctx, ws),
                                     build_cmd=ctx.cfg.gates.build)
             if not result.counts.get("section-check"):
-                save_gate(record, head, result, section_check=opts.section_check)
+                save_gate(record, head, result, mode, section_check=opts.section_check)
         unverified = section_check_unverified(ctx.cfg, result)
         if unverified:
             raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
@@ -1640,7 +1726,11 @@ class PRReviewLane(Lane):
     def gate_options(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateOptions:
         """The push gate's options for the roadmap folder reviewed: the review's merge order, the folder,
         and the pull request's other roadmap folders and a nested roadmap's family index files taken as
-        the pull request's own (each other folder has a review of its own)."""
+        the pull request's own (each other folder has a review of its own). Under `[roadmap] supplier_gaps =
+        "add"`, a pull request the worker's port opened carries one roadmap and its supplier additions: its
+        other folders that are on main are held to the additive rule (`GateOptions.carried_folders`, read
+        since the merge base with the pull request's base, for the roadmap its port marker names), as the
+        port, the gate rounds and a red-team fix hold them, so that a repair changes them only by adding."""
         cfg = ctx.cfg
         order = load_order(gate_order_file(cfg, ws, job.name))
         opts = gates.GateOptions.from_config(cfg, order=order or None, dropped=dropped_names(cfg),
@@ -1648,8 +1738,13 @@ class PRReviewLane(Lane):
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.folder = board.prreview_folder(job)
         opts.sections_base = pr_base(ctx, ws)      # a repair's gate diffs against the head it repaired
+        opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         active = re.escape(cfg.roadmap.active_dir)
-        opts.outside_folder_allow.extend(rf"^{active}/{re.escape(f)}/" for f in other_folders(job))
+        if opts.supplier_gaps == "add" and "ported" in ws.extra:
+            opts.carried_folders = other_folders(job)
+            opts.addition_base, opts.addition_consumer = pr_base(ctx, ws), ws.extra["ported"]
+        else:
+            opts.outside_folder_allow.extend(rf"^{active}/{re.escape(f)}/" for f in other_folders(job))
         # 2026-11-12: the index of a family that another folder of the pull request is nested in failed the
         # gate of the folders outside that family, so the pull request could not carry the index change
         # that the nested folder's review asked for.
@@ -1694,6 +1789,8 @@ class PRReviewLane(Lane):
                 review.pop("rewrote", None)
                 if ws.extra.get("pr_text_digest"):
                     review["text"] = ws.extra["pr_text_digest"]
+                review.pop(STAMP, None)
+                review.update(stamp(self.gap_mode(job, ctx, ws)))
                 if json.dumps(review, sort_keys=True) != before:
                     clean = json.dumps(data, indent=1, ensure_ascii=False) + "\n"
             if clean != text:
@@ -1755,7 +1852,7 @@ class PRReviewLane(Lane):
                           or f"a random sample of {SAMPLE_SIZE} targets (none found by heading)",
                 "BUILD": build,
                 "GATE": ctx.cli("gate", str(ws.workdir), job.name, *(("--folder", own) if own != job.name else ()),
-                                "--base", pr_base(ctx, ws)),
+                                "--base", pr_base(ctx, ws), *gate_mode_args(cfg, self.gap_mode(job, ctx, ws))),
                 "GATE_REPORT": str(ws.scratch / GATE_REPORT), "PR_TEXT": str(ws.scratch / PULL_REQUEST_TEXT),
                 "OUTSIDE_CHECK": f"git -C {ws.workdir} diff --stat {pr_base(ctx, ws)}...HEAD -- . {excluded}",
                 "PREVIOUS": f"`{previous}`" if previous else "none", "CHANGES": since,
@@ -1771,7 +1868,7 @@ class PRReviewLane(Lane):
         pr, head = ws.extra["pr"], ws.extra["head"]
         try:
             problems += prreview_verdict_problems(json.loads(self.verdict_file(job, ctx, ws).read_text(encoding="utf-8")),
-                                                  job)
+                                                  job, self.adding(job, ctx, ws))
         except (OSError, ValueError) as exc:
             problems.append(f"verdict file: {exc}")
         report = ws.report.read_text(encoding="utf-8") if ws.report.is_file() else ""
@@ -1798,6 +1895,8 @@ class PRReviewLane(Lane):
             # over one in silence. The reviewer either reports it or says in words why it is a false positive.
             gate = ws.extra.get("gate")
             hard = [words for key, words in HARD_CHECKS.items() if gate is not None and gate.counts.get(key)]
+            if gate is not None and gate.counts.get("gaps"):    # counted under `[roadmap] supplier_gaps = "add"` only
+                hard.append("the change introduces a supplier gap (a P2 finding)")
             if hard and not any(prreviews.FALSE_POSITIVES.match(line) for line in report.split("\n")):
                 problems.append("report: at this head " + " and ".join(hard) + ": an acceptance either reports that "
                                 "as a finding (and then asks for changes) or says why it is a false positive, in the "
@@ -1814,9 +1913,11 @@ class PRReviewLane(Lane):
                             "(`## C01 — <the claim>`) or a format note (`## N01 — <the claim>`), or leave it out: "
                             + "; ".join(minor[:5]))
         if report:
-            problems += prreviews.plain_language_problems(report)
+            problems += prreviews.plain_language_problems(report, self.adding(job, ctx, ws))
         if report:
             problems += self.provenance_problems(ws, report, line=status == "accepted")
+        if report and self.adding(job, ctx, ws):
+            problems += self.citation_problems(job, ctx, ws, report)
         previous = ws.extra.get("previous_report")
         if report and ws.extra.get("mode") == "incremental" and previous is not None:
             problems += [f"incremental re-review: finding {fid} of the previous report is not accounted for (write "
@@ -1829,6 +1930,28 @@ class PRReviewLane(Lane):
                             "characters): keep every finding, and shorten the small corrections, the format notes and "
                             "what was not verified; drop restated roadmap content")
         return problems
+
+    def citation_problems(self, job: Job, ctx: Context, ws: Workspace, report: str) -> list[str]:
+        """The report's table of supplier citations, owed when a section of the folder reviewed that this
+        round reviews cites another roadmap (`additions.citation_table_problems`): against the head the
+        previous review read in an incremental re-review, against the merge base with the base branch
+        otherwise (all its sections for a roadmap new there); a round on the pull request's text alone (its
+        files unchanged) owes none."""
+        if job.inputs.get("text_rereview") or job.inputs.get("text_check"):
+            return []
+        readme = ws.extra["readme"]
+        new = readme.read_text(encoding="utf-8") if readme.is_file() else ""
+        rel = f"{ctx.cfg.roadmap.active_dir}/{board.prreview_folder(job)}/README.md"
+        old = None
+        try:
+            if ws.extra.get("mode") == "incremental" and job.inputs.get("previous_head"):
+                since = str(job.inputs["previous_head"])
+            else:
+                since = gitops.git(ws.workdir, "merge-base", pr_base(ctx, ws), ws.extra["head"], check=False).strip()
+            old = gates.file_at(ws.workdir, since, rel) if since else None
+        except (gitops.GitError, OSError, subprocess.SubprocessError):
+            pass
+        return additions.citation_table_problems(report, old, new, board.prreview_folder(job), citable_names(ctx, ws))
 
     def board_edit_problems(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         """The board files a repair may deliver, as the submission will carry them: the plan in its gaps
@@ -1866,10 +1989,11 @@ class PRReviewLane(Lane):
         verdict, head = self.verdict(job, ctx, ws), ws.extra["head"]
         status = verdict.get("status") if verdict.get("status") in prreviews.PR_VERDICTS else "needs_changes"
         gate = ws.extra.get("gate")
-        conditional = verdict.get("conditional_gaps")
+        # No acceptance is conditional on gaps under `[roadmap] supplier_gaps = "add"`: the line is not written.
+        conditional = None if self.adding(job, ctx, ws) else verdict.get("conditional_gaps")
         mode = ws.extra.get("mode") or "full"
         marker = {"job": job.id, "head": head, "verdict": status, "agent": ctx.agent, "model": ctx.model,
-                  "worker": ctx.worker_id, "mode": mode}
+                  "worker": ctx.worker_id, "mode": mode, **stamp(self.gap_mode(job, ctx, ws))}
         since = str(job.inputs.get("previous_head") or "") if mode == "incremental" else ""
         active, own = ctx.cfg.roadmap.active_dir, board.prreview_folder(job)
         report = ws.report.read_text(encoding="utf-8") if ws.report.is_file() else ""
@@ -2045,6 +2169,17 @@ class PRReviewLane(Lane):
         return bool(ctx.cfg.prreview.carry_minor and not job.inputs.get("pre")
                     and own_corrections(report, ws.extra.get("mode") or "full"))
 
+    def repair_answer_problems(self, job: Job, ctx: Context, ws: Workspace, body: str, report: Path) -> list[str]:
+        """Why the repair's answer to the review (`report`, answering the review comment `body`) is not
+        finished (`answer_problems`), and under `[roadmap] supplier_gaps = "add"` each finding about a gap it
+        leaves to another roadmap: a gap is repaired by the supplier addition, never deferred to the supplier
+        (`additions.gap_left_unanswered`)."""
+        problems = ([] if report.is_file() else ["no repair report"]) + answer_problems(ws, report)
+        if self.adding(job, ctx, ws) and report.is_file():
+            problems += additions.gap_left_unanswered([(job.id, body)], report.read_text(encoding="utf-8"),
+                                                      merged_for(ctx, ws) or None, job.name)
+        return problems
+
     def repair(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """After the review's comment, before the board submission (the job stays claimed meanwhile, so
         the board files no gate round for the review): the gate lane's answer to the review just posted,
@@ -2077,8 +2212,9 @@ class PRReviewLane(Lane):
         new = repaired_head(ctx, job)
         # once pushed, the kept result only words the reply: the push it checked is done
         required = ctx.cfg.gates.require_section_check and owes(ctx, job, CONTENT_PUSH)
-        gate = load_gate(ws.job_dir / REPAIR_GATE, new, section_check=required)
-        if new and gate is None and load_gate(ws.job_dir / REPAIR_GATE, new) is not None:
+        mode = self.gap_mode(job, ctx, ws)
+        gate = load_gate(ws.job_dir / REPAIR_GATE, new, mode, section_check=required)
+        if new and gate is None and load_gate(ws.job_dir / REPAIR_GATE, new, mode) is not None:
             gate = self.regate_repair(job, ctx, ws, new)
         if not new or gate is None or not report.is_file():
             raise LaneError("the repair's record is incomplete")
@@ -2163,7 +2299,8 @@ class PRReviewLane(Lane):
                                        self.gate_options(job, ctx, ws), base=base)
         if problems:
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
-        save_gate(ws.job_dir / REPAIR_GATE, new, gate, section_check=ctx.cfg.gates.require_section_check)
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
         return gate
 
     def carry(self, job: Job, ctx: Context, ws: Workspace, head: str, new: str,
@@ -2211,7 +2348,8 @@ class PRReviewLane(Lane):
             raise LaneError(f"the pull request moved to {found[:7]} while the fix ran, and on that head "
                             "its checks failed: " + "; ".join(problems[:3]))
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, carried, gate, section_check=ctx.cfg.gates.require_section_check)
+        save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
         owe(ctx, job, ws, (), content={"sha": carried})
         entry = read_pending(ctx, job) or {}
         entry["repair"] = {**{k: v for k, v in kept_commit(entry, "repair").items() if k != "merged"},
@@ -2318,7 +2456,7 @@ class PRReviewLane(Lane):
                   "BOARD_EDITS": edits_brief}
         if merged:
             values["BOARD_EDITS"] = merged_brief(ctx, ws, merged) + "\n\n" + edits_brief
-        brief = prompts.render("gate", values)
+        brief = prompts.render("gate", values, mode=self.gap_mode(job, ctx, ws))
         (ws.job_dir / "brief-repair.md").write_text(brief, encoding="utf-8")
         gate, problems = None, []
         for label in ("repair", "repair-2"):
@@ -2346,8 +2484,7 @@ class PRReviewLane(Lane):
                                    if with_text else (None, []))
             block, block_problems = (read_summary(summarised, ws.extra.get("pr_summary") or "", ctx)
                                      if with_text else ("", []))
-            problems = (([] if report.is_file() else ["no repair report"]) + answer_problems(ws, report)
-                        + text_problems + block_problems)
+            problems = self.repair_answer_problems(job, ctx, ws, body, report) + text_problems + block_problems
             if not problems:
                 problems, gate = gate_problems(ctx, ws, job.name, folder, self.gate_options(job, ctx, ws),
                                                base=merged or head)
@@ -2356,7 +2493,8 @@ class PRReviewLane(Lane):
         if problems:
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
         new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, new, gate, section_check=ctx.cfg.gates.require_section_check)
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
         if text or block:
             kept = {**(text or {}), "read": ws.extra.get("pr_prose", ""), "read_body": ws.extra.get("pr_body", ""),
                     **({"summary": block} if block else {})}

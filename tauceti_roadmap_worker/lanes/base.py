@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import (
+    additions,
     agents,
     board,
     claims,
@@ -43,7 +44,7 @@ from .. import (
     usage,
 )
 from ..board import Board, Job
-from ..config import Config
+from ..config import Config, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
 from ..depgraph import read_order
 from ..gh import GH, GHError, check_fence, transient
 from ..paths import sanitize_worker_id
@@ -181,9 +182,73 @@ def open_roadmap_prs(ctx: Context) -> list[dict]:
                         "head_repo": ((pr.get("head") or {}).get("repo") or {}).get("full_name") or "",
                         "operator": pr_operator(ctx.cfg, owner),
                         "base": (pr.get("base") or {}).get("ref") or ctx.cfg.project.branch})
+            if adds_to_suppliers(ctx.cfg):
+                out[-1]["mode"] = pr_mode(ctx.cfg, pr, ctx.operator)
     (ctx.state / "prs.json").parent.mkdir(parents=True, exist_ok=True)
     (ctx.state / "prs.json").write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     return out
+
+
+def port_marker(body: str) -> dict | None:
+    """The port's marker in a pull request's description (`PR_MARKER`), None when it has none."""
+    m = re.search(r"<!--\s*" + PR_MARKER + r"\s*(\{.*?\})\s*-->", body or "", re.DOTALL)
+    try:
+        data = json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def ported_by_worker(cfg, pr: dict, operator: str = "") -> bool:
+    """Whether the worker's port opened the pull request `pr` (GitHub's object): it carries the port's
+    marker and the label `[roadmap] pr_label` the port gives it, and its author is one of the logins the
+    port opens pull requests under, the project's operators (`[board] operators`, else the running login
+    `operator`) and the pool (`[roadmap] pool`). A person who copies the marker into a pull request of
+    their own is none of these."""
+    labels = {(x.get("name") if isinstance(x, dict) else x) for x in pr.get("labels") or []}
+    ours = {x.lower() for x in [*(cfg.board.operators or [operator]), *cfg.roadmap.pool] if x}
+    author = ((pr.get("user") or {}).get("login") or "").lower()
+    return port_marker(pr.get("body") or "") is not None and cfg.roadmap.pr_label in labels and author in ours
+
+
+def pr_mode(cfg, pr: dict, operator: str = "") -> str:
+    """The `[roadmap] supplier_gaps` mode a roadmap pull request is held to (`pr`: GitHub's object). Under
+    "add", the mode its port fixed when it opened it: the stamp of its marker (`config.stamped`), "add"
+    whoever wrote it, and none meaning "contract" only when the worker's port opened it
+    (`ported_by_worker`); every other pull request is held to "add". The marker is written once, by the
+    port, and every repair of the description keeps it verbatim (`prreview.merged_description`): no
+    later fix changes the mode. "contract" under "contract"."""
+    if not adds_to_suppliers(cfg):
+        return "contract"
+    marker = port_marker(pr.get("body") or "")
+    if stamped(marker) == "add" or not ported_by_worker(cfg, pr, operator):
+        return "add"
+    return "contract"
+
+
+def citable_names(ctx: Context, ws: Workspace) -> set[str] | None:
+    """The roadmaps a supplier citation can name, for the table of supplier citations
+    (`additions.citing_units`): those on the content repository's main (`merged_for`) and those of the
+    open roadmap pull requests the round read (`ws.extra["prs"]`); None when main cannot be listed (every
+    capitalised name before a section sign then counts)."""
+    merged = merged_for(ctx, ws)
+    if not merged:
+        return None
+    return set(merged) | {str(p.get("name") or "").rsplit("/", 1)[-1] for p in ws.extra.get("prs") or []} - {""}
+
+
+def gate_mode_args(cfg, mode: str) -> tuple[str, ...]:
+    """The option that runs `tauceti-roadmap gate` in `mode` (`--supplier-gaps`), for a gate command an agent
+    is given under `[roadmap] supplier_gaps = "add"`; none under "contract"."""
+    return ("--supplier-gaps", mode) if adds_to_suppliers(cfg) else ()
+
+
+def accepted_mode(cfg, job: Job) -> str:
+    """The mode a package is held to after its acceptance (its red-team passes and their fixes, its port):
+    the stamp its acceptance put on the jobs it released (`board.successors` carries `config.STAMP` from
+    the accepting outcome into their inputs and on from job to job), none meaning "contract". The jobs
+    live on the board, so no fix that rewrites the package's files changes it."""
+    return held_mode(cfg, job.inputs)
 
 
 def board_package_index(ctx: Context, ws: Workspace) -> Path:
@@ -881,8 +946,11 @@ class Lane:
         pr = 0 if self.board_pr(job) else int(ws.extra.get("pr") or job.inputs.get("pr") or 0)
         if not any(p["pr"] == pr and job.name in p.get("roadmaps", []) for p in index.get("prs", [])):
             pr = 0
+        adding = self.gap_mode(job, ctx, ws) == "add"
         try:
-            text, facts = overlaps.report(ctx.state, index, job.name, readme.read_text(encoding="utf-8"), pr=pr)
+            packages = board_additions(ctx, ws, job.name) if adding and not pr else None
+            text, facts = overlaps.report(ctx.state, index, job.name, readme.read_text(encoding="utf-8"), pr=pr,
+                                          adding=adding, packages=packages or None)
         except Exception as exc:  # noqa: BLE001 - a tool for the agent: its failure must never fail the round
             print(f"{ws.job_dir.name}: the overlaps were not computed ({type(exc).__name__}: {str(exc)[:160]})")
             return
@@ -1223,7 +1291,16 @@ class Lane:
 
     def briefs(self, job: Job, ctx: Context, ws: Workspace, values: dict) -> list[tuple[str, str]]:
         """(label, brief) for each agent run of the job, in order; '' labels the main brief."""
-        return [("", prompts.render(self.prompt, values))]
+        return [("", prompts.render(self.prompt, values, mode=self.gap_mode(job, ctx, ws)))]
+
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The `[roadmap] supplier_gaps` mode the job's briefs and checks follow: the configuration's. The
+        lanes after a package's acceptance hold it to the mode it was accepted in (`package_mode`), and the
+        review of a ported pull request to the mode of its port (`prreview`)."""
+        return gap_mode(ctx.cfg)
+
+    def adding(self, job: Job, ctx: Context, ws: Workspace) -> bool:
+        return self.gap_mode(job, ctx, ws) == "add"
 
     def after_runs(self, job: Job, ctx: Context, ws: Workspace) -> None:
         """Combine the outputs of several runs (the red-team lane merges its section passes)."""
@@ -1305,7 +1382,7 @@ class Lane:
         return self.check(job, ctx, ws) + self.submission_problems(job, ctx, ws)
 
     def submission_problems(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
-        allowed = board.allowed_paths(job, ctx.cfg.board.packages_dir, board.order_file(ctx.cfg))
+        allowed = deliverables(job, ctx)
         changed = gitops.changed_files(ws.board)
         outside = [p for p in changed if p not in allowed]
         if outside:
@@ -1371,7 +1448,7 @@ class Lane:
 
     def marker(self, job: Job, ctx: Context, ws: Workspace) -> dict:
         return {"job": job.id, "worker": ctx.worker_id, "agent": ctx.agent, "model": ctx.model,
-                "head": ws.extra.get("head", "")}
+                "head": ws.extra.get("head", ""), **stamp(self.gap_mode(job, ctx, ws))}
 
     def submit_on_board_pr(self, job: Job, ctx: Context, ws: Workspace, summary: str) -> str:
         """A fix on the board pull request: commit the job's files on top of its head, push them to
@@ -1584,7 +1661,7 @@ class Lane:
         recorded on the job, so the next attempt, on any worker, starts from them. Returns a note."""
         if not self.keeps_wip or ctx.dry_run:
             return ""
-        allowed = board.allowed_paths(job, ctx.cfg.board.packages_dir, board.order_file(ctx.cfg))
+        allowed = deliverables(job, ctx)
         try:
             changed = [p for p in gitops.changed_files(ws.board) if p in allowed and (ws.board / p).is_file()]
             safe = [p for p in changed if not gates.source_material_problems(p, (ws.board / p).read_bytes())
@@ -1616,7 +1693,7 @@ class Lane:
             gitops.git(ws.board, "fetch", "-q", gitops.url(wip["repo"]), f"refs/heads/{wip['branch']}")
         except gitops.GitError:
             return []
-        allowed = board.allowed_paths(job, ctx.cfg.board.packages_dir, board.order_file(ctx.cfg))
+        allowed = deliverables(job, ctx)
         restored = []
         for rel in wip.get("files", []):
             if rel not in allowed:
@@ -1952,7 +2029,9 @@ def keep_run(ctx: Context, job: Job, ws: Workspace, entry: dict) -> None:
     keep = ws.job_dir / PENDING_DIR
     shutil.rmtree(keep, ignore_errors=True)
     (keep / "board").mkdir(parents=True, exist_ok=True)
-    for rel in board.allowed_paths(job, ctx.cfg.board.packages_dir, board.order_file(ctx.cfg)):
+    allowed = deliverables(job, ctx)
+    matched = [p for p in gitops.changed_files(ws.board) if p in allowed] if getattr(allowed, "patterns", ()) else []
+    for rel in dict.fromkeys([*allowed, *matched]):
         if (ws.board / rel).is_file():
             (keep / "board" / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ws.board / rel, keep / "board" / rel)
@@ -2059,6 +2138,29 @@ def repair_brief(brief: str, problems: list[str]) -> str:
             + "\n".join(f"- {p}" for p in problems[:60])
             + "\n\nRepair these problems in place; change nothing else. Keep every file you already wrote, edit only "
               "what each problem names, and keep the report in its required shape.\n")
+
+
+def board_additions(ctx: Context, ws: Workspace, name: str) -> dict[str, dict[str, list[tuple[str, str]]]]:
+    """Under `[roadmap] supplier_gaps = "add"`, for the overlap report of a board package: `package <name>` ->
+    supplier -> (id, unit text) of the units each package of the board checkout that records additions takes
+    on main (`additions.apply_package`), when the package `name` records some; {} otherwise."""
+    root, active = ws.board / ctx.cfg.board.packages_dir, ws.content / ctx.cfg.roadmap.active_dir
+    if not (ws.package(ctx.cfg, name) / additions.RECORDS).is_file():
+        return {}
+    out = {}
+    for record in sorted(root.glob(f"**/{additions.RECORDS}")) if root.is_dir() else []:
+        pkg = record.parent
+        label = pkg.relative_to(root).as_posix()
+        carried, _problems = additions.apply_package(pkg, label, active)
+        out[f"package {label}"] = {c.supplier: [(u.id, "\n".join(c.readme.split("\n")[u.start:u.end]).strip())
+                                                for u in c.units.values() if u.id] for c in carried.values()}
+    return out
+
+
+def deliverables(job: Job, ctx: Context) -> set[str]:
+    """The board files the job may submit (`board.allowed_paths`), its supplier additions included under
+    `[roadmap] supplier_gaps = "add"`."""
+    return board.allowed_paths(job, ctx.cfg.board.packages_dir, board.order_file(ctx.cfg), adds_to_suppliers(ctx.cfg))
 
 
 def scan_problems(result: gates.GateResult) -> list[str]:

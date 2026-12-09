@@ -109,7 +109,9 @@ checkout, submits a PR to the board, and the intake advances the state.
    a review worker or by a browser model such as ChatGPT Pro that a listed maintainer login drives.
    Either route counts only under the contract the review lane checks locally: no acceptance with a
    P1 or P2 finding, the adversarial table on an acceptance, only declared gaps in a conditional
-   acceptance. A fix pushes to the same branch and a fresh review of the new head follows.
+   acceptance (under `[roadmap] supplier_gaps = "add"` no acceptance is conditional: a roadmap leaves no
+   gap, and the pull request that needs a statement adds it to its supplier, see OPERATORS.md). A fix
+   pushes to the same branch and a fresh review of the new head follows.
 6. `redteam` — after the package review accepts, two independent whole-document passes (two
    different agents) on the package's still-open board pull request, each round followed by a
    `fix` lane that pushes to its branch (with the targeted Lean build of the module in a checkout

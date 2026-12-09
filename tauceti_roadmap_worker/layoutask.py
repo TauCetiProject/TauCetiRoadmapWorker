@@ -105,11 +105,13 @@ def note(cfg, found: dict[str, dict[str, str]], head: str) -> str:
     return "\n".join(lines)
 
 
-def holds(ctx, repo: str, listed: list[dict], batch: int) -> tuple[dict[int, str], list[str]]:
+def holds(ctx, repo: str, listed: list[dict], batch: int, only=None) -> tuple[dict[int, str], list[str]]:
     """(pull request -> why the label is held, log lines): the requests that stand. One is dropped when
     its pull request is no longer open, and settled when the READMEs at the head lack nothing it asked
     for of the kinds `[prreview] layout_hold` names. A README GitHub did not give leaves the request
-    standing. A suggestion its author declined holds nothing; its record goes when the pull request does."""
+    standing. A suggestion its author declined holds nothing; its record goes when the pull request does.
+    `only`: the pull requests whose requests are read (`listed` lists those of them that are open); the
+    others are left as they are."""
     state = getattr(ctx, "state", None)          # a board run with no state directory holds nothing
     requests = load(state) if state else {}
     if not requests:
@@ -119,6 +121,8 @@ def holds(ctx, repo: str, listed: list[dict], batch: int) -> tuple[dict[int, str
     held, lines, changed = {}, [], False
     for key in sorted(requests, key=int):
         number, request = int(key), requests[key]
+        if only is not None and number not in only:
+            continue
         entry = by_number.get(number)
         if entry is None:
             del requests[key]
