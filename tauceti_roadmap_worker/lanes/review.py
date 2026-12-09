@@ -15,11 +15,12 @@ import json
 import random
 import tomllib
 
-from .. import board, gitops, prreviews, sources
+from .. import additions, board, gitops, prreviews, sources
 from ..board import Job
+from ..config import stamp, stamped
 from ..gh import GHError
 from ..gates import readme_targets
-from .base import Context, Lane, Workspace, board_reports, checkout_board_pr, count
+from .base import Context, Lane, Workspace, board_reports, checkout_board_pr, citable_names, count
 from .design import manifest_problems
 from .package import build_tauceti_imports
 
@@ -41,12 +42,14 @@ def seeded_sample(items: list[str], k: int, seed: str) -> list[str]:
     return [item for i, item in enumerate(items) if i in picked]
 
 
-def verdict_problems(data: dict, job_id: str, declared: set[str] | None = None, subject: str = "design") -> list[str]:
+def verdict_problems(data: dict, job_id: str, declared: set[str] | None = None, subject: str = "design",
+                     adding: bool = False) -> list[str]:
     """`subject`: a package acceptance lists no finding at all (the same rule as the pull-request
     review: a repair, whatever its priority, is requested with `needs_changes` and applied by a fix
     round before the package is ported; under `[board] settle_minor` the intake records the
     acceptance itself once the repair of a review with P3 findings only is in, `boardpr.accept_settled`);
-    a design acceptance may carry non-blocking notes."""
+    a design acceptance may carry non-blocking notes. `adding` (`[roadmap] supplier_gaps = "add"`): no
+    acceptance is conditional on gaps, so a verdict that names any is refused."""
     review = data.get("review") if isinstance(data, dict) else None
     if not isinstance(review, dict):
         return ["verdict file: no review object"]
@@ -60,7 +63,10 @@ def verdict_problems(data: dict, job_id: str, declared: set[str] | None = None, 
     elif review.get("status") == "accepted" and subject == "package" and int(review.get("findings") or 0) > 0:
         problems.append("verdict file: a package acceptance lists no finding (request the repairs with needs_changes)")
     conditional = review.get("conditional_gaps")
-    if conditional is not None:
+    if adding and conditional:
+        problems.append("verdict file: no acceptance is conditional on gaps (a roadmap leaves none): drop "
+                        "`conditional_gaps`; a statement a supplier lacks is a supplier addition or a finding")
+    elif conditional is not None:
         if not isinstance(conditional, list) or not all(isinstance(g, str) for g in conditional):
             problems.append("verdict file: conditional_gaps must be a list of gap slugs")
         elif conditional and review.get("status") != "accepted":
@@ -151,6 +157,8 @@ class ReviewLane(Lane):
             status, conditional = review["status"], review.get("conditional_gaps") or []
         except (OSError, ValueError, KeyError, TypeError):
             status, conditional = "needs_changes", []
+        if self.adding(job, ctx, ws):
+            conditional = None                 # no acceptance is conditional on gaps: the line is not written
         return prreviews.render(prreviews.review_head(ctx.agent, ws.extra["head"]), status,
                                 ws.report.read_text(encoding="utf-8"), self.marker(job, ctx, ws),
                                 conditional if status == "accepted" and isinstance(conditional, list) else None)
@@ -173,7 +181,28 @@ class ReviewLane(Lane):
         pkg = ws.package(ctx.cfg, job.name)
         if self.subject(job) == "design":
             return [str(pkg / "design" / "README.md"), str(pkg / "design" / "plan.json"), str(pkg / "sources.toml")]
-        return [str(pkg / f) for f in ("README.md", "Suggested.lean", "metadata.toml", "sources.toml")]
+        files = [str(pkg / f) for f in ("README.md", "Suggested.lean", "metadata.toml", "sources.toml")]
+        if self.adding(job, ctx, ws):         # the supplier additions the package carries are reviewed with it
+            root = pkg / additions.FOLDER
+            files += [str(p) for p in [pkg / additions.RECORDS, *(sorted(root.rglob("*")) if root.is_dir() else [])]
+                      if p.is_file()]
+        return files
+
+    def scrub_outputs(self, job: Job, ctx: Context, ws: Workspace) -> list:
+        """The base scrub, and under `[roadmap] supplier_gaps = "add"` the mode stamp in the verdict record
+        (`config.STAMP`): a verdict without it was made under "contract", and is read so after a switch."""
+        changed = super().scrub_outputs(job, ctx, ws)
+        path = self.verdict_file(job, ctx, ws)
+        if self.adding(job, ctx, ws) and path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("review"), dict) and stamped(data["review"]) != "add":
+                data["review"].update(stamp("add"))
+                path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+                changed.append(path)
+        return changed
 
     def verdict_file(self, job: Job, ctx: Context, ws: Workspace):
         pkg = ws.package(ctx.cfg, job.name)
@@ -213,7 +242,8 @@ class ReviewLane(Lane):
         vf = self.verdict_file(job, ctx, ws)
         declared = declared_slugs(ws.package(ctx.cfg, job.name))
         try:
-            problems += verdict_problems(json.loads(vf.read_text(encoding="utf-8")), job.id, declared, self.subject(job))
+            data = json.loads(vf.read_text(encoding="utf-8"))
+            problems += verdict_problems(data, job.id, declared, self.subject(job), self.adding(job, ctx, ws))
         except (OSError, ValueError) as exc:
             problems.append(f"verdict file: {exc}")
         if ws.report.is_file() and not ws.report.read_text(encoding="utf-8").startswith(f"# Review of {job.name}"):
@@ -227,6 +257,8 @@ class ReviewLane(Lane):
         if ws.report.is_file():
             problems += self.provenance_problems(ws, ws.report.read_text(encoding="utf-8"),
                                                  line=self.accepts(job, ctx, ws))
+        if ws.report.is_file() and self.subject(job) == "package" and self.adding(job, ctx, ws):
+            problems += package_citation_problems(ctx, ws, job.name, ws.report.read_text(encoding="utf-8"))
         manifest = board.manifest_path(ctx.cfg.board.packages_dir, job.name)
         changed = gitops.changed_files(ws.board)
         touched = [p for p in changed if str(ws.board / p) in self.files(job, ctx, ws) and p != manifest]
@@ -237,6 +269,26 @@ class ReviewLane(Lane):
         if self.board_pr(job) and not problems and ws.report.is_file():
             problems += self.comment_problems(self.comment_body(job, ctx, ws), job, declared)
         return problems
+
+
+def package_citation_problems(ctx: Context, ws: Workspace, name: str, report: str) -> list[str]:
+    """Under `[roadmap] supplier_gaps = "add"`: the review's table of supplier citations, owed when a section
+    the package adds or changes (its README against the roadmap on main, which a new roadmap lacks, and
+    each unit it adds to a supplier, applied to the supplier on main) cites another roadmap in its
+    `*Needs:*` clause (`additions.citation_table_problems`, `base.citable_names`)."""
+    pkg, active = ws.package(ctx.cfg, name), ws.content / ctx.cfg.roadmap.active_dir
+
+    def read(path):
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    pairs = [(read(active / name / "README.md"), read(pkg / "README.md") or "", name)]
+    carried, _problems = additions.apply_package(pkg, name, active)
+    pairs += [(c.old_readme, c.readme, c.supplier) for c in carried.values() if c.inserted]
+    names = citable_names(ctx, ws)
+    for old, new, own in pairs:
+        found = additions.citation_table_problems(report, old, new, own, names)
+        if found:
+            return found
+    return []
 
 
 def manifest_record_problems(ctx: Context, ws: Workspace, manifest: str) -> list[str]:

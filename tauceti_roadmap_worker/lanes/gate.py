@@ -20,7 +20,7 @@ from pathlib import Path
 
 from .. import gates, gitops, prompts, replies
 from ..board import Job
-from ..config import ignored_logins
+from ..config import adds_to_suppliers, gap_mode, ignored_logins
 from ..gh import GHError
 from .base import (
     CONTENT_COMMENT,
@@ -35,6 +35,7 @@ from .base import (
     dropped_names,
     ensure_in_order_logged,
     fetch_pr_base,
+    gate_mode_args,
     load_order,
     merged_for,
     open_cycle_inputs,
@@ -84,7 +85,8 @@ def answer_values(ctx: Context, ws: Workspace, name: str, folder: str, reviews: 
     values = {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "REVIEWS": str(reviews), "FOLDER": path,
               "FILES": f"{path}/README.md` and `{path}/Suggested.lean", "BUILD": build,
               "GATE": ctx.cli("gate", str(ws.workdir), name, *(("--folder", folder) if folder != name else ()),
-                              "--base", pr_base(ctx, ws)),
+                              "--base", pr_base(ctx, ws),
+                              *gate_mode_args(cfg, ws.extra.get("pr_mode") or gap_mode(cfg))),
               "COMMIT": (f"If you changed anything: `git add {path} && git commit -m \"{name}: review repairs "
                          "(<your summary, at most 15 words>)\"`. Do not push."),
               "BOARD_EDITS": ""}
@@ -269,7 +271,14 @@ class GateLane(Lane):
         ws.extra.update(prs=prs, siblings=sibling_checkouts(ctx, prs, skip=job.name), pr=pr, branch=mine["branch"],
                         head=head, owner=mine["owner"], answerers=sorted(authors), base_ref=base_ref, folder=folder,
                         head_repo=mine.get("head_repo") or "", readme=wt / ctx.cfg.roadmap.active_dir / folder / "README.md")
+        if adds_to_suppliers(ctx.cfg):
+            ws.extra["pr_mode"] = mine.get("mode") or gap_mode(ctx.cfg)
         return ws
+
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The mode the pull request's port fixed (`base.pr_mode`, read with the open pull requests), else the
+        configuration's: a round of a pull request ported under "contract" holds it to "contract"."""
+        return ws.extra.get("pr_mode") or gap_mode(ctx.cfg)
 
     def values(self, job: Job, ctx: Context, ws: Workspace) -> dict:
         return answer_values(ctx, ws, job.name, ws.extra.get("folder") or job.name, ws.scratch / "reviews.md")
@@ -288,6 +297,7 @@ class GateLane(Lane):
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
+        opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         found, ws.extra["gate"] = gate_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name, opts)
         return found
 

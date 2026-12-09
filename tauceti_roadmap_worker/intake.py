@@ -63,7 +63,7 @@ from . import (
     summary,
 )
 from .board import Job, Outcome
-from .config import ignored_logins
+from .config import STAMP, adds_to_suppliers, ignored_logins, stamped
 from .gh import GHError, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
@@ -137,10 +137,13 @@ def outcome_for(ctx, job: Job, pr: dict, all_jobs: list[Job]) -> Outcome:
         art = board.artefact_of(job.id)
         verdict = read(f"{pkg}/design/review.json" if art == "DESIGN" else f"{pkg}/review.json")
         try:
-            status = json.loads(verdict).get("review", {}).get("status", "")
+            data = json.loads(verdict)
+            status = data.get("review", {}).get("status", "")
         except ValueError:
-            status = ""
-        return Outcome(verdict=status)
+            data, status = None, ""
+        # A package accepted by a verdict made under "add" (its stamp) releases jobs that carry the stamp.
+        added = art != "DESIGN" and status == "accepted" and verdict_adds(ctx.cfg, data)
+        return Outcome(verdict=status, supplier_gaps="add" if added else "")
     if job.kind == "target":
         t = parse_triage(read(f"{pkg}/target.md"))
         return Outcome(verdict=t["verdict"], name=t["name"], into=t["into"])
@@ -240,13 +243,15 @@ def deliverable_problems(ctx, job: Job, pr: dict, texts: dict[str, str], jobs: l
             out.append(f"target.md: merge-into names {into}, which is not on the board")
     if job.kind == "review" and (verdict := next((t for p, t in found.items() if p.endswith("review.json")), None)):
         try:
-            out += verdict_problems(json.loads(verdict), job.id)
+            data = json.loads(verdict)
+            out += verdict_problems(data, job.id, adding=verdict_adds(ctx.cfg, data))
         except ValueError:
             pass      # file_problems reports the invalid JSON
     if job.kind == "prreview" and (verdict := found.get(board.prreview_verdict_path(ctx.cfg.board.packages_dir, job))):
         from .lanes.prreview import prreview_verdict_problems
         try:
-            out += prreview_verdict_problems(json.loads(verdict), job)
+            data = json.loads(verdict)
+            out += prreview_verdict_problems(data, job, verdict_adds(ctx.cfg, data))
         except ValueError:
             pass
     if job.kind == "report" and report in texts:
@@ -311,7 +316,7 @@ def intake(ctx, number: int, yes: bool = False, pr: dict | None = None, shared=N
     files, listed = submission_files(ctx, repo, number, pr)
     problems += listed
     order = board.order_file(cfg)
-    allowed, texts = board.allowed_paths(job, cfg.board.packages_dir, order), {}
+    allowed, texts = board.allowed_paths(job, cfg.board.packages_dir, order, adds_to_suppliers(cfg)), {}
     for f in files:
         text = ctx.gh.raw_file(pr["head"]["repo"]["full_name"], f["filename"], pr["head"]["sha"]) \
             if f["filename"] in allowed else ""
@@ -763,15 +768,39 @@ def outcome_at_rest(ctx, job: Job, jobs: list[Job]) -> Outcome:
     """What a job that was finished earlier said, as the board's main records it: a review's
     verdict from the head of its report, a target's triage, whether a red-team round is complete."""
     if job.kind == "review":
-        return Outcome(verdict=explorer.verdict_of(review_text(ctx, job)), pr=int(job.inputs.get("board_pr") or 0),
-                       operator=job.inputs.get("operator", ""))
+        verdict = explorer.verdict_of(review_text(ctx, job))
+        # The mode of the acceptance: the accepting record kept on the job (`boardpr.verdict_record`, a comment
+        # review's), else the verdict file on the board's main (a worker's review submitted through a pull request).
+        added = adds_to_suppliers(ctx.cfg) and (stamped(job.inputs.get("accepted_review")) == "add"
+                                                or accepted_at_rest(ctx, job, verdict))
+        return Outcome(verdict=verdict, pr=int(job.inputs.get("board_pr") or 0),
+                       operator=job.inputs.get("operator", ""), supplier_gaps="add" if added else "")
     if job.kind in ("target", "redteam"):
         return outcome_for(ctx, job, {}, jobs)
-    if job.kind == "fix" and any(x.kind == "review" and ((x.inputs.get("accepted_review") or {}).get("settled") or {})
-                                 .get("fix") == job.id for x in jobs):
+    settled = next((x.inputs["accepted_review"] for x in jobs if x.kind == "review"
+                    and isinstance(x.inputs.get("accepted_review"), dict)
+                    and (x.inputs["accepted_review"].get("settled") or {}).get("fix") == job.id),
+                   None) if job.kind == "fix" else None
+    if settled is not None:
         # The repair that settled its review (`boardpr.minor_settled`): the package was accepted with it.
-        return Outcome(verdict="accepted", pr=int(job.inputs.get("board_pr") or 0), operator=job.inputs.get("operator", ""))
+        added = adds_to_suppliers(ctx.cfg) and stamped(settled) == "add"
+        return Outcome(verdict="accepted", pr=int(job.inputs.get("board_pr") or 0),
+                       operator=job.inputs.get("operator", ""), supplier_gaps="add" if added else "")
     return Outcome()
+
+
+def accepted_at_rest(ctx, job: Job, verdict: str) -> bool:
+    """Whether the package review `job`, which accepted (`verdict`), did so under `[roadmap] supplier_gaps = "add"`
+    by its verdict file on the board's main (`verdict_adds`): what a worker's review submitted through a pull
+    request leaves; False for a design, another verdict, or a file that cannot be read."""
+    if verdict != "accepted" or board.artefact_of(job.id) == "DESIGN":
+        return False
+    pkg = board.package_dir(ctx.cfg.board.packages_dir, job.name)
+    try:
+        data = json.loads(ctx.gh.raw_file(ctx.cfg.repositories.packages_repo(), f"{pkg}/review.json"))
+    except (GHError, ValueError):
+        return False
+    return verdict_adds(ctx.cfg, data)
 
 
 def port_resuming_red_team(last: Job, jobs: list[Job]) -> Job:
@@ -786,7 +815,8 @@ def port_resuming_red_team(last: Job, jobs: list[Job]) -> Job:
         previous, repair = list(last.inputs.get("reviews", [])), last.id
     [port] = board.inherit_origin(last, [board.new_job(
         board.make_id("port", last.name), after=[repair] if repair else list(previous),
-        inputs={"redteam_round": j.round + 1, "previous": previous, "repair": repair})])
+        inputs={"redteam_round": j.round + 1, "previous": previous, "repair": repair,
+                **({STAMP: "add"} if last.inputs.get(STAMP) == "add" else {})})])
     return port
 
 
@@ -893,6 +923,13 @@ def announce_package_gaps(ctx, job: Job, jobs: list[Job], head: str) -> str:
     return announce_gaps(ctx, job, jobs, {"gaps": added}) if added else "no supplier gaps added by the package"
 
 
+def verdict_adds(cfg, data) -> bool:
+    """Whether a verdict record is held to `[roadmap] supplier_gaps = "add"`: under that mode, when the lane that
+    wrote it stamped it so (`config.stamped`); a verdict made under "contract" stays under "contract"."""
+    review = data.get("review") if isinstance(data, dict) else None
+    return adds_to_suppliers(cfg) and stamped(review) == "add"
+
+
 def announce_gaps(ctx, job: Job, jobs: list[Job], plan: dict | None = None) -> str:
     """Each gap of a design's plan that a named supplier must close becomes a comment on that
     supplier's open job on the board (its latest design, package, review or fix), or a note on the
@@ -903,17 +940,33 @@ def announce_gaps(ctx, job: Job, jobs: list[Job], plan: dict | None = None) -> s
         if plan is None:
             return "no plan.json to read gaps from"
     gaps = supplier_gaps(plan)
+    adding = adds_to_suppliers(ctx.cfg)
     for gap in gaps:
         supplier, slug = str(gap["supplier"]), str(gap.get("slug") or gap.get("id"))
-        what = (f"`{job.name}` needs from `{supplier}` {gap.get('section') or gap.get('target') or ''}: "
-                + board.neutralise(str(gap.get("needs", ""))).strip() + f" (gap `{slug}` of `{job.id}`, #{job.number})")
+        needs = board.neutralise(str(gap.get("needs", ""))).strip()
+        where = gap.get('section') or gap.get('target') or ''
         theirs = [j for j in jobs if j.name == supplier and j.state != "done"
                   and j.kind in ("design", "package", "review", "fix", "target")]
+        if adding and supplier in (job.name, job.name.rsplit("/", 1)[-1]):
+            continue                # a statement the roadmap states itself (its supplier is not on main)
+        if adding:
+            # Under `[roadmap] supplier_gaps = "add"` the consumer's pull request writes it: an addition, not a request.
+            what = f"{where + ': ' if where else ''}{needs} (supplier addition `{slug}` of `{job.id}`, #{job.number})"
+            if theirs:
+                ctx.board.comment(max(theirs, key=lambda j: j.number).number,
+                                  f"Intake: `{job.name}` will add to this roadmap: {what}.")
+            else:
+                ctx.board.comment(job.number, f"Intake: `{job.name}` will add to `{supplier}`, which has no open "
+                                              f"job on the board: {what}.")
+            continue
+        what = f"`{job.name}` needs from `{supplier}` {where}: {needs} (gap `{slug}` of `{job.id}`, #{job.number})"
         if theirs:
             ctx.board.comment(max(theirs, key=lambda j: j.number).number, f"Intake: a supplier contract is missing. {what}.")
         else:
             ctx.board.comment(job.number, f"Intake: a supplier contract is missing, and `{supplier}` has no open job on "
                                           f"the board to carry it. {what}.")
+    if adding:
+        return f"{len(gaps)} supplier addition(s) announced" if gaps else "no supplier additions"
     return f"{len(gaps)} supplier gap(s) announced" if gaps else "no supplier gaps"
 
 

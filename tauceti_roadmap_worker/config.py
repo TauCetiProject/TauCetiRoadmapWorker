@@ -130,6 +130,48 @@ class Roadmap:
     # member's reply counts as the author's reply, and the repair is pushed onto the pull request's
     # own branch. Pull requests of authors outside the pool stay with their author.
     pool: list[str] = field(default_factory=list)
+    # What a roadmap does with a statement its supplier does not state. "contract": it declares a supplier
+    # gap (`gap:<slug>`, a `What <Supplier> must provide` line) that the intake announces and a review
+    # may accept conditionally. "add": it leaves no gap; the same pull request adds the statement to the
+    # supplier as a new section at the end of one of its layers (`additions.supplier_addition`), or
+    # states it in the roadmap itself, and every gate, brief and review holds to that.
+    supplier_gaps: str = "contract"
+
+
+SUPPLIER_GAP_MODES = ("contract", "add")
+
+
+def adds_to_suppliers(cfg) -> bool:
+    """Whether the configuration has a roadmap add what its suppliers lack (`[roadmap] supplier_gaps =
+    "add"`); False for any configuration without the key (a test's stand-in included)."""
+    return getattr(getattr(cfg, "roadmap", None), "supplier_gaps", "contract") == "add"
+
+
+def gap_mode(cfg) -> str:
+    """`[roadmap] supplier_gaps`, "contract" when the configuration has no such key."""
+    return "add" if adds_to_suppliers(cfg) else "contract"
+
+
+# The mode stamp: the key a review's marker, a pinned brief's marker, a verdict record and a port's pull-request
+# marker carry, with the value "add", when they were made under `[roadmap] supplier_gaps = "add"`. A record
+# without it was made under "contract", and is read under "contract" after the switch too.
+STAMP = "supplier_gaps"
+
+
+def stamp(mode: str) -> dict:
+    """The mode stamp a marker or record made in `mode` carries: none under "contract"."""
+    return {STAMP: "add"} if mode == "add" else {}
+
+
+def stamped(record) -> str:
+    """The mode a marker or record was made in: "add" when it carries the stamp, else "contract"."""
+    return "add" if isinstance(record, dict) and record.get(STAMP) == "add" else "contract"
+
+
+def held_mode(cfg, record) -> str:
+    """The mode what `record` stamps (a job's inputs, a port marker) is held to: its stamp under "add",
+    "contract" under "contract" whatever it carries."""
+    return "add" if adds_to_suppliers(cfg) and stamped(record) == "add" else "contract"
 
 
 @dataclass
@@ -760,6 +802,8 @@ def validate(cfg: Config) -> None:
         problems.append("claims.renew_seconds must be at least 30 and below claims.job_ttl_seconds")
     if cfg.roadmap.merge_order_repo not in ("packages", "content", "local"):
         problems.append("roadmap.merge_order_repo must be packages, content or local")
+    if cfg.roadmap.supplier_gaps not in SUPPLIER_GAP_MODES:
+        problems.append("roadmap.supplier_gaps must be contract or add")
     for cls in cfg.sources.allow:
         if cls not in LICENCE_CLASSES:
             problems.append(f"sources.allow: unknown licence class {cls!r} (known: {', '.join(LICENCE_CLASSES)})")

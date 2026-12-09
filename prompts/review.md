@@ -95,10 +95,7 @@ nowhere); the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
    lists whose scope you read and, for each object one of them shares with this roadmap, its owner
    (`Overlap check: read A, B, C; nothing shared` when that is the result). An acceptance without
    the line is refused.
-5. **Supplier-order audit**: run the dependency check below and read every `*Needs:*` line and
-   supplier citation; flag upward citations, cycles, unowned prerequisites and supplier drift
-   (a cited section or declaration that does not exist where it is cited, resolved as the section on
-   suppliers below says). Declared supplier gaps are contracts, not unowned prerequisites (below).
+<!-- include: sections/review-supplier-audit.md -->
 6. **Completeness**: every theorem its exact hypotheses and a locator; every layer its
    dependencies; every Check true and testing something (a Check every candidate passes tests
    nothing); a key definition with an evident plausible wrong variant and no Check at all is at most
@@ -139,14 +136,7 @@ nowhere); the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
                   "reviewer": "independent-review-__JOB__", "date": "<YYYY-MM-DD>",
                   "findings": <number of findings>, "blocking": <number of P1 and P2 findings>,
                   "corrections": <number of small corrections>, "format_notes": <number of format notes>,
-                  "notes": "<what was checked, the sample verified, the elaboration outcome>",
-                  "conditional_gaps": ["<slug>", ...]}}
-
-  `accepted` means no finding (P1 or P2): for a package, a passing elaboration and the adversarial
-  table with its values as well. Small corrections and format notes do not stop an acceptance: the
-  next stage (the package stage for a design, the port for a package) applies them. A finding makes
-  the verdict `needs_changes` (a fix round applies it). `conditional_gaps` (optional, with
-  `accepted` only) lists the declared supplier gaps the acceptance is conditional on.
+<!-- include: sections/review-verdict.md -->
   `needs_changes` means at least one finding. `rejected` is for a __SUBJECT__ that
   cannot be repaired by fixes (it re-plans an existing roadmap, or its scope is wrong): a human decides.
 - `__REPORT__`: first line `# Review of __ROADMAP__ (__SUBJECT__, round __ROUND__)`, then
