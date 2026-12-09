@@ -1801,7 +1801,13 @@ roadmap's aside):
   this pull request" ("#1125 and #1124 must merge first"), a chain ending in "→ this pull request", a
   list under "Depends on:", a "Stack." line; never a number after a negation ("does not depend on",
   "independent of"), about another pull request ("#22 depends on this pull request"), or after "merges
-  before" ("it merges before #956": #956 waits for it) or "this pull request merges first".
+  before" ("it merges before #956": #956 waits for it) or "this pull request merges first". Nor does a
+  clause that only states a condition or an alternative declare anything: from "if", "when", "whenever",
+  "once", "in case", "unless", "whether", "whichever", "whoever", "either", "the one that" or a "should"
+  that opens it, up to the next comma, semicolon or sentence end ("If #12 merges first, the rebase ...",
+  "whichever merges second", "either #12 or #13"); nor the subject of what follows a condition about this
+  pull request ("if this pull request merges first, #12 rewrites ..."). A number before the conditional
+  word still counts ("#12 must merge first if the build is to pass").
 
 A supplier the README names that the same README already names on main or at the merge base, or an id
 of an open revision it already cites there, is not the pull request's to wait for (a pin bump of a

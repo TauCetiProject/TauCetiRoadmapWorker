@@ -595,6 +595,15 @@ SELF_SUBJECT = re.compile(r"\b(?:this\s+(?:pull\s+request|PR)|it)\s+(?:(?:must|s
 NEGATED = re.compile(r"\b(?:not|never|no\s+longer|n't|no\s+other)\b[^.;]{0,30}$|\bon\s+no\b", re.IGNORECASE)
 ABOUT_OTHERS = re.compile(r"^\s*(?:on\s+)?(?:this|the\s+present)\s+(?:pull\s+request|PR)\b|^\s*(?:on\s+)?it\b",
                           re.IGNORECASE)
+# A clause that only states a condition or an alternative declares nothing ("If #12 merges first",
+# "whichever merges second", "the one that merges second", "either #12 or #13", "Should #12 merge first"):
+# from its word to the clause's end, a comma (not one inside a list, "#12, #13"), a semicolon or a sentence end.
+CONDITION = re.compile(r"\b(?:if|when(?:ever)?|once|in\s+case|unless|whether|whichever|whoever|either"
+                       r"|the\s+one\s+(?:that|which))\b|(?:^|[,;:(]|\b(?:and|but|or|so|then)\b)\W*?should\b",
+                       re.IGNORECASE)
+CLAUSE_END = re.compile(r"(?<!\d),|,(?!\s*(?:(?:and|or|&)\s+)?#\d)|;|[.!?](?=\s|$)")
+SELF_CONDITION = re.compile(r"\s+(?:this\s+(?:pull\s+request|PR)|it)\b", re.IGNORECASE)
+CONSEQUENCE_SUBJECT = re.compile(r"[,\s]*(?:then\s+)?((?:#\d+[\s,]*(?:(?:and|&)\s+)?)+)", re.IGNORECASE)
 STACK = re.compile(r"\*\*Stack\.\*\*|^\s*Stack:", re.IGNORECASE)
 CHAIN_END = re.compile(r"(?:→|->)\s*\**\s*this\s+(?:pull\s+request|PR)\b", re.IGNORECASE)
 BULLET = re.compile(r"^(?:[-*+]|\d+\.)\s")
@@ -608,15 +617,41 @@ PATH_SPAN = re.compile(r"`[^`\n]*/[^`\n]*`")     # `ModularForms/LevelOne/TraceF
 BLOCK_ITEM = re.compile(r"^\s*[-*+]\s*\[(?P<done>[ xX])\]\s*(?:#(?P<pr>\d+)\b)?\s*(?P<name>[A-Z][A-Za-z0-9]+)?")
 
 
+def _conditional_spans(sentence: str) -> list[tuple[int, int]]:
+    """The spans of a sentence that declare nothing: each clause that only states a condition or an
+    alternative (`CONDITION`), and the `#N` subject of the clause after a condition about this pull
+    request ("if this pull request merges first, #12 rewrites ...": #12 acts after it)."""
+    spans = []
+    for m in CONDITION.finditer(sentence):
+        end = CLAUSE_END.search(sentence, m.end())
+        end = end.start() if end else len(sentence)
+        spans.append((m.start(), end))
+        then = SELF_CONDITION.match(sentence, m.end()) and CONSEQUENCE_SUBJECT.match(sentence, end)
+        if then:
+            spans.append(then.span(1))
+    return spans
+
+
 def _sentence_dependencies(sentence: str) -> set[int]:
     """The `#N` a sentence names as this pull request's prerequisites: those after a positive phrase
     ("depends on", "which merge first:", "merges after", "after ... lands"), not after a negated one
     ("does not depend on", "depends on no other"), and not when the phrase is about this pull request
-    ("#22 depends on this pull request", "it merges first"); and those that are the subject of "merge
-    first" or "merges before this pull request" ("#1125 and #1124 must merge first"). "Merges before
-    #N" names a pull request that waits for this one, and "can merge before or after #N" none."""
+    ("#22 depends on this pull request", "it merges first"); those that are the subject of "merge
+    first" or "merges before this pull request" ("#1125 and #1124 must merge first"); and those of a
+    chain that ends in this pull request ("#1101 → #1807 → this pull request"). "Merges before #N" names
+    a pull request that waits for this one, and "can merge before or after #N" none. Neither a phrase
+    nor a `#N` in a clause that only states a condition or an alternative counts ("If #12 merges first,
+    ...", "whichever merges first, #12 or this pull request", "either #12 or #13"), nor the subject of
+    what follows a condition about this pull request; "#12 must merge first if ..." still does."""
+    spans = _conditional_spans(sentence)
+
+    def free(i: int) -> bool:
+        return not any(a <= i < b for a, b in spans)
+
     out: set[int] = set()
     for m in DEPENDS_ON.finditer(sentence):
+        if not free(m.start()):
+            continue
         if NEGATED.search(sentence[:m.end()]) or NEGATED.search(sentence[m.end():m.end() + 12]):
             continue
         rest = sentence[m.end():]
@@ -624,9 +659,12 @@ def _sentence_dependencies(sentence: str) -> set[int]:
             continue
         if re.search(r"first", m.group(0), re.IGNORECASE) and SELF_SUBJECT.search(sentence[:m.start()]):
             continue                     # "this pull request merges first": what follows waits for it
-        out |= {int(n) for n in NUMBER.findall(rest)}
+        out |= {int(n[1]) for n in NUMBER.finditer(rest) if free(m.end() + n.start())}
     for m in SUBJECT_FIRST.finditer(sentence):
-        out |= {int(n) for n in NUMBER.findall(m.group(1))}
+        out |= {int(n[1]) for n in NUMBER.finditer(m.group(1)) if free(m.start(1) + n.start())}
+    chain = CHAIN_END.search(sentence)          # "#1101 → #1807 → this pull request"
+    if chain:
+        out |= {int(n[1]) for n in NUMBER.finditer(sentence[:chain.start()]) if free(n.start())}
     return out
 
 
@@ -655,7 +693,8 @@ def declared_dependencies(body: str, own: int = 0) -> list[int]:
     bullets under a line ending "Depends on:" or "Dependencies:", and a "Stack." line before "this pull
     request". Never one named before the phrase or about another pull request ("#1808 is independent of
     this pull request", "#22 depends on this pull request"), after a negation ("does not depend on #20"),
-    or the pull request itself."""
+    in a clause that only states a condition or an alternative ("If #12 merges first, ...", "whichever
+    merges second"), or the pull request itself."""
     out: set[int] = set()
     listing, listed = False, False
     for line in (body or "").split("\n"):
@@ -673,9 +712,6 @@ def declared_dependencies(body: str, own: int = 0) -> list[int]:
             continue
         for sentence in re.split(r"(?<=[.;!?])\s+", line):
             out |= _sentence_dependencies(sentence)
-            chain = CHAIN_END.search(sentence)          # "#1101 → #1807 → this pull request"
-            if chain:
-                out |= {int(n) for n in NUMBER.findall(sentence[:chain.start()])}
         if LIST_HEAD.search(stripped):
             listing, listed = True, False
     out.discard(own)
