@@ -3488,9 +3488,10 @@ def test_a_gap_wording_over_an_old_line_and_an_added_line_under_it_is_read(old_l
     found = additions.supplier_addition("Clocks", old, new)
     assert any("the added text holds a gap" in p for p in found.problems) is refused, found.problems
     # added lines alone, over a blank line or a new list item, are no wording either
-    plain = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials use what Gears must\n\n"
-                                                         "- provide.\n")
-    assert additions.supplier_addition("Clocks", WIDGETS, plain).ok
+    for lines in ("- Sundials use what Gears must\n\n- provide.\n", "- Sundials use what Gears must\n- provide a pawl.\n",
+                  "- Sundials use what Gears must\n\n  provide a pawl.\n"):
+        plain = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n" + lines)
+        assert additions.supplier_addition("Clocks", WIDGETS, plain).ok, lines
 
 
 def test_two_old_lines_where_one_is_the_start_of_the_next_each_grow():
@@ -3503,6 +3504,15 @@ def test_two_old_lines_where_one_is_the_start_of_the_next_each_grow():
     one = with_cog(old).replace("- Clocks uses §1.1\n- Clocks uses §1.1 and its notes\n",
                                 "- Clocks uses §1.1 and its notes, and §1.3\n")
     assert any("removed" in p or "changed" in p for p in additions.supplier_addition("Clocks", old, one).problems)
+    # nor can one new line keep two old ones when a line is added after it
+    pair = WIDGETS.replace("- Clocks uses §1.1.\n", "- Dials use §1.2\n- Dials use §1.2 and §1.3\n")
+    kept = with_cog(pair).replace("- Dials use §1.2\n- Dials use §1.2 and §1.3\n",
+                                  "- Dials use §1.2 and §1.3, and §1.4\n- Hands use §1.5.\n")
+    assert not additions.supplier_addition("Clocks", pair, kept).ok
+    last = SUPPLIED + "- Dials use §1.2\n- Dials use §1.2 and §1.3\n"         # with no old line after them
+    merged = with_cog(last).replace("- Dials use §1.2\n- Dials use §1.2 and §1.3\n",
+                                    "- Dials use §1.2 and §1.3, and §1.4\n- Hands use §1.5.\n")
+    assert any("removed" in p or "changed" in p for p in additions.supplier_addition("Clocks", last, merged).problems)
     neighbours = WIDGETS.replace("- Clocks uses §1.1.\n", "- Dials use §1.2.\n- Dials use §1.2. Hands\n")
     merged = with_cog(neighbours).replace("- Dials use §1.2.\n- Dials use §1.2. Hands\n", "- Dials use §1.2. Hands use §1.3.\n")
     assert not additions.supplier_addition("Clocks", neighbours, merged).ok
@@ -3565,3 +3575,27 @@ def test_above_the_cap_the_rows_are_shared_over_the_lists_and_the_note_names_the
     assert sum("Dials" in line for line in shown) == 145 and sum("(grown" in line for line in shown) == 145
     assert text.endswith("510 more lines are in the change set: 255 of `## Downstream consumers` (line 50); 255 of "
                          "`### Dependencies` (line 40).")
+
+
+# --- the review's breaks that the suite did not catch, and those of this rework -------------------------------
+
+def test_an_html_comment_left_open_in_added_text_is_refused():
+    new = with_cog().replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n- Sundials use §1.3 <!-- a note\n")
+    assert any("an HTML comment" in p for p in additions.supplier_addition("Clocks", WIDGETS, new).problems)
+
+
+@pytest.mark.parametrize("opener, closer", [("```", "~~~"), ("````", "```"), ("```", "``` and more")])
+def test_a_fence_closes_only_on_a_fence_of_its_character_and_length_with_nothing_after_it(opener, closer):
+    # an added fence that this line does not close runs over the old text after it
+    new = with_cog(TWO_CONSUMERS).replace("- Clocks uses §1.1.\n", f"- Clocks uses §1.1.\n{opener}\nquill\n{closer}\n")
+    found = additions.supplier_addition("Clocks", TWO_CONSUMERS, new)
+    assert any("turns old text into code" in p for p in found.problems), (closer, found.problems)
+    closed = with_cog(TWO_CONSUMERS).replace("- Clocks uses §1.1.\n", "- Clocks uses §1.1.\n````\nquill\n`````\n")
+    assert additions.supplier_addition("Clocks", TWO_CONSUMERS, closed).ok
+
+
+def test_a_dependencies_label_opens_its_paragraph_only():
+    old = WIDGETS.replace("## Layer 2: Gears\n", "## Layer 2: Gears\n\n**Dependencies:** Mathlib.\n\nGears are old.\n")
+    grown = with_cog(old).replace("Gears are old.", "Gears are old. And new.")
+    assert any("changed: `Gears are old.`" in p for p in additions.supplier_addition("Clocks", old, grown).problems)
+    assert additions.supplier_addition("Clocks", old, with_cog(old).replace("Mathlib.\n", "Mathlib. And Gears §3.1.\n")).ok
