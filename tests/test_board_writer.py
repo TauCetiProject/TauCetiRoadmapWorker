@@ -166,3 +166,25 @@ def test_the_cli_builds_the_board_with_its_writer_only_when_the_host_names_one(t
     assert cli._board(cfg, GH(dry_run=True)).writer.token_command == ""          # a dry run writes nothing
     cfg.worker.writes_per_minute = cfg.worker.writes_per_hour = 0
     assert cli._board(cfg, own).writer.throttle is None
+
+
+def test_a_write_of_the_second_identity_whose_lease_is_lost_while_it_waits_for_its_slot_is_not_made(
+        monkeypatch, tmp_path):
+    from .test_throttle import Clock
+    clock = Clock()
+    calls = []
+    monkeypatch.setattr(GH, "_run", lambda self, args, stdin=None: calls.append(args) or "{}")
+    own, second = GH(), GH()
+    second.throttle = throttle.WriteThrottle(tmp_path / "board.json", per_minute=1, per_hour=100, clock=clock,
+                                             sleep=clock.sleep)
+    until = clock() + 30
+
+    def fence():                                        # the operator's lease runs out 30 s from now
+        if clock() >= until:
+            raise GHError("the lease is lost: nothing more is written")
+    own.fence = fence
+    b = board.Board(example_config(), own, second)
+    b.comment(7, "the minute's slot")
+    with pytest.raises(GHError, match="lease is lost"):
+        b.comment(7, "a note that waits a minute for its slot")
+    assert len(calls) == 1 and clock.slept

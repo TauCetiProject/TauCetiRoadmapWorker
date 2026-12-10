@@ -315,25 +315,29 @@ class GH:
         return out.get("data") or {}
 
     def write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
-        """POST/PATCH/PUT/DELETE a REST path with a JSON payload; prints instead in dry-run mode."""
+        """POST/PATCH/PUT/DELETE a REST path with a JSON payload; prints instead in dry-run mode. The fence
+        is asked again after the wait for a write slot: a lease lost meanwhile makes no write."""
         check_fence(self)
         if self.dry_run:
             print(f"[dry-run] {method} {path} {json.dumps(payload or {})[:300]}")
             return None
         if self.throttle is not None:
             self.throttle.wait()
+            check_fence(self)
         out = self._run(["api", "-X", method, path, "--input", "-"], stdin=json.dumps(payload or {}))
         return json.loads(out) if out.strip() else None
 
     def cli_write(self, *args: str) -> str:
         """A `gh` subcommand that writes (for the few operations REST lacks, such as marking a pull
-        request ready or back to draft); printed instead in dry-run mode."""
+        request ready or back to draft); printed instead in dry-run mode. The fence is asked again after
+        the wait for a write slot, as in `write`."""
         check_fence(self)
         if self.dry_run:
             print("[dry-run] gh " + " ".join(args))
             return ""
         if self.throttle is not None:
             self.throttle.wait()
+            check_fence(self)
         return self._run(list(args))
 
     def rate_limit(self, repo: str) -> dict:

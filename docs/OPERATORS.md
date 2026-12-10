@@ -237,8 +237,12 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
 (`workers/<id>/rounds.log`: every line the worker prints, timestamped) and the live output of the
 agent on its current job (`jobs/<JOB>/run-N.out`), moving to the next job when the worker starts
 one; Ctrl-C stops it. `tauceti-roadmap status [--all]` lists the board's jobs by state with their
-age since the issue last changed and, for claimed jobs, the lease's owner and how long it has
-held the job.
+age since the issue last changed, for claimed jobs the lease's owner and how long it has held the
+job, and under each open blocked job the reason it was blocked with (`reason: …`, at most 300
+characters a line): for a gate round that left requests to the operator, the reason its job keeps
+(one line per point, no read); for any other, its issue's latest `Blocked by worker …`, `Blocked:`
+or `Parked for a human:` note without that opening (one read of the issue's comments). A closed
+issue shows no reason and is not read.
 
 **What it costs.** Both agent CLIs stream their events (`claude -p --output-format stream-json
 --verbose`, `codex exec --json`); the raw events are kept as `jobs/<JOB>/run-N.jsonl`, and
@@ -561,55 +565,277 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   titled only; when it has none of these either, its labels at the left margin whose title names a
   statement of its own (not `**Checks.**` or `**Proof.**`), titled only. A heading that carries an id
   and holds such headings is a group of the layer (`### AL.0.3` holding `#### AL.0.3.1`, ...), and its
-  units are those inside it. A heading of the apparatus (`### Examples (…)`, `### Examples and
-  Checks`, `## Ownership boundaries`) is never a unit, and a rule (`---`) ends the unit before it.
+  units are those inside it. In a layer with no such group whose units are headings of one level with
+  ids `X.g.n` of one `X` (`### F.0.1`, `### F.0.2`, then `### F.1.1`, ...), each run of units that share
+  `X.g` is a group too (a flat group), when there are two runs or more. A heading of the apparatus
+  (`### Examples (…)`, `### Examples and Checks`, `## Ownership boundaries`, and one numbered by a run
+  inside its last unit, `#### F.1 Examples` inside `### F.1.10`) is never a unit, and a rule (`---`)
+  ends the unit before it.
 - **What an addition is** (`additions.supplier_addition`): the change to `TauCetiRoadmap/<Supplier>/`
-  is purely additive. Its README keeps every old line, in order, and gains no blank line of its own
-  between old lines. Every added line lies inside a new unit placed right after the last unit of an
-  existing layer (after its opening text when it has none), or of a group of one, before what closes
-  it (`### Examples`, `### Dependencies`, the next group, the next layer); the new unit ends where the
-  old text resumes. It has the form of the last unit there by position (the heading level, a bold
-  label, a bold label in a list item, the `§` before the id), and a deeper heading only at a level the
-  supplier's units hold one. Its id is the next free id there in the supplier's style
-  (`additions.next_ids`): the last unit's id with its last number (or its capital letter: `10C`,
-  `10D`) raised to the first value no heading or label opens with, prefix, separators and zero padding
-  kept (numbering that runs on into the next layer is skipped over). When that id is named in the
-  README, after the change, by a source locator, a section-like reference after a word that is no
-  roadmap's name (`Quill §2.6`, `[Quill–Fenn], §2.6`, `Lemma 2.6`, `Lemmas 2.6–2.7`; a word is
-  a roadmap's name when it is one of the roadmaps on main, or a compound name such as `SprocketTheory`),
-  the first later id that no locator names is accepted too (`additions.located_ids`); both are
-  accepted, and `additions.apply_addition` takes the later one, so that a locator is never read as a
-  citation of the new unit. A lettered id (`2.11a`) is accepted only when the plain id after the last
-  unit is taken, and otherwise refused with the id to take named. In a layer with no unit, when the
-  README numbers the units of each other layer by that layer's identifier (`2.1`, `2.2` in `Layer 2`),
-  the new unit takes the first id of that numbering (`3.1` in `Layer 3`), or none. In a layer whose
-  units carry no id, the new unit carries none and has a title no heading or label of the README has.
-  It has a title, a statement (the rest of a label line counts) and its needs line: `*Needs:*` or
-  `*Prerequisites:*`, the label the units around it write when two or more of them write the same one.
-  No other labelled line is demanded: a record line (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`,
-  `*Origin:*`, `*Method of the formal proof:*`) never is, and the sources are the review's matter (a new
-  unit cites a source only with a locator the consumer's or the supplier's README already gives; one
-  without a source line derives its statement from the sections in its needs line). It introduces no
-  supplier gap in the supplier (no `gap:<slug>`, no "must provide" entry). The other lines allowed: in
-  the supplier's downstream consumers, one entry or sentence for each consumer roadmap it names (a list
-  item or paragraph, which may wrap over lines, or a sentence appended at the end of an existing line,
-  which then changes by that suffix only; any other change there is refused with what is allowed
-  there); in a references list, one entry for each source a new unit cites (the entry's key,
-  `**Abc90**` or `[Abc90]`, or a name it holds, appears in a new unit) that the list lacks; in the
-  supplier's own list of suppliers (`## Exact supplier contracts`, a `### From other roadmaps`
-  subsection, a layer's `### Dependencies`), one entry for each roadmap a new unit's needs line names
-  that the supplier did not cite or list, naming it and the sections used, in the form of the
-  neighbouring entries (nothing else there changes); and a line of a contents section that comes
-  before the first layer.
+  is purely additive, checked mechanically by these rules and no others.
+  - **Old lines.** The README, read without its section tags, keeps every old line, in order, and gains
+    no blank line of its own between old lines. An old line changes only by growing at its end (the old
+    line an exact prefix of the new one), and only inside one of the supplier's own lists (below);
+    neighbouring old lines may each grow, with new lines between them. An old heading never grows, in a
+    list or out of one ("an old heading stays as it is"). When the alignment of the lines matches an old
+    line with the growth of another (an old line that is the exact start of the next, each growing),
+    the lines are read again in order, each old line kept equal or grown, and the change is an addition
+    all the same. A section tag added is no change; a tag of the
+    old README removed, or moved to another line, is one, and a tag occurs once: an old tag copied onto
+    a new unit is refused. A final newline gone, or come, is no change on its own.
+  - **Every old line read as it was** (`additions._reading_problems`). Each line is read as
+    CommonMark reads it inside the list items it stands in (`additions._reading`, with markdown-it's
+    tables and its reading of a lone `</pre>`; it agrees with markdown-it on every non-blank line of
+    every README on main). An old line that is outside code and raw HTML in the old README is outside
+    them in the new one, and an old line inside stays inside (`additions._hidden`: a code fence, a line
+    of three backticks with no backtick after them or of three tildes, to its closing fence, which
+    stands at most three columns past the margin or past the text of the list item it is in, so a
+    "closer" four columns in or after a tab closes nothing; an indented code block, four columns past
+    the list item it stands in and after no paragraph line; CommonMark's seven kinds of raw HTML block,
+    `additions.HTML_BLOCKS`, a lone closing tag of the raw kinds, `</pre>`, among them as markdown-it
+    reads it; a block opened inside a list item ends where the item does; the rest of a list marker's
+    line is the first line of its item, so a fence or a tag there opens inside the item). So an added
+    lone fence, tilde fence, `<pre>`, `<script>`, `<?` or `</pre>` that runs over old text is refused,
+    "an added line turns old text into code" (or "into a raw HTML block"), and so is an added fence
+    that closes an old one early or a margin paragraph that makes an old indented code block a
+    paragraph ("takes old text out of code"); one that no old line follows changes nothing and is
+    accepted. Every old line is what it was, at the depth of list items it was: a line of a paragraph,
+    a list item's first line, a thematic break, a table row, a heading's text or underline ("an added
+    line changes how old line N reads: it was …, and is now …"): an underline (`===`, `---`) indented
+    under an old list item's line makes it a heading; a plain line directly above an old `---` makes
+    that a heading's underline, and above an old item numbered 2 makes it a line of a paragraph (a list
+    item interrupts a paragraph only when it is numbered 1); a block quote line directly above an old
+    table makes its rows lazy lines of the quote. Every old heading and bold label is read
+    again as it stands, and no old line becomes one (an added line that runs into an old label, "is no
+    longer a heading or a label of its own"). An added line of `=` or `-` signs directly under an old
+    non-blank line at the margin is refused too, where CommonMark would read a thematic break after a
+    list item. An added `<details>` (or `<dialog>`), whose content a reader does not see until he opens
+    it, is closed in the lines added with it, or in the same growth of an old line, wherever it stands;
+    one named in a code span or escaped (`` `<details>` ``, `\<details>`) is text. Each refusal names
+    the added line and the first old line whose reading it changes. An added line that opens with a
+    code span of three backticks closed on the same line (`` ```x``` ``) is no fence. The text inside a
+    fence or an HTML block that the added text closes is not read.
+  - **New units.** Every other added line lies inside a new unit or inside one of those lists. A new
+    unit stands right after the last unit of an existing layer (after its opening text when it has
+    none), or of a group of one, before what closes it (`### Examples`, `### Dependencies`, the next
+    group, the next layer), and ends where the old text resumes. It has the form of the last unit there
+    by position (the heading level, a bold label, a bold label in a list item, the `§` before the id),
+    and a deeper heading only at a level the supplier's units hold one. Where the layer's last units are
+    those of a group (`### D7.7` holding `#### D7.7.1` … `#### D7.7.6`), the next unit of the group
+    (`#### D7.7.7`) and the next unit of the layer at the group's level (`### D7.8`) end it, each alone or
+    both in one change, the group's first. Its id continues the numbering of the last unit there in the
+    supplier's style (`additions.candidates`): the next id in sequence, which is the last unit's id with
+    its last number (or its capital letter: `10C`, `10D`) raised to the first value no heading or label
+    opens with, prefix, separators and zero padding kept (numbering that runs on into the next layer is
+    skipped over); or a later id when every id it skips is mentioned in the README before the change. An
+    id is mentioned when it stands outside code fences as a token of its own, not inside a longer id or
+    number (after a section sign or a word, in a table, in a sentence such as "the section numbers 2.30
+    and 2.52 are not used", as a bare decimal; `4.16` is not mentioned by `(2.4.16)` or by `14.16`), when
+    it lies inside a range after a section sign (`2.9` in `§§2.8–2.10`), and when the worker skips it
+    (below). Nothing the change adds makes an id mentioned, and an id that is itself mentioned is no
+    reason to refuse it. A lettered id (`2.11a`) is accepted only when the plain id after the last unit is
+    taken, and otherwise refused with the id to take named. In a layer with no unit, when the README
+    numbers the units of each other layer by that layer's identifier (`2.1`, `2.2` in `Layer 2`), the new
+    unit takes the first id of that numbering (`3.1` in `Layer 3`), or none. In a layer whose units carry
+    no id, the new unit carries none and has a title no heading or label of the README has. It has a
+    title, a statement (the rest of a label line counts) and a needs line: `*Needs:*`, or the labelled
+    line the layer's own units write for what they rest on (`*Prerequisites:*`, `*Source and
+    prerequisites.*`, `*Rests on:*`), compared without case, a plural `s` or the closing punctuation
+    (`*Sources and prerequisites.*` is that line). No other labelled line is demanded: a record line
+    (`*In Tau Ceti:*`, `*Tau Ceti:*`, `*Lean:*`, `*Origin:*`, `*Method of the formal proof:*`) never is,
+    and the sources are the review's matter (a new unit cites a source only with a locator the
+    consumer's or the supplier's README already gives; one without a source line derives its statement
+    from the sections in its needs line).
+  - **The worker's id** (`additions.next_ids`, `additions.apply_addition`, the renumbering at the port):
+    the next id in sequence that is not taken, past only the ids the README on main names in a sentence
+    saying numbers are not used (a word of "number", "numbering", "id", "identifier", or their plural,
+    with "not used", "unused", "not assigned", "skipped" or "reserved"; a sentence ends at its full
+    stop, at a blank line and at the end of its list item, and "Neighbouring roadmaps, not used here"
+    is none) or cites after a bare section
+    sign, one that no roadmap's name or source's key precedes (`see §2.9`, `(§2.9)`, `§§2.8–2.10` with
+    its inner ids; not `Gears §2.9`, `[Quill], §2.9` or `p. 3, §2.9`; a capitalised word other than a
+    common one such as See, In, By or Cf. counts as a name, and so does a word with a digit), which
+    would read as a citation of the new unit (`additions.referenced_ids`). A sign cites another roadmap
+    or a source, and is not bare, also when it stands under a heading of the list of suppliers that names
+    a roadmap (`### From TauCetiRoadmap.Gears`, `### From Gears`, `### GearTrains`), in the text of a link
+    out of the folder (`[§2.9](../Gears/README.md)`, `[§2.9](/Gears/README.md)`), or after a roadmap's
+    name, a source's key or a link out of the folder earlier in its sentence, list item or paragraph
+    (`GearTrains Layer 2 (§2.4 a cog, §2.9 a train)`, `GearTrains gives a cog, and its §2.9 a train`); a
+    roadmap's name there is a capitalised compound word (`GearTrains`, `XYZSprings`,
+    `TauCetiRoadmap.Gears`) and a source's key one in brackets (`[Quill]`, or a link to an anchor of the
+    page, `[Quill](#quill)`) or of letters and a year (`Quill94`). Nor is a sign bare after an author
+    earlier in its sentence (`additions._sourced`: a name, `Quill` or `Quill–Pen`, that does not open the
+    sentence and goes on as a citation does, with a comma, a year or "et al.": `(Quill, the cog lemma;
+    and §2.9)`, `Quill (<year>) shows in §2.9`; a name followed by a word, `Penlow transforms (§2.9)`
+    or `Nibson inputs`, is none), after a key in lower case right after a bracket (`(quill, §2.9`), or
+    before a page locator (`§2.9, p. 45`, `§2.9 (pp. 4–5)`, `§2.9, pp.4–5`: a locator with no space
+    ends the list of ids, and is no id of it); a sentence ends there at `.`, `!`, `?` or
+    `:` before a capital. A locator noun (`Lemma 2.32`) and a bare decimal (`1.5 times`) are no reason
+    to skip, and an empty layer takes its first id unless one of those says otherwise. The checker
+    counts every id after any section sign (`§6.8's` too), and every id the worker skips, as mentioned,
+    so every id the worker gives is one it accepts; a unit that carries an id the checker accepts there
+    keeps it.
+  - **The supplier's own lists** (`additions._list_blocks`): the sections under the headings the
+    READMEs on main write over a list of their own, with their subsections whatever their headings; the
+    paragraph a `**Dependencies:**` label opens (up to a blank line or a heading, the label's own line
+    one of its lines, and a paragraph or list item added after it one of its own lines unless it opens
+    with a bold label that starts a unit, below); and the block of entries a label
+    of `additions.LIST_LABELS` opens, where the census of main found a list under it: `**Owned
+    elsewhere and consumed here.**` and `**Owned elsewhere.**` over what the roadmap
+    takes from others, `**Owned elsewhere and applying this roadmap.**` over the roadmaps that use
+    it, `**Dependency order.**` over its Dependencies. Such a block runs from the label's line, one
+    of its lines, to the first blank line after which a heading or another bold label opens a block (or
+    the end of the README), or to a heading; no heading goes in it. Inside a layer, a paragraph or list
+    item added after a `**Dependencies:**` paragraph that opens with a bold label the new text reads as
+    the start of a unit (in a layer with no unit, any bold label with a title of its own, `**Zeta.**` or
+    `- **Zeta** …`; elsewhere, one that carries an id, `**3.2 Ratchets.**`) is no line of the list: it
+    and the lines after it are judged as a new unit, accepted only as an honest unit at the end of the
+    layer, and otherwise refused as one, most often with "the added unit Zeta runs into line N of the
+    supplier (`…`): a new unit ends where the old text resumes, at a heading, the next unit or the end of
+    the layer" or "the added unit Zeta stands in the middle of `Layer 1: …` (inside its opening text): an
+    addition goes at the end of the layer, right after its last unit" ("(before …)" in a layer with
+    units). A plain paragraph or list item there, and one that opens with a bold label that starts no
+    unit (`**Checks.**`, `**Dependencies of …:**`), stay lines of the list. The headings come from a
+    census of every heading outside the layers on main (of level 2, and those directly under a level-2
+    section that is no layer), each read by what its section holds; the code holds the result as
+    explicit vocabularies (`additions.LIST_HEADS`, `additions.LIST_TAILS`): a head of one kind, with
+    nothing after it or one of the tails main writes after a head of that kind, and a number before it
+    (`## 3. Exact supplier contracts`), or an id before a heading of Dependencies (`#### F.1
+    Dependencies`).
+    - *Suppliers* (what the roadmap takes from others, roadmaps or the library): `Exact supplier
+      contracts`, `Results taken from other roadmaps`, `What the library already provides`, `What
+      Mathlib already has (consume)`, `What Mathlib supplies`, `What Tau Ceti supplies`, `Already in
+      Mathlib or Tau Ceti`, `Prerequisites`, `Consumed, not redefined`, `Imported interfaces`, `From
+      other roadmaps`, `Cross-roadmap dependencies`, `Shared objects and their owners`, `Owned
+      elsewhere`, `Not owned here` (a list of what the roadmap takes from others),
+      `Library boundary`, `Supplier abbreviations` and the other heads of the list; tail "and
+      boundaries".
+    - *Consumers* (which roadmaps use this one): `Downstream consumers`, `Consumers`, `Downstream reuse
+      contracts`, `Continuations in other roadmaps`, `Neighbouring roadmaps on main`, `Supplied to other
+      roadmaps`, `The exported interface` and the others; tails "and boundaries", "and comparison
+      boundaries".
+    - *References*: `References`, `Bibliography`, `Mathematical sources`, `Sources`, `Design
+      references`; tails "and numbering", "and source versions", "and locators".
+    - *Dependencies*: `Dependencies`, `Dependency order`, `Ordering`, `Build order`, `Internal
+      dependencies`, `Milestone graph`, `How they depend on one another` and the others; tails "and
+      order", "and parallelism", "and completion", "and references", "and acceptance examples", "and
+      claim size", "— the dependency graph".
+
+    Any other heading opens no list, whatever its words: a section the census found holding scope,
+    ownership or boundaries (`## Scope and ownership`, `## Coordination`, `## Boundaries`),
+    conventions, how to read, notes or corrections on the sources, limits (`## Source and interface
+    limits`, `## Sources and proof requirements`), worked examples or provenance, and a head with
+    another tail (`## References and notes`). Inside a list, a subsection the census found holding no
+    list (this roadmap's own targets, `### Foundations owned here`, `### Headline acceptance
+    signatures`; hypotheses it carries, `### Inputs taken as hypotheses`; notes and corrections on its
+    sources, `### Notes on the sources`: `additions.CLOSED_SUBSECTIONS`) is closed, as a subsection of
+    contracts or gaps is (below), and so is a subsection that holds a unit of the roadmap, whatever its
+    title (`additions._holds_unit`): its own heading opening with an id of the roadmap's numbering (`###
+    8.1 …` under `## Downstream consumers`, the shape of the ids of its units, not after `§`), or, in
+    its own text (up to its first subsection), a line opening with the needs label, a `**Checks.**`
+    label or a label opening with such an id. A subsection whose heading opens with a roadmap's name
+    or `From <Name>` (`### From TauCetiRoadmap.Gears`, `### GearTrains: pawls`) holds that roadmap's
+    contracts, whose needs lines, Checks and ids are the list's own form there, so only a numbered
+    heading of its own closes it; a heading of the lists' vocabulary (`### From other roadmaps`) is a
+    list. This closes subsections the titles do not: subsections of
+    contracts with Checks under a title that names no roadmap (`### Supplier: …`, `#### Interfaces
+    consumed in §…`), statements under `## Downstream consumers` (`### 8.1 …`), and a numbered statement
+    inside a supplier subsection (`#### 1.1 …`). The refusal under a closed subsection names it and says
+    where the entry goes instead: before it, at the end of the list's lines above it, or in a new
+    subsection after its section, at a level from the closed subsection's own up to that of the list's
+    highest subsections, below the list's own heading and never at its level; it names those levels (a
+    `###` heading after a closed `###` under a `##` list; a `###` or `####` heading after a closed `####`
+    under a `###` subsection of a `##` list).
+
+    A few sections are read as lists and hold prose or statements beside the list; their added lines
+    and growths are accepted, and only the review reads them (it is given every one, below): the
+    README's only list under a heading that also names its scope or design (`## Prerequisites`, `##
+    Scope, carriers and suppliers`, `## Carriers, conventions and suppliers`, `## Native floor and
+    design direction`, `## Dependency order and acceptance examples`, `## Dependencies and single
+    ownership`, `## Design evidence and existing interfaces`, `### Imported interfaces`, `### Imported
+    log …`, `### The canonical carrier`, `### The exported interface`, `### Supplied to later
+    roadmaps`, `## Downstream consumers and boundaries`, `### Existing distribution and Frobenius
+    implementation`, `### Existing interfaces`); a subsection of contracts
+    whose entries are closed but whose last paragraph is prose (`### Supplier reductive-git`); a
+    subsection of comparisons in prose (`#### Comparisons constructed in this roadmap`); the opening
+    paragraph of a subsection whose own subsections are closed (`### Expanded supplier contracts`); and
+    the block a label of `additions.LIST_LABELS` opens where it holds prose: owners named in paragraphs
+    instead of entries, or paragraphs after its last entry, up to the block's end.
+    Inside a list, any line may be added anywhere: a paragraph, a list
+    item, a table row, a line under an old one, a heading below the list's own heading and not above the
+    list's own highest subsections; and an old line other than a heading may grow at its end. Nothing
+    about an entry is checked: its form, the roadmap it names, whether a new unit needs or cites it,
+    where it stands. A heading at the list's own level or above, a new `##` section, is no line of the
+    list. Added lines that run on from a list into a heading it does not hold, or into a label after the
+    block a label opens, are judged in two parts: the lines up to it as lines of the list, and the lines
+    from it on as a new unit when they open one (a sentence under the last line of `#### F.1
+    Dependencies`, then the group's new unit `### F.1.11`), each accepted or refused by its own rule.
+    When the lines from a heading on open no unit, the heading is refused ("`<heading>` added after the
+    lines of a list of the supplier (…); this line is neither"); a label that opens no unit ends
+    nothing, and the lines stay lines of the list, handed to the review with the rest. What the
+    lines say is the review's to read (below), and the check hands them to it:
+    `Addition.lines` holds each line it added to a list, each old line it grew there (whole, with the
+    number of characters it appends), and each contents line, with its line number and the list it
+    stands in.
+  - **A contents line:** one list item per new unit in a contents section that comes before the first
+    layer.
+  - **Never**, in any text the change adds (a new unit, a line of a list, an old line's growth; a line of
+    a code fence is not read): a gap, `gap:<slug>` in any letter case and with or without a space after
+    the colon, or the words "must provide", "to be provided" (with "by" after it or not), "is requested
+    from", "requested of", in any letter case (`additions.ADDED_GAP_WORDS`), read with the line ends of
+    the added text as spaces (`must` ending an added line and `provide` opening the next), with the
+    old text of a line before its growth (an old line ending `Gears must` that grows by `provide a
+    pawl`), and with the old line right above an added line that opens no entry of its own (old `Gears
+    must`, added `provide a pawl` under it), block quote markers and emphasis read as spaces (`must`
+    over `> provide`, `**provide**` or `_provide_`); a blank line, a list item, a table row or a heading
+    opens new text, so `must`, a blank line, `provide`, or `must` and a list item opening `provide`, is
+    no wording; an HTML comment (`<!--`, anywhere in a line; a
+    section tag's anchor is none); text that extends an old entry that states a contract, one that holds
+    "must provide" in any letter case (`additions.CONTRACT_WORDS`): its line growing, or a line going on
+    directly under it. A list item, a table row, a heading or a paragraph after a blank line is an entry
+    of its own and no extension; an old line that names a `gap:<slug>` among other needs (a layer's
+    Dependencies paragraph, a needs list) states no contract and grows at its end like any line of a
+    list, its growth holding no gap. Under a heading inside the list of suppliers that states a contract
+    or lists gaps, one holding "must provide", "gap", "gaps" or "to be provided" in any letter case
+    (`additions.CONTRACT_HEADING_WORDS`, whatever stands before or after the words: `### What Gears must
+    provide`, `### 2. Supplier gaps and open questions`), nothing is added: no line grows, and no line,
+    paragraph, list item, table row or deeper heading goes in ("the contracts of … are not extended"); a
+    subsection after it, at a level from its own up to that of the list's highest subsections (below the
+    list's own heading), is one of its own. A list of suppliers whose own heading
+    holds those words (`## Exact supplier contracts and gaps`) is closed as a whole.
+
+  An old line that grows anywhere else (a statement, a proof, a check) is a changed line. Every
+  refusal of a line names the rule: in a supplier's README a change may add units at the ends of layers
+  and lines inside its own lists or its contents; the line is neither.
+
+  **What the check does not read, and who reads it.** The check reads where an added line stands and
+  that the old text stands; of what an added list line or an old line's growth says it reads only a
+  gap's wording and an HTML comment. It does not read whether a list line is true, what it names, or
+  whether it carries a statement, a proof, an instruction, or a correction or change of what an old
+  entry or an old section says; nor a gap in other words (`### What Cogs shall deliver`, `### Open
+  obligations of Gears`, ``must `provide` ``, `gap : x`, a zero-width character inside a wording); nor
+  text a reader of the rendered page does not see: a link's title, an image's text, a link reference
+  definition, a `[//]: #` comment, a hidden span, a details block, a processing instruction or another
+  raw HTML block that closes, a zero-width or bidirectional character, an anchor that is no section
+  tag; nor the text inside a code fence. All of that is the reviewing model's to read, under the
+  general rule on untrusted text (`prompts/sections/untrusted.md`): the review brief of a supplier's
+  folder says that the worker checked only that the old text stands and that the added sections are
+  placed and numbered by the rule, that it read none of the added list lines, and that a statement, a
+  proof, an instruction, a correction of or a change to an old entry or section in a list line is a
+  finding; and it quotes those lines with their line numbers (`lanes/prreview.ADDITION`,
+  `addition_lines`), or says in one sentence that there are none. The add-mode section on supplier
+  additions says the same to every review.
+
   Its `Suggested.lean` keeps every old line and gains whole declarations at the end of the file or of
   a namespace or section body, and imports in the header; no `variable`, `include`, `open`,
-  `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`, `notation`, `syntax`,
-  `elab`, `run_cmd`, `alias`, `unseal`, `deriving instance` or other command is added, at the margin or
-  indented, whatever attributes or modifiers stand before it (`private axiom`, `@[simp] axiom`); `open
-  ... in` inside a declaration is allowed. The gate's text checks of a `Suggested.lean` find nothing
-  new in it (a hit is compared with the old file's by its text, the line numbers it names aside).
-  Nothing else in the folder changes. An addition is made only to a roadmap on main under the active
-  directory.
+  `namespace`, `section`, `end`, `axiom`, `set_option`, `attribute`, `macro`, `notation`, `notation3`,
+  `syntax`, `elab`, `run_cmd`, `alias`, `unseal`, `deriving instance`, `irreducible_def`,
+  `suppress_compilation`, `assert_not_exists`, `library_note`, `erase_aux_lemmas` or other command is
+  added, at the margin or indented, whatever attributes or modifiers stand before it (`private axiom`,
+  `@[simp] axiom`); `open ... in` inside a declaration is allowed. The gate's text checks of a
+  `Suggested.lean` find nothing new in it (a hit is compared with the old file's by its text, the line
+  numbers it names aside). No other file of the folder changes. An addition is made only to a roadmap
+  on main under the active directory.
 - **The gate.** A substance count `gaps` fails for every `gap:<slug>`, every `What <Supplier> must
   provide` line and every list item of a gap subsection under `## Exact supplier contracts` that the
   README on the merge base did not have, code fences aside. An entry with no slug is the base's entry
@@ -618,8 +844,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   place adds one. A folder the change moves is compared with its README where it was; a new roadmap
   fails for each gap it names. The gaps already there are a note, `N supplier gaps inherited from
   main: ...`, never counted. A change to another roadmap's folder that is an addition is no
-  `outside-folder` hit and is listed in the result's `additions`; a change that is not stays a hit,
-  naming the line changed or removed. The targeted build then builds the supplier's module and its
+  `outside-folder` hit and is listed in the result's `additions`, a change of its README alone in
+  section tags added is no hit either (a tag removed or moved, or another file changed beside it, is
+  one: `additions.tags_only_change`), and a change that is neither stays a hit, naming the line changed
+  or removed. The targeted build then builds the supplier's module and its
   importers too. In the gate of a folder's review the other folders of its pull request are its
   own and allowed, except on a pull request the worker's port opened (the reviews, below).
   `tauceti-roadmap gate --supplier-gaps contract|add` checks in a mode other than the configuration's;
@@ -628,22 +856,25 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   exactly as it goes into the supplier's README) and `additions/<slug>.lean` (its declarations, import
   lines first), with one record each in `packages/<Name>/additions.json`,
   `{"additions": [{"slug", "supplier", "layer", "group", "id", "title"}]}` (`{"additions": []}` when it
-  adds nothing; `group` only in a layer of groups). Every `gaps` entry of the accepted plan has a
-  record (a section of the roadmap itself names the roadmap as its supplier and has no unit file).
-  `additions.apply_addition` puts a unit right after the last unit of its layer in the supplier's
-  README as it stands, or, in a layer of groups, of the group the record's `group` names (its heading's
-  text or its id; when it names none, the group whose numbering the unit's id goes on with), under the
-  next free id there (the one no source locator names), and its declarations at the end of the
-  supplier's `Suggested.lean`; a unit never moves to another group. It finds the layer by the
+  adds nothing; `group` only in a layer of groups, a flat group's being its `X.g`, `F.0`). Every `gaps`
+  entry of the accepted plan has a record (a section of the roadmap itself names the roadmap as its
+  supplier and has no unit file). `additions.apply_addition` puts a unit right after the last unit of
+  its layer in the supplier's README as it stands, or, in a layer of groups, of the group the record's
+  `group` names (its heading's text or its id; when it names none, the group whose numbering the unit's
+  id goes on with; a heading at the level of a group whose units end the layer, `### D7.8`, ends the
+  layer), under the id the unit carries when the checker accepts it there on main, else under the
+  worker's id there (above), and its declarations at the end of the supplier's `Suggested.lean`; a unit never
+  moves to another group. It finds the layer by the
   heading's text, else, when main has reworded the heading, by its identifier (`Layer 3`, `B4.`); it
   refuses a unit of another form than the last unit there, one without an id where the units carry
   ids, and a text that once inserted is not read as a unit of that layer. Records are matched by slug
   and title, never by id (a label that carries its id alone in bold, `**11.3** Title. ...`, is named by
   the phrase after it). The package's check applies every unit to the supplier on main and refuses a
   gap in the README, a planned gap without a record, a layer or group main does not have, a unit that
-  does not apply, a unit whose id is not the one it takes on main (an id the supplier has already is
-  named as such), a change that is not a supplier addition, a record whose title is not its unit's, a
-  citation missing from the README, and a unit file no record names; it elaborates each supplier
+  does not apply, a unit whose id the end of its layer (or group) on main does not accept (the next id
+  there, or one past ids the supplier mentions; an id the supplier has already is named as such), a
+  change that is not a supplier addition, a record whose title is not its unit's, a citation missing
+  from the README, and a unit file no record names; it elaborates each supplier
   `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
   its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
   are planned additions, each general, belonging to its supplier, its `section` naming the layer it
@@ -683,8 +914,19 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   A citation of a missing section is P1, one of a section that does not state what is used P2, a
   dependency named only in prose P2. The sources of a new unit are checked by the review: a source
   cited with a locator neither README gives is a finding, and so is a unit without a source line whose
-  statement does not follow from the sections in its needs line. A pull-request review of a supplier's
-  folder whose change is an addition reviews the added sections only, as a review of the change. On a
+  statement does not follow from the sections in its needs line. The lines an addition adds to the
+  supplier's own lists, which the worker's check does not read (above), are the review's: they are
+  true, they name only what a new unit needs or cites or which roadmap uses it, and they carry no
+  statement, proof or instruction; a correction of or a change to what an old entry or an old section
+  says is a finding. A pull-request review of a supplier's folder whose change is an addition reviews,
+  as a review of the change, the added sections and every added list line, which its brief quotes
+  (`lanes/prreview.addition_lines`) in a fence, one row per line opening with its line number: a grown
+  line whole, with the number of characters added at its end; at most 2,000 characters of a line (a
+  grown line's last ones), with the number left out; every line separator other than the line end (a
+  carriage return, a vertical tab, a form feed, U+0085, U+2028, U+2029 and the like) as its escape,
+  `\u2028`, so that a row is one line whatever reads it; above 300 rows, the rows shared over the lists
+  (each list an equal share, a list that needs fewer handing the rest on), and a note naming each list
+  and the lines of it left to the change set. On a
   pull request the worker's port opened (its marker, its label and a listed author, below), the gate of
   each folder's review, and of the review's repair, holds the pull request's other folders that are on
   main to the additive rule, read since the merge base with the pull request's base, for the roadmap
@@ -700,11 +942,39 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   overlaps`, and the brief's `scratch/overlaps.md`) with "the second to merge renumbers its addition and
   its citations"; nothing resolves it, and the same unit added twice (a stacked pull request) is none.
   Citations are read in every form above, and in `Family/Name §1.2`, `[Name] §1.2`, `Name **§1.2**`,
-  `Name CL2, §1.2` and a table's `| Name | §1.2 |`, so a renumbering rewrites them all.
+  `Name CL2, §1.2`, a table's `| Name | §1.2 |`, and with no section sign for an id that opens with a
+  letter (`Name AL.0.3.8`, `Name SR.0–SR.4`), so a renumbering rewrites them all.
 
 **Switching to `"add"`.** No record needs a hand migration. What was made under `"contract"` stays
 under it, by a mode stamp (`"supplier_gaps": "add"`) that everything made under `"add"` carries and
 that `"contract"` never writes; under `"contract"` every stamp is ignored.
+
+- **Every worker first runs a build that has the rules above.** A worker on an older build reads the
+  key as well, but under `"add"` it holds suppliers to older rules. A build from before the supplier's
+  lists were read refuses every line added to a list, briefs its reviews that an addition changes
+  nothing else in the folder, with no list lines, refuses a lone code fence before old text and
+  accepts an unclosed `<pre>` in a new unit. A build that reads the lists under the headings it names
+  but not under those of the census (`tauceti-roadmap --version` prints `tauceti-roadmap 0.1.0`, a
+  version with no build) refuses a line added to a list under a heading it does not read (`## Results
+  taken from other roadmaps`, `## What the library already provides`, `## Ordering`, `### Consumed,
+  not redefined` and the others above); reads `## Source and interface limits` and `## Sources and
+  proof requirements` as lists of references; accepts a lone fence, an unclosed `<pre>`, `<script>` or
+  `<?` wherever no old heading or bold label follows it, an unclosed `<details>` anywhere, a line of
+  `=` or `-` signs under an old paragraph line, a fence or `<pre>` on a list marker's line in front of
+  an old item's continuation, a line of `=` or `-` signs indented under an old list item, a lone
+  `</pre>`, and a plain line that makes an old `---` an underline or an old item numbered 2 a line of a
+  paragraph; refuses a line added under `### Not owned here` or after `**Owned elsewhere.**` and the
+  other labels above; takes a line in a subsection that holds a statement (`### 8.1 …` under `##
+  Downstream consumers`); and quotes to its reviews only what a grown line appends, every line whole
+  whatever its length and separators, and the 300 lines with the lowest numbers. So the switch is made
+  only when every worker of every operator runs this build or a later
+  one. To check: install the tool on every host and run `tauceti-roadmap --version`, which prints the
+  installed build, `tauceti-roadmap <version>+<hash>`; each worker logs the build it runs when it
+  starts, in the line `worker <id> as @<operator>, …, build <version>+<hash>` at the head of a run in
+  `workers/<id>/rounds.log`, and a worker whose installed build changed exits at its next round
+  boundary (`installed build changed (old → new); exiting for restart`) and starts on the new one.
+  Switch when the last start line of every worker names the build `--version` printed on its host; a
+  worker that has not restarted since names an older one.
 
 - A review is held to the mode of the brief it was written from: a worker's comment by the stamp in
   its marker, a comment review without one by the stamp of the brief pinned on the pull request (a
@@ -738,7 +1008,9 @@ that `"contract"` never writes; under `"contract"` every stamp is ignored.
   opened it, which is known by what the port alone does together: the marker, the label `[roadmap]
   pr_label`, and an author among the project's operators (`[board] operators`, else the running
   login) or the pool (`[roadmap] pool`). Every repair of the description keeps the marker verbatim.
-  The pull-request review, the gate rounds and a red-team fix of the pull request all read it. Every
+  The pull-request review, the gate rounds and a red-team fix of the pull request all read it, and a
+  red-team pass of the pull request whose job carries no stamp runs under the stamp its marker carries
+  (a stamped job runs under `"add"` whatever the marker). Every
   other roadmap pull request the worker reviews, opened by a person before or after the switch, is
   held to `"add"` from the switch on: each gap its change adds since its merge base is a
   `gaps` hit, which an acceptance reports as a finding or calls a false positive. A pull request that
@@ -746,8 +1018,9 @@ that `"contract"` never writes; under `"contract"` every stamp is ignored.
   adding the README of each) is not reviewed in either mode, and nothing of this applies to it.
 - A pull request made by hand over several roadmaps (it edits consumers, adds units to their
   suppliers, or both) is reviewed folder by folder when it is not a chore: one review for each roadmap
-  folder whose README or Lean changes. A folder whose change is an addition is reviewed for its added
-  sections, as a review of the change; every other folder is reviewed in the ordinary way, its own
+  folder whose README or Lean changes. A folder whose change is an addition is reviewed as a review of
+  the change: its added sections and every line it adds to the supplier's lists, which its brief
+  quotes; every other folder is reviewed in the ordinary way, its own
   `gaps` counted. In the gate of each folder's review the other folders of the pull request are its
   own, and allowed: they are not held to the additive rule there (that rule holds them only on a
   pull request the worker's port opened). Nothing about such a pull request is refused or held for
@@ -838,7 +1111,7 @@ read as an instruction.
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers, labels | the PR branch owner | finding sections, clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
 | prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
@@ -1138,17 +1411,27 @@ batch size of 0, a query that failed) is read by its number (one REST read). A p
 head, review label or state has changed since the listing by the time its slice is read (a push
 during the run), or that cannot be read again, is left to the next run (`#N: left to the next run
 (its head moved to <head7> since this run listed it)`); no pull request is decided on the head the
-listing gave. The rounds of
-the pull requests the listing does not show (closed ones) are closed after the last slice, then the
-aggregates are labelled and the checks of accepted texts filed. A pull request that cannot wait for
-the next run gets its rounds from `board sync --reviews-only --pr N` (below).
+listing gave. The listing reads every label of a pull request: past its first 50, the rest by REST
+(one read more for such a pull request), so that a pull request with many labels is not found moved
+on every run. The rounds of the pull requests the listing does not show (closed ones) are closed
+before the first slice, so that a run cut off later has closed them; after the last slice the
+aggregates are labelled and the checks of accepted texts filed. The pull requests due a check of
+their text are read again first, in one batch: one whose head moved since its slice was read gets no
+check for the head it left (`#N: text not checked (its head moved to <head7> since its slice was
+read)`). A pull request that cannot wait for the next run gets its rounds from `board sync
+--reviews-only --pr N` (below).
 
 A review nobody has taken is closed as `superseded` (set
 done, with a comment `Superseded: #N is at <head7>` or `Closed: #N is closed`) when its pull request
 moves on or closes; a claimed or submitted one finishes. The log reads `#N: PRREVIEW-<Leaf>~1
 created`, `#N: PRREVIEW-<Leaf>~1 superseded`, `#N: ai-found-no-errors added (...)`, `#N: ai-found-no-errors removed
 (head moved)`. A head that moved without changing the roadmap folders is not such a move
-(`carry_unchanged`, below).
+(`carry_unchanged`, below). The `superseded` label goes on with `state:done`, in one write; a round
+whose issue could then not be closed is said so (`#N: PRREVIEW-<Leaf>~1 set done, not closed (...)`), and
+the next run reads its issue by number and closes it while it is open, `state:done` and `superseded`
+(`#N: PRREVIEW-<Leaf>~1 closed (set done as superseded by an earlier run)`); an issue that reads closed is
+left as it is, with no second comment. A round of a closed pull request that cannot be read or closed holds
+up no other round, nor the slices.
 
 A head already reviewed gets a further round in four cases only. The first two are read from the
 answered record of the reply on the pull request. A review that did not accept and was answered without moving the
@@ -1573,9 +1856,13 @@ acceptance never does. The repair runs after the review's comment and before the
 so the job stays claimed throughout, on the same worktree, with the gate lane's own steps: the
 review comment just posted is the review to answer (`scratch/reviews.md`, and `answered.json` in the
 job folder records its version), the agent runs on the `gate` brief and writes its report to
-`repair-report.md` in the job folder (one `## H01 (…) — applied | applied differently | disputed |
-answered` section per point), and the checks are the gate lane's: the report's sections, no
-uncommitted change, the push gate with the targeted build at the repaired head, the elaboration.
+`repair-report.md` in the job folder (one `## H01 (…) — <disposition>` section per point, in the
+gate brief's forms, and `outside this folder: <where>` under `defer_outside`), and the checks are
+the gate lane's: the report's sections, no uncommitted change, the push gate with the targeted build
+at the repaired head, the elaboration. The repair leaves no point to the operator: that is a gate
+round's (see "Requests a gate round cannot carry out"); its brief says so, and a repair report with
+an `operator` section fails its checks (the repair is then not pushed and the review stands, for a
+gate round to answer).
 The worker then pushes onto the pull request's branch in its head repository while it is still at
 the head reviewed, posts the finding-by-finding reply (`Fixed in <sha7> (reply to the review): …`)
 whose answered record names the review comment, the worker and the new head, and sets
@@ -1778,7 +2065,13 @@ roadmap's aside):
   this pull request" ("#1125 and #1124 must merge first"), a chain ending in "→ this pull request", a
   list under "Depends on:", a "Stack." line; never a number after a negation ("does not depend on",
   "independent of"), about another pull request ("#22 depends on this pull request"), or after "merges
-  before" ("it merges before #956": #956 waits for it) or "this pull request merges first".
+  before" ("it merges before #956": #956 waits for it) or "this pull request merges first". Nor does a
+  clause that only states a condition or an alternative declare anything: from "if", "when", "whenever",
+  "once", "in case", "unless", "whether", "whichever", "whoever", "either", "the one that" or a "should"
+  that opens it, up to the next comma, semicolon or sentence end ("If #12 merges first, the rebase ...",
+  "whichever merges second", "either #12 or #13"); nor the subject of what follows a condition about this
+  pull request ("if this pull request merges first, #12 rewrites ..."). A number before the conditional
+  word still counts ("#12 must merge first if the build is to pass").
 
 A supplier the README names that the same README already names on main or at the merge base, or an id
 of an open revision it already cites there, is not the pull request's to wait for (a pin bump of a
@@ -2056,7 +2349,28 @@ take an expired lease). The round's work goes on, but it writes nothing more to 
 write it attempts (or its submission, which checks before its first push) ends the round as
 `lease-lost: the lease ... was lost: <why>`, a checked run is kept in `pending-push/` as a run whose
 push failed is (the next attempt on this worker pushes it without the agent), and the job is
-released only while it is still this worker's claim.
+released only while it is still this worker's claim. A lease whose commit cannot be read (its fetch
+fails, or it holds no lease) counts as another owner's live lease, never as a free one: a worker
+skips the job (`skip <job>: its lease could not be read`), and a `reviewing` comment waits (`<job>:
+claim by <login> waits (its lease could not be read); tried again`, and it is tried at every scan),
+until the host has seen that same lease unread for longer than the longest lease a holder of a job
+takes (a worker's, or the four hours of a `reviewing` comment's claim); the renewals of a round that
+went on unclaimed wait as long before they take such a lease. The host counts from its first sight of
+that lease, which it keeps beside the namespace's git directory in the state directory
+(`<namespace>.git.unread.json`), so a restarted worker, the next board run and each comment go on from
+it; a renewal of the lease writes another object, whose wait starts again. A first sight records the
+wall clock, the steady clock (which counts from the host's boot and is never set) and the boot. Until
+the host restarts, the wait must have passed on both clocks: a wall clock set forward takes no lease
+early, and one set back makes the wait longer by as much. After a restart the wall clock alone counts,
+so a wall clock set forward between the first sight and a later one, across a restart, shortens the
+wait by as much. A file of first sights that cannot be read or written, or whose lock another process
+holds for more than two seconds, leaves the sight in that process's memory (a lease stays held); an
+entry goes at the file's next write once it is older than its wait by a day, and a time in the file that
+is not a finite positive number counts as no sight. A `reviewing` comment that has waited for such a
+lease longer than its claim would live claims nothing once the lease frees: `<job>: claim by <login> not
+taken: it waited for a lease that could not be read longer than a comment's claim lives (4 h)`, and the
+comment is handled. A lease commit git cannot write (a full disk) is an error: nothing is pushed, and
+the ref keeps the lease it held.
 
 A worker id runs one process at a time (`workers/<id>/worker.lock`): at its start a worker releases
 any lease its previous process left behind (killed before it could release, or crashed), and any
@@ -2193,6 +2507,105 @@ done, labelled `superseded` and closed with `Superseded by GATE-<Name>~k, which 
 references` (logged `GATE-<Name>~j: superseded by GATE-<Name>~k (waits on the same references)`;
 `; dry run: not written` without `--yes`). A round a worker took meanwhile is left alone.
 
+**Requests a gate round cannot carry out (`operator`).** A gate round commits only inside its
+roadmap's folder. Its report heads every section `## H01 (<login>) — <disposition>` and settles each
+point of a review or comment as `applied`, `applied differently`, `disputed: <reason>` (the reason
+on the heading line, the evidence below), `answered: question` (a question that asked for
+information, answered), `already satisfied: <where>` (the head already meets the request, and the
+section says where), or `operator: <what would have to be done>`: a request the round may not or
+cannot carry out, such as renaming the roadmap (its folder, module path or canonical name), a change
+in files the job may not commit to, the pull request's base, branch or merge, repository or board
+settings, or a decision that belongs to the pull request's author (withdrawing or splitting the pull
+request, its ownership, its scope against another roadmap). An `operator` section names in its
+heading the comment it comes from and that comment's author, as `scratch/reviews.md` heads each
+comment (`## H02 (<login>, comment-123) — operator: rename the roadmap Foo to BetterFoo (its folder,
+its module path and its name in metadata.toml)`), puts what would have to be done after `operator:`,
+and says in its first sentence why the round cannot do it.
+
+The lane checks what it can see, not only the words. In every gate round, whether it answers a
+person's comment or the board's own reviews alone, the report fails its checks before its push gate,
+and nothing is posted, when: (1) a disposition that opens with none of `applied`, `disputed`,
+`answered`, `already satisfied` leaves the point to someone in other words (`left to the operator:
+…`, `handed over`, `for the author`, `deferred`, `to the maintainers`, …); (2) a disposition that
+opens with one of them leaves it, after the form, with a verb of leaving and the role it is left to
+(`disputed: left to the operator, …`, `applied differently: the folder is left to the operator`,
+`deferred to the maintainers`, `handed over to the author`); the other words after a form are the
+agent's own and are not read (`already satisfied: …, the bound for the operator norm`, `applied: the
+factors now read left to right`, `applied: stated with the author's convention`, `the case p = 2 is
+left for Part II`); (3) a disposition opens with the word `operator` without the full form above, or
+an `operator` section lacks its what, its why or its comment, or names a comment of another author;
+(4) a line reads as a section heading and is none of the report's `## ` headings: after spaces and a
+`#`, a list marker or bold, a section id (`H02`, `F01`, `2`) followed by a space, bold, a bracket, a
+colon or a dash, then within the line a dash, an en dash, a hyphen or a colon followed by a form
+(`applied`, `disputed`, `answered`, `already satisfied`, `operator`) or a phrase of (1) (`**H02 —
+answered.**`, `### H02 (…) — answered`, `## H02 (…): answered`, `- F02: applied to …`). The refusal
+quotes the line; a line of an explanation is reworded so that it does not open that way. Bold
+lead-ins pass (`**L2 — norm bound.**`, `**0 errors — build succeeded**`, `- **F01 — the hypothesis
+on p.**`).
+
+In a round that answers a person's comment (anything but the board's own AI reviews), the report has
+`## ` sections and every section is held further: `applied` or `applied differently` only when the
+round committed something (its head moved), `disputed` only with its reason on the heading line (a
+bare `disputed`, the text below it included, is refused: below the last section stands the build
+outcome, which the check cannot tell from a reason), and every other section one of `answered:
+question`, `already satisfied: <where>` or `operator: <what>`, whatever the other sections did
+(``report: H01 says `applied`, but this round's head did not move …``, `report: H01 disputes the
+point without a reason on its heading line …`, `report: this round answers a person's comment, so
+every point it neither applies nor disputes says which it is, …`). A round that answers the board's
+own reviews alone keeps free dispositions, a plain `answered` or `disputed` among them, under the
+four rules of the paragraph above. What no check can see stays the brief's: a request wrongly called
+a question or already satisfied, disputed only because the change lies outside the round's files, a
+hand-over after a form with no verb of leaving (`disputed: for the author to decide`, `disputed: a
+matter for the operator`), or a point hidden in an explanation line that reads as no heading (`**H02
+— fixed.**`).
+
+The round's other points are handled as usual (repairs pushed, the reply posted). The reply opens
+`Fixed in <sha7> (reply to the review; N request(s) left open for the pull request's author):`
+(`reply to the review, no change made; …` when the head did not move: never "no change needed"), and
+shows each such point as `- **H02** (left open for the pull request's author) — Requested: <what>.
+This reply round cannot make that change. <why> The request stays open for the pull request's
+author.` Its record names the comment under `operator`, never under `answered`. So no gate round
+answers that comment again unless it is edited (an edit is a new version), and the comment keeps the
+pull request `awaiting-author` until the author's side speaks after the reply: a later comment,
+review or inline comment of the author in any words, or a hand reply in reply form of another
+answerer (not a reply that carries a worker's record, a carried or chore note, a housekeeping note,
+or an AI or maintainer's review posted under that login), or until an approver approves the head. A
+later comment of a reviewer is a new comment and gets its round. While only such comments wait,
+`board sync` logs `#N: gate round not filed: comment-123 left to the operator, open for the pull
+request's author`. A review that points out errors and was left to the operator counts for
+`ai-found-no-errors` as an unanswered one does (see the AI review section).
+
+The round submits no report to the board: the job could not be both blocked and submitted (the
+intake refuses a blocked job's submission). Its report stays in the worker's job folder (removed
+after `[worker] keep_job_days`), so the repairs such a round pushes for its other points are
+recorded only in its reply and its commits. The round records on its job the comments it left and
+its reason (`inputs.operator_comments`, `inputs.operator_reason`) and ends in `state:blocked`, with
+the note ``Blocked by worker `<id>`: #N comment-123 by `<login>`: to do: <what>. Not done by the
+gate round: <why>. A human decides how to continue.``; `tauceti-roadmap status` shows that reason
+under the job, one line per point, from the job itself. Such a round does not hold back the next
+gate round of its roadmap (a blocked round without the record, or one in any other open state, still
+does). A later round does not read again an inline comment left to the operator that still waits,
+though it answers the review the comment belongs to: its record could not then count that comment as
+answered.
+
+What the operator does: see the change made (make it, or ask the pull request's author to), or have
+the author decide against it. Either way it is a comment of the author's side on the pull request
+after the change (the author's, or a pool member's in reply form: `Reply to …`) that settles the
+request: it moves the label to `awaiting-review`, and the next `board sync` sets the round done
+(only while it is still `state:blocked`) and closes its issue (logged `GATE-<Name>~k: done (nothing
+it left to the operator on #N waits for the pull request's author any more …)`, with a `Settled:`
+note on the issue). A change pushed without such a comment leaves the pull request `awaiting-author`
+and the round blocked. A comment of someone outside the author's side is a new review and gets a
+gate round of its own. `board sync` also closes the round once its pull request reads `closed`
+(merged or closed: `… done (#N is closed)`); a read that fails or answers anything else leaves it.
+When the issue cannot be closed, the round is left done on an open issue (logged `GATE-<Name>~k: set
+done, not closed (…)`) and a later `board sync` closes it (`… closed (set done by an earlier run
+that could not close it)`). The operator may close the issue by hand at any time. Do not move the
+job back to `state:available`: its comment no longer waits for a round, so a worker's attempt stops
+before its agent (`#N: no unanswered review`, released as a setup failure, not counted), and
+meanwhile the job, open and not blocked, holds back every later gate round of its roadmap until a
+person closes it.
+
 No gate round is filed for a pull request that revises a completed roadmap in place: one whose head
 holds `<completed_dir>/<Name>/README.md` and no `<active_dir>/<Name>/` (logged `#N: gate round not
 filed: <Name> is a completed roadmap revised in place (answered by hand)`). The gate lane works under
@@ -2217,21 +2630,36 @@ board repository (the workers' lease mechanism; the hosted workflow's token and 
 both push it), renews it every three minutes while it runs, and releases it at the end, so the
 hosted run and a maintainer's shell never interleave, however long a run takes. A run that finds it
 held prints `intake already running (intake:run-<id or host>, since <time>); nothing done` and exits
-0: wait, or let the schedule pick things up. One step does not wait: a `board sync` that finds the
-board held (with `[prreview] enabled`) prints `intake already running (...); pull-request reviews
-only` and still reads the pull-request reviews (the review label, superseded rounds, new rounds),
+0: wait, or let the schedule pick things up. A lock whose lease cannot be read is held too
+(`intake already running (its lease could not be read); nothing done`); no board run waits for that
+lock, so such a ref holds every board run up until its lease can be read again, someone deletes it, or
+a run of a host whose state directory persists finds it unread for longer than 15 minutes since that
+host first saw it.
+One step does not wait: a `board sync` that finds the board held (with `[prreview] enabled`) prints
+`intake already running (...); pull-request reviews only` and still reads the pull-request reviews
+(the review label, superseded rounds, new rounds),
 since an intake with many submissions to merge holds the board for most of an hour, run after run.
 That step has a lock of its own (`roadmap/<project>/board/reviews`), which a full sync takes for the
 same step, so it runs once at a time: a run that finds it held prints `pull-request reviews already
-running (...); left to that run`. `board sync --reviews-only --yes` is that step and nothing else,
-and never takes the board lock: use it in a schedule that runs beside the hosted board run, where a
-plain sync landing between two hosted runs would take the board from the next one. Give that
-schedule's run `--wait-lock 600` as well: the hosted workflow's token writes to the board repository
-only, so its pass files and closes the review rounds but cannot set the review label on the content
-repository (its log says `ai-found-no-errors on <content repository> not added (... HTTP 403)`), and
-on a busy board hosted runs hold the reviews lock one after another; a run that can label and yields
-every time leaves accepted pull requests without their label. With the option it waits up to that
-many seconds for the lock and then does the step in full.
+running (...); left to that run`. A lock whose lease cannot be read (its commit could not be fetched,
+or holds no lease) is held, not free: `pull-request reviews already running (its lease could not be
+read)`, and the run waits or leaves the step as for any held lock. Once the host has seen the same
+lease unread for longer than a full pass's lease lives (15 minutes), counted from its first sight of it
+(kept in the state directory, as for job leases above), a run of that host takes it: a live holder
+renews its lease every few minutes, which starts that wait again. A hosted runner starts with an empty
+state directory, so only a run that keeps trying that long gets there (a run for one pull request,
+below); a host on which that line comes back run after run cannot fetch the lease's commit (its
+network, or its credentials for the board repository), and its passes leave the step until then.
+Between runs the ref holds an expired lease that carries the record of the last rounds filed (below):
+the lock is free. Leave it: a run that finds it deleted has no record to read. `board sync
+--reviews-only --yes` is that step and nothing else, and never takes the board lock: use it in a schedule that runs
+beside the hosted board run, where a plain sync landing between two hosted runs would take the board
+from the next one. Give that schedule's run `--wait-lock 600` as well: the hosted workflow's token
+writes to the board repository only, so its pass files and closes the review rounds but cannot set
+the review label on the content repository (its log says `ai-found-no-errors on <content repository>
+not added (... HTTP 403)`), and on a busy board hosted runs hold the reviews lock one after another; a
+run that can label and yields every time leaves accepted pull requests without their label. With the
+option it waits up to that many seconds for the lock and then does the step in full.
 
 `board sync --reviews-only --pr N --yes` is that step for pull request N of the content repository
 alone, read afresh (one query by its number) and decided by the same rules: its superseded rounds, its
@@ -2265,25 +2693,56 @@ the lease of a full pass that died lasts) it deletes its request and leaves the 
 could not be written is said so (`a turn for #N could not be asked for`) and the run waits for the
 lock alone; a look that fails is no answer, never a sign that the step was done. A second run for
 the same pull request asks with a request of its own, and a step done for the first, whose read of the
-pull request came ahead of the second request, does not answer it. A request a killed run left behind is
-answered once by the next full pass. A request whose step fails stays for its run and is not tried
+pull request came ahead of the second request, does not answer it; each request carries a token of its
+own, so that one written again within the same second is never taken for the one answered. A request a
+killed run left behind is answered once by the next full pass, and deleted by the oid the pass listed,
+whatever its commit holds. A request whose step fails stays for its run and is not tried
 again in that pass (`#N: not done for the run that asked for it (...); left to that run`): GitHub did
-not answer, another error stopped the step, or a label write of the step was refused or failed (a
-hosted pass's token cannot label the content repository), so that the run does the step itself, with
-its own token, once the lock is free. A request that has expired by then (its run has stopped waiting) is
-deleted (`#N: the request of a run that has stopped waiting deleted (it expired)`).
+not answer, another error stopped the step, a label write of the step was refused or failed (a
+hosted pass's token cannot label the content repository), or the step left the pull request to the
+next run (it moved since it was read: `(the step left it to the next run)`), so that the run does the
+step itself, with its own token, once the lock is free. A request that has expired by then (its run
+has stopped waiting) is deleted (`#N: the request of a run that has stopped waiting deleted (it
+expired)`). The loss of the lock, and GitHub refusing the account or its rate limit spent, stop the
+pass, not just that step.
 
-A run that takes the lock after its last try found it held (it waited for another run) lets 30
-seconds pass before it reads the board: the board's issue listing may not show the rounds the run
-that held the lock filed last yet, and a round the listing does not show would be filed again under the same
-id. A run that finds the lock free at its first try reads the board at once. A listing that lags longer
-than that, or a run that finds the lock free a moment after another run gave it up, can still have a
-round filed twice; the intake keeps one of the two issues and closes the other as a duplicate
-(`repair_duplicates`).
+A round is numbered by its name (`PRREVIEW-<Leaf>~N`), and the board's issue listing may not show the
+last rounds filed yet: a round the listing does not show would be filed again under the same id. So
+a run gives the lock up with a record of the rounds filed in the last 30 seconds, by name, and how
+long ago, as far as it can tell: its own, and those of the record it took over, older by the time it
+held the lock. The record is the lock's own ref: the run's lease is replaced by one that has expired
+and carries it, so the lock is free, and the next run reads it in the same read that takes the lock.
+That run reads the board only once 30 seconds have passed since the last round of each name it may
+file: a pass for every name, before its listing; a run for one pull request for the names of that
+pull request's folders, after its read of that pull request, which it then reads again (a push while
+it waits is decided on, never left to the next run). Runs for pull requests of other names wait
+for nothing, so a queue of them is not held up 30 seconds a run. A record cannot be stale: it is
+written after the run's last write, only over the run's own lease, and replaced by the next run
+that takes the lock. A run that took the lock without a record to read (the ref was absent, or its
+holder stopped without giving it up, so its lease ran out) counts every name as filed when it took
+the lock in the record it leaves, and, when it waited for another run, lets the 30 seconds pass for
+every name before its first read; one that finds the lock free at its first try reads the board at
+once. A listing that lags longer than that, or a run that takes the lease of a run that stopped the
+moment it ran out, can still have a round filed twice; the intake keeps one of the two issues and
+closes the other as a duplicate (`repair_duplicates`). The record lists names and seconds only; the
+times are measured on each run's own clock, never compared between hosts.
+
+Every `board` command reads the board incrementally (`cli.board_cmd` sets it for all of them): the
+whole namespace, or the issues of one kind (open ones, or all), once in a run, and afterwards only the
+issues changed since the newest change a listing of them returned, less five minutes. An issue the run
+creates is held in each of those listings, the whole namespace's and its kind's (at once in a listing
+read before, at its first read in one read after), and moves that point in neither: it is newer than
+changes the listings have not read yet, and a creation can wait long for a write slot. A listing that
+has not yet returned any issue is read whole each time, and an issue the run created that it does not
+show yet is kept as last read, and read by its number again at most once a minute. So a pass that
+answers runs for one pull request outside a full sync reads the board's rounds and the open gate rounds
+whole once. An issue whose kind or namespace label someone takes off during a run stays in that run's
+listings until the run ends (no listing filtered by that label returns it again; the board's own code
+takes off neither label); the next run reads the board whole.
 
 So the run waits, in the worst case, for the full pass to read its listing, the board and the
 verdicts, or to finish the slice it is in and wait out the minute between two looks, and then for the
-step itself (and the 30 seconds above when it took the lock from another run). No two runs ever hold
+step itself (and up to 30 seconds above when it took the lock from another run). No two runs ever hold
 the lock at once, and a pass keeps it from its first read to its last write. A full pass that finds the
 lock held by a run for one pull request waits for it, at most five
 minutes, instead of leaving the step to it: that run does the step for its own pull request only. In
@@ -2293,9 +2752,11 @@ sync go on. Whatever stops a pass, the lines of the slices it finished are print
 N` without `--reviews-only` is a full sync, the option being the intake's.
 
 A run that cannot
-take the board lock (no push access to the board repository, no network) prints `board lock not
-taken (the lock ref could not be written); nothing done` and exits 1. A run whose lock is lost (a
-renewal finds another owner, or every renewal fails until the 15 minutes run out) stops at its next
+take the board lock (no push access to the board repository, no network, a lease commit git cannot
+write) prints `board lock not taken (the lock ref could not be written); nothing done` and exits 1. A
+run whose lock is lost (a renewal finds another owner, or every renewal fails until the 15 minutes run
+out: they are measured on the host's steady clock as well as on its wall clock, so a wall clock set
+back does not lengthen them) stops at its next
 write with `stopped: the lease ... was lost: <why>; the next run carries on` and exits 1. Every job
 creation re-reads the live board first and skips a job whose issue exists (logged `already on the
 board as #n`), and each intake closes an open job issue that duplicates another open one (`Duplicate
@@ -2662,6 +3123,13 @@ reach) is not built yet.
   A review that points out errors (requested changes, an inline comment, or words such as "false" or
   "please fix") takes `ai-found-no-errors` off until it is answered; one that found no errors and asks a
   question leaves it (see the AI review section).
+  A request the gate round cannot carry out (renaming the roadmap, a change outside its folder, the
+  pull request's base or branch, a setting, the author's decision) is left to the operator: the
+  reply says it stays open for the pull request's author, the pull request stays awaiting-author,
+  and the round's job is `state:blocked` with what is to be done (`status` shows it). See the change
+  made (or have the author decide against it); then a comment of the author's side on the pull
+  request settles it, and the next `board sync` closes the round (see "Requests a gate round cannot
+  carry out").
   The reply records the exact reviews and comments it answers (an HTML comment at its end), so a
   review posted or edited while the gate works stays awaiting-author and gets its own round; a
   comment of the branch owner's acknowledges nothing once the pull request has such a reply, unless

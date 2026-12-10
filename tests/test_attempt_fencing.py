@@ -44,8 +44,9 @@ class Namespace:
 class Owner:
     ns: Namespace
     owner: str
+    held_unread = False
 
-    def acquire(self, key, ttl=claims.JOB_TTL, extra=None):
+    def acquire(self, key, ttl=claims.JOB_TTL, extra=None, longest=0):
         if self.owner in self.ns.down:
             return claims.ERROR
         now = self.ns.now[0]

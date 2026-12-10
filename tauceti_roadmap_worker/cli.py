@@ -1142,14 +1142,16 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
 
     The lock is renewed while the pass lasts (`intake.holding`), and the pass does the step itself for
     the runs for one pull request that ask for a turn meanwhile (`intake.sync_pr_reviews`'s `lock`,
-    `_reviews_of_one`). The lines of the slices it finished are printed when it stops or raises. A lock
-    taken after waiting for another run's is held `intake.SETTLE` seconds before the board is read."""
+    `_reviews_of_one`). The lines of the slices it finished are printed when it stops or raises. The board
+    is read once what is left of `intake.SETTLE` since the last rounds the previous holder filed has
+    passed (`intake.settle_for`), and the lock is given up with the record of this run's
+    (`intake.give_up`)."""
     project = cfg.project.name
     key = intake.reviews_key(project)
     start = time.monotonic()
     deadline, told = start + wait, False
     while True:
-        since = int(time.time())
+        since, steady = claims.lease_start()
         status, line = intake.take_reviews_lock(lock, project)
         if status != claims.HELD:
             break
@@ -1166,9 +1168,11 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     if status != claims.ACQUIRED:
         return 0 if status == claims.HELD else 1
     lines: list[str] = []
+    record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
     try:
-        with intake.holding(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print, since=since):
-            intake.sync_pr_reviews(ctx, lock=lock, out=lines, settle=intake.SETTLE if told else 0.0)
+        with intake.holding(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print, since=since,
+                            steady_since=steady):
+            intake.sync_pr_reviews(ctx, lock=lock, out=lines, settle=intake.settle_for(record, told), last_filed=filed)
         return 0
     except GHError as exc:
         lines.append(f"sync pull-request reviews: skipped: GitHub did not answer ({str(exc).splitlines()[0][:200]})")
@@ -1179,7 +1183,7 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     finally:
         for out in lines:
             print(out)
-        lock.release(key)
+        intake.give_up(lock, project, record, filed, taken)
 
 
 def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
@@ -1198,9 +1202,11 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
     `intake.SINGLE_WAIT`) it deletes its request and leaves the step to the next run. A request that
     could not be written is said to be so, and the run waits for the lock alone; a look that fails is
     no answer. The run deletes its request whatever ends it; one a killed run leaves is answered by the
-    next full pass, which does the step for that pull request once and deletes it. A run that took the
-    lock after finding it held waits `intake.SETTLE` seconds before it reads the board, whose listing
-    may not show the last rounds the run that held it filed yet. An aggregate is left to the full passes
+    next full pass, which does the step for that pull request once and deletes it. A pass whose step for
+    the pull request left it to the next run keeps the request, and the run goes on waiting. The board is
+    read once what is left of `intake.SETTLE` since the last rounds of the pull request's folders' names
+    were filed has passed (`intake.settle_for`), whose listing may not show them yet, and the lock is
+    given up with the record of this run's (`intake.give_up`). An aggregate is left to the full passes
     at once (`#N: not handled alone (...)`), as the step would leave it."""
     project = cfg.project.name
     if pr in set(cfg.prreview.aggregate_prs):
@@ -1214,7 +1220,7 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
                 asked = False
                 print(f"pull-request reviews: #{pr} done by the run that holds the lock")
                 return 0
-            since = int(time.time())
+            since, steady = claims.lease_start()
             status, line = intake.take_reviews_lock(lock, project, ttl=intake.SINGLE_TTL)
             if status != claims.HELD:
                 break
@@ -1223,7 +1229,7 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
                 print(line.removesuffix("; left to that run") + f"; #{pr} left to the next run")
                 return 0
             if not told:
-                asked = lock.acquire(ask, wait + 2 * int(intake.TURN_POLL)) == claims.ACQUIRED
+                asked = intake.ask_for_turn(lock, ask, wait + 2 * int(intake.TURN_POLL)) == claims.ACQUIRED
                 print(line.removesuffix("; left to that run")
                       + (f"; asked for a turn for #{pr}" if asked else
                          f"; a turn for #{pr} could not be asked for (the request could not be written)")
@@ -1238,9 +1244,12 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
             lock.release(ask)
             asked = False
         lines: list[str] = []
+        record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
         try:
-            with intake.holding(lock, key, intake.SINGLE_TTL, intake.SINGLE_RENEW, gh=ctx.gh, log=print, since=since):
-                intake.sync_pr_reviews(ctx, only=pr, out=lines, settle=intake.SETTLE if told else 0.0)
+            with intake.holding(lock, key, intake.SINGLE_TTL, intake.SINGLE_RENEW, gh=ctx.gh, log=print, since=since,
+                                steady_since=steady):
+                intake.sync_pr_reviews(ctx, only=pr, out=lines, settle=intake.settle_for(record, told),
+                                       last_filed=filed)
             return 0
         except GHError as exc:
             lines.append(f"sync pull-request reviews: skipped: GitHub did not answer ({str(exc).splitlines()[0][:200]})")
@@ -1251,7 +1260,7 @@ def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
         finally:
             for out in lines:
                 print(out)
-            lock.release(key)
+            intake.give_up(lock, project, record, filed, taken)
     finally:
         if asked:
             lock.release(ask)
@@ -1358,12 +1367,25 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
 
 # --- parser ---------------------------------------------------------------------------------------
 
+class BuildVersion(argparse.Action):
+    """`--version`: the installed build as a worker's start line names it (`build <version>+<hash>`,
+    `build.build_id`), the version alone when the install cannot be read."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, help="print the installed build, `<version>+<hash>`, as the "
+                         "start line of a worker on it names it")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"tauceti-roadmap {build.build_id() or __version__}")
+        parser.exit()
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tauceti-roadmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--conf", help="tauceti-roadmap.toml path or https URL")
     ap.add_argument("--overlay", help="this operator's host settings over the project file (default: $TAUCETI_ROADMAP_OVERLAY)")
     ap.add_argument("--dry-run", action="store_true", help="print GitHub writes instead of making them")
-    ap.add_argument("--version", action="version", version=f"tauceti-roadmap {__version__}")
+    ap.add_argument("--version", action=BuildVersion)
     sub = ap.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="report the tools, credentials and configuration this host can use")

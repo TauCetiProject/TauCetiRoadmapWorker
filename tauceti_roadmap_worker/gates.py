@@ -1622,8 +1622,7 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
                 prefix = opts.active_dir.strip("/") + "/"
                 new = {f for f in opts.carried_folders if file_at(root, at, f"{prefix}{f}/README.md") is None}
                 outside = [p for p in outside if not any(p.startswith(f"{prefix}{f}/") for f in new)]
-                outside, found = supplier_additions(root, at, outside, opts.active_dir, opts.addition_consumer or name,
-                                                    opts.merged or None)
+                outside, found = supplier_additions(root, at, outside, opts.active_dir, opts.addition_consumer or name)
                 r.additions = [a.folder for a in found]
                 suppliers = [a.folder for a in found if a.lean]
             r.add("outside-folder", outside)
@@ -1680,14 +1679,15 @@ def file_at(root: Path, commit: str, path: str) -> str | None:
     return out.stdout if out.returncode == 0 else None
 
 
-def supplier_additions(root: Path, base: str, outside: list[str], active_dir: str, name: str,
-                       roadmaps: set[str] | None = None) -> tuple[list[str], list[additions.Addition]]:
+def supplier_additions(root: Path, base: str, outside: list[str], active_dir: str,
+                       name: str) -> tuple[list[str], list[additions.Addition]]:
     """The outside-folder paths that remain hits under `[roadmap] supplier_gaps = "add"`, and the supplier
     additions among them: the paths are grouped by the roadmap folder under the active directory that
     holds them, and a folder whose change from `base` to the checkout is a supplier addition for `name`
-    (`additions.supplier_addition`) is no hit. Every path of another folder stays a hit, with the first
-    reason it is not an addition (the line changed or removed, the unit misplaced, ...). `roadmaps`: the
-    roadmaps' names, when known (what tells a roadmap's name from a source's in the supplier's text)."""
+    (`additions.supplier_addition`) is no hit, and neither is one whose README alone changes, in section
+    tags added and nothing else (`additions.tags_only_change`: a tag removed or moved is a change). Every path
+    of another folder stays a hit, with the first reason it is not an addition (the line changed or removed,
+    the unit misplaced, ...)."""
     prefix = active_dir.strip("/") + "/"
     groups: dict[str, list[str]] = {}
     for p in outside:
@@ -1702,10 +1702,13 @@ def supplier_additions(root: Path, base: str, outside: list[str], active_dir: st
             return (file_at(root, base, f"{prefix}{folder}/{file}"),
                     path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None)
         old_readme, new_readme = read("README.md")
+        if files == {"README.md"} and old_readme is not None and additions.tags_only_change(old_readme,
+                                                                                         new_readme or ""):
+            continue                          # section tags added and nothing else: no change
         old_lean, new_lean = read("Suggested.lean")
         result = additions.supplier_addition(
             name, old_readme, new_readme if new_readme is not None else "", old_lean, new_lean,
-            others=sorted(files - {"README.md", "Suggested.lean"}), folder=f"{prefix}{folder}", roadmaps=roadmaps)
+            others=sorted(files - {"README.md", "Suggested.lean"}), folder=f"{prefix}{folder}")
         if result.ok and result.units:
             found.append(_replace(result, folder=folder))
             continue
