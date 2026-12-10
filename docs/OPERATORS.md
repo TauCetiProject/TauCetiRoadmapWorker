@@ -674,13 +674,24 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   - **The supplier's own lists** (`additions._list_blocks`): the sections under the headings the
     READMEs on main write over a list of their own, with their subsections whatever their headings; the
     paragraph a `**Dependencies:**` label opens (up to a blank line or a heading, the label's own line
-    one of its lines and a paragraph added after it one of its own); and the block of entries a label
+    one of its lines, and a paragraph or list item added after it one of its own lines unless it opens
+    with a bold label that starts a unit, below); and the block of entries a label
     of `additions.LIST_LABELS` opens, where the census of main found a list under it: `**Owned
     elsewhere and consumed here.**` and `**Owned elsewhere.**` over what the roadmap
     takes from others, `**Owned elsewhere and applying this roadmap.**` over the roadmaps that use
     it, `**Dependency order.**` over its Dependencies. Such a block runs from the label's line, one
     of its lines, to the first blank line after which a heading or another bold label opens a block (or
-    the end of the README), or to a heading; no heading goes in it. The headings come from a
+    the end of the README), or to a heading; no heading goes in it. Inside a layer, a paragraph or list
+    item added after a `**Dependencies:**` paragraph that opens with a bold label the new text reads as
+    the start of a unit (in a layer with no unit, any bold label with a title of its own, `**Zeta.**` or
+    `- **Zeta** …`; elsewhere, one that carries an id, `**3.2 Ratchets.**`) is no line of the list: it
+    and the lines after it are judged as a new unit, accepted only as an honest unit at the end of the
+    layer, and otherwise refused as one, most often with "the added unit Zeta runs into line N of the
+    supplier (`…`): a new unit ends where the old text resumes, at a heading, the next unit or the end of
+    the layer" or "the added unit Zeta stands in the middle of `Layer 1: …` (inside its opening text): an
+    addition goes at the end of the layer, right after its last unit" ("(before …)" in a layer with
+    units). A plain paragraph or list item there, and one that opens with a bold label that starts no
+    unit (`**Checks.**`, `**Dependencies of …:**`), stay lines of the list. The headings come from a
     census of every heading outside the layers on main (of level 2, and those directly under a level-2
     section that is no layer), each read by what its section holds; the code holds the result as
     explicit vocabularies (`additions.LIST_HEADS`, `additions.LIST_TAILS`): a head of one kind, with
@@ -754,8 +765,10 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
     list. Added lines that run on from a list into a heading it does not hold, or into a label after the
     block a label opens, are judged in two parts: the lines up to it as lines of the list, and the lines
     from it on as a new unit when they open one (a sentence under the last line of `#### F.1
-    Dependencies`, then the group's new unit `### F.1.11`), each accepted or refused by its own rule;
-    when they open none, they are refused ("added after the lines of a list of the supplier"). What the
+    Dependencies`, then the group's new unit `### F.1.11`), each accepted or refused by its own rule.
+    When the lines from a heading on open no unit, the heading is refused ("`<heading>` added after the
+    lines of a list of the supplier (…); this line is neither"); a label that opens no unit ends
+    nothing, and the lines stay lines of the list, handed to the review with the rest. What the
     lines say is the review's to read (below), and the check hands them to it:
     `Addition.lines` holds each line it added to a list, each old line it grew there (whole, with the
     number of characters it appends), and each contents line, with its line number and the list it

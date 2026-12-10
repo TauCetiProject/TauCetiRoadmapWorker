@@ -3910,9 +3910,12 @@ def test_list_lines_directly_followed_by_the_new_unit_are_judged_in_two_parts():
     def added(lines: str, unit: str = HUB, old: str = WHEELS) -> additions.Addition:
         return additions.supplier_addition("Clocks", old, old.replace("`Metric.sphere`.\n\n",
                                                                      f"`Metric.sphere`.\n{lines}\n{unit}"))
-    for lines in ("Section F.0.2 uses Gears §3.1.\n", "\nSection F.0.2 uses Gears §3.1.\n"):
+    said = "Section F.0.2 uses Gears §3.1."
+    for lines, at in ((f"{said}\n", 14), (f"\n{said}\n", 15)):
         found = added(lines)
         assert found.ok and found.ids == ["F.0.2"] and found.listed == 1, (lines, found.problems)
+        # the list's line is handed to the review, the unit's lines are not
+        assert found.lines == [(at, "", said, len(said), "`#### F.0 Dependencies` (line 11)")], found.lines
     # each part refused by its own rule: the list's lines, then the unit
     for lines, said in (("Gears must provide a pawl.\n", "the added text holds a gap"),
                         ("===\n", "an added line of `=` or `-` signs stands directly under old line")):
@@ -3933,6 +3936,76 @@ def test_list_lines_directly_followed_by_the_new_unit_are_judged_in_two_parts():
     found = additions.supplier_addition("Clocks", old, old.replace("Mathlib.\n\n", "Mathlib.\nSection 3.2 uses Gears "
                                                                    f"§3.1.\n\n{unit.replace('3.2', '3.1')}"))
     assert any("are numbered 3.1, not 3.2" in p for p in found.problems), found.problems
+
+
+PAWLS = """# Roadmap: pawls
+
+## Layer 1: Pawls
+
+**Dependencies:** Mathlib order.
+
+1. Define the pawls.
+2. Prove that a pawl stops a gear.
+
+**Checks.** A pawl stops a gear.
+
+## Layer 2: Ratchets
+
+**Dependencies:** Layer 1.
+
+1. Define the ratchets.
+"""
+
+
+def test_after_a_dependencies_paragraph_a_bold_label_that_starts_a_unit_is_judged_as_one():
+    def added(lines: str) -> additions.Addition:
+        return additions.supplier_addition("Clocks", PAWLS, PAWLS.replace("Mathlib order.\n", f"Mathlib order.\n{lines}"))
+    # in a layer with no unit, a bold label with a title of its own starts a unit, which is refused where it stands
+    for lines, said in (("\n**Zeta.** Levers §4.1 supplies the springs.\n",
+                         ("the added unit Zeta runs into line 7 of the supplier (`1. Define the pawls.`): a new unit ends "
+                          "where the old text resumes, at a heading, the next unit or the end of the layer")),
+                        ("- **Zeta** Levers §4.1 supplies the springs.\n",
+                         ("the added unit Zeta stands in the middle of `Layer 1: Pawls` (inside its opening text): an "
+                          "addition goes at the end of the layer, right after its last unit"))):
+        assert added(lines).problems == [f"README.md: {said}"], lines
+    # a plain paragraph, a plain list item, a bold label that starts no unit: lines of the list, handed to the review
+    for lines in ("\nLevers §4.1 supplies the springs.\n", "- Levers §4.1 supplies the springs.\n",
+                  "\n**Checks.** Levers §4.1 supplies the springs.\n"):
+        found = added(lines)
+        assert found.ok and not found.ids and [x[2] for x in found.lines] == [lines.strip()], (lines, found.problems)
+
+
+def test_a_table_directly_under_a_paragraph_line_is_read_as_a_table():
+    old = SUPPLIED.replace("- **Springs**: §2.1.\n", "- **Springs**: §2.1, the springs:\n  | Spring | Use |\n  |---|---|\n"
+                           "  | coil | §2.1 |\n")
+    kinds = additions._reading(old.split("\n"))[1]
+    at = old.split("\n").index("  | Spring | Use |")
+    assert [k for k, _depth in kinds[at - 1:at + 3]] == ["item paragraph", "table", "table", "table"], kinds[at - 1:at + 3]
+    # a closed fence between the paragraph line and the table leaves the table read as it was
+    fenced = with_cog(old).replace("the springs:\n", "the springs:\n  ```text\n  Gears §3.1\n  ```\n")
+    assert not checked(old, fenced)
+
+
+def test_the_levels_after_a_closed_subsection_stop_at_the_lists_highest_subsections():
+    entry = "- Gears §3.1 gives a pawl.\n"
+    old = WIDGETS.replace("### From Mathlib", "#### From Mathlib") + "\n#### Notes on the sources\n\n- A misprint.\n"
+    found = checked(old, with_cog(old) + entry)
+    assert any(p.endswith("or in a new subsection after its section, a `####` heading") for p in found), found
+    assert not checked(old, with_cog(old) + f"\n#### From Gears\n\n{entry}")
+    assert checked(old, with_cog(old) + f"\n### From Gears\n\n{entry}")
+
+
+def test_the_writers_brief_example_of_the_levels_is_what_the_check_names():
+    import re as regex
+    brief = " ".join((HERE / "prompts" / "sections" / "gaps-and-order.add.md").read_text(encoding="utf-8").split())
+    m = regex.search(r"a closed `(#+)` under a `## Exact supplier contracts` takes (a `#+`(?: or a `#+`)*) subsection "
+                     r"after it; a closed `(#+)` under a `###` there, (a `#+`(?: or a `#+`)*) one", brief)
+    assert m, "the brief's example"
+    for closed, takes in ((m.group(1), m.group(2)), (m.group(3), m.group(4))):
+        old = SUPPLIED + f"\n{closed} Notes on the sources\n\n- A misprint.\n"
+        found = [p for p in checked(old, with_cog(old) + "- Gears §3.1 gives a pawl.\n") if "after its section" in p]
+        named = regex.findall(r"`(#+)`", found[0].rsplit("after its section", 1)[1])
+        assert named == regex.findall(r"`(#+)`", takes), (closed, named, takes)
 
 
 def test_a_block_quote_line_right_above_an_old_table_makes_it_quote_text():
