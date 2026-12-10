@@ -415,6 +415,10 @@ def test_a_no_change_reply_to_a_persons_request_without_saying_what_it_is_is_ref
     ([ASK], (f"## H01 ({REVIEWER}) — disputed\n\nBuild: `lake build` succeeded with `sorry` as the only warning.\n"
              "Gate: every check passed.\n"), False, NO_REASON),
     ([ASK], f"## H01 ({REVIEWER}) — disputed:\nNo reason after the colon.\n", False, NO_REASON),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed — the family index uses this name\nIts README lists it.\n", False,
+     NO_REASON),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed (the family index uses this name)\nIts README lists it.\n", False,
+     NO_REASON),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — applied\nLayer 2 now reads `iso`.\n\n" + PLAIN.replace("H01", "H02"), True,
      BACKSTOP.format(ids="H02 does")),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — disputed\n`isom` is the source's notation.\n\n"
@@ -437,6 +441,7 @@ def test_every_point_of_a_persons_comment_is_held_to_what_the_lane_can_see(worke
     ([ASK], f"## H01 ({REVIEWER}) — applied differently\nThe folder is renamed in this round's commit.\n", True),
     ([ASK], f"## H01 ({REVIEWER}) — disputed: the family index uses this name\nIts README lists it.\n", False),
     ([ASK], f"## H01 ({REVIEWER}) — Disputed: the family index uses this name\n", False),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed: the family index uses this name\nIts README lists it.\n", True),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — already satisfied: README.md, Layer 2\nIt reads `iso`.\n\n" + HANDED.replace(
         "H01", "H02"), False),
     ([ASK], f"## H01 ({REVIEWER}) — applied differently: stated for left modules\nDone.\n", True),
@@ -471,6 +476,43 @@ def test_what_the_lane_can_see_passes(worker, comments, report, moved):  # noqa:
 def test_a_point_left_to_anyone_in_other_words_is_refused_in_every_round(worker, disposition):  # noqa: F811
     report = f"## H01 (ai-poster) — applied\nDone.\n\n## H02 (ai-poster, comment-7011) — {disposition}\nNot here.\n"
     assert [p for p in settle(worker, [AI_REVIEW], report, True) if p.startswith(OTHER_WORDS)]
+
+
+AFTER_FORM = "report: H01 leaves its point to someone after its form"
+
+
+@pytest.mark.parametrize("disposition, moved", [
+    ("disputed: left to the operator, the folder lies outside this round", False),
+    ("already satisfied: left to the operator", False),
+    ("answered: question, left to the operator", False),
+    ("applied differently: the title is changed, the folder is left to the operator", True),
+    ("disputed: deferred to the maintainers", False),
+    ("applied: the rest handed over to the author", True),
+    ("disputed: escalated to the operator", False),
+    ("disputed: left open for the pull request's author", False),
+])
+def test_a_point_left_to_someone_after_its_form_is_refused_in_every_round(worker, disposition, moved):  # noqa: F811
+    for comments, login in (([ASK], REVIEWER), ([AI_REVIEW], "ai-poster")):
+        problems = settle(worker, comments, f"## H01 ({login}) — {disposition}\nNot here.\n", moved)
+        found = [p for p in problems if p.startswith(AFTER_FORM)]
+        assert found and "`## H01 (<login>, <comment>) — operator: <what would have to be done>`" in found[0], login
+
+
+@pytest.mark.parametrize("disposition, moved", [
+    ("disputed: the source defers the proof to §4", False),
+    ("applied: the factors now read left to right", True),
+    ("applied: stated with the author's convention", True),
+    ("already satisfied: README.md, References, the pointer to the author's paper", False),
+    ("applied differently: the case p = 2 is left for Part II", True),
+    ("disputed: the map is adjoint to the operator T, as Layer 2 says", False),
+    ("already satisfied: README.md, Layer 3, the bound for the operator norm", False),
+    ("applied differently: left to right with the author's sign convention", True),
+    ("applied: the operator norm bound is stated", True),
+    ("disputed: the left adjoint is the operator the author uses", False),
+])
+def test_a_form_whose_words_leave_nothing_to_anyone_passes_in_every_round(worker, disposition, moved):  # noqa: F811
+    for comments, login in (([ASK], REVIEWER), ([AI_REVIEW], "ai-poster")):
+        assert settle(worker, comments, f"## H01 ({login}) — {disposition}\nAs Layer 2 says.\n", moved) == []
 
 
 @pytest.mark.parametrize("how, text", [
@@ -520,16 +562,60 @@ def test_the_author_is_the_login_named_whole_in_any_case_for_every_record_named(
     assert [p for p in settle(worker, [AI_REVIEW, ASK], both) if p.startswith(NOT_ITS_AUTHOR)]
 
 
-def test_a_report_in_a_second_heading_style_is_refused(worker):  # noqa: F811
-    two = "report: a section is headed in another style than `## `"
-    for line in ("**H02 — answered.** Yes, it can change: this roadmap is not on main.",
-                 "1. **H02 — answered.** Yes, it can change.", "- **H02 — answered.** Yes, it can change."):
-        report = f"## H01 ({REVIEWER}) — applied\nLayer 2 reads `iso`.\n\n{line}\n"
-        assert [p for p in settle(worker, [ASK, TYPO], report, True) if p.startswith(two)], line
-        # In a round of the board's review alone too: the check reads `## ` headings only.
-        assert [p for p in settle(worker, [AI_REVIEW], report.replace(REVIEWER, "ai-poster")) if p.startswith(two)]
-    note = f"## H01 ({REVIEWER}) — applied\n1. **Note.** Layer 2 reads `iso`.\n"   # a bold word is no heading
-    assert settle(worker, [ASK, TYPO], note, True) == []
+HIDDEN = "report: this line reads as a section heading but is not one of the report's `## ` headings: "
+
+
+@pytest.mark.parametrize("line", [
+    # another heading style
+    "**H02 — answered.** Yes, it can change: this roadmap is not on main.",
+    "1. **H02 — answered.** Yes, it can change.", "- **H02 — answered.** Yes, it can change.",
+    "- **H02 — left to the operator: rename.**", "**2 — answered.** Yes, it can change.",
+    # near variants of a `## ` heading
+    "**H02** — answered", f"### H02 ({REVIEWER}) — answered", "H02 — answered", "  - **H02 — answered.**",
+    f"## H02 ({REVIEWER}) - answered", f"## H02 ({REVIEWER}) – answered", f"## H02 ({REVIEWER}): answered",
+    f"### H02 ({REVIEWER}) — disputed: it can change", "H02 — already satisfied: README.md, the title",
+    "**H02 — operator: rename the roadmap.** Not here.",
+    # an explanation line the pattern cannot tell from a heading: refused, quoted, to be reworded
+    "- F02: applied to the Tate module, the operator T acts by the trace.",
+])
+def test_a_line_that_reads_as_a_heading_is_refused_and_quoted(worker, line):  # noqa: F811
+    report = f"## H01 ({REVIEWER}) — applied\nLayer 2 reads `iso`.\n\n{line}\n"
+    assert [p for p in settle(worker, [ASK, TYPO], report, True) if p == HIDDEN + f"`{line.strip()}`. Head that "
+            "section `## <id> (<login>) — <disposition>`, or, if the line belongs to an explanation, reword it so "
+            "that it does not open with a section id followed by a dash or a colon and a disposition"], line
+    # In a round of the board's review alone too: the check reads `## ` headings only.
+    assert [p for p in settle(worker, [AI_REVIEW], report.replace(REVIEWER, "ai-poster")) if p.startswith(HIDDEN)]
+
+
+@pytest.mark.parametrize("line", [
+    "- **F01 — the hypothesis on p.** Added to `foo`.", "**2 — the second case.** It holds for p = 2.",
+    "**L2 — norm bound.** The bound is stated.", "1. **H1 — the first cohomology vanishes.** By Hilbert 90.",
+    "**0 errors — build succeeded**, the gate passed.", "H01 is the cohomology group, and the map is applied to it.",
+    "- **H02** see below", "1. **Note.** Layer 2 reads `iso`.", "**Build — succeeded.**",
+    "1. Layer 2 — applied the corrected bound.", "2-adic valuations: answered by the second Check.",
+    "  H01 : applied_lemma x", "- **H01** (applied) — The hypothesis is added.",
+])
+def test_an_explanation_line_that_does_not_read_as_a_heading_passes(worker, line):  # noqa: F811
+    report = f"## H01 ({REVIEWER}) — applied\nLayer 2 reads `iso`.\n{line}\n"
+    assert settle(worker, [ASK, TYPO], report, True) == []
+    assert settle(worker, [AI_REVIEW], report.replace(REVIEWER, "ai-poster")) == []
+
+
+def test_the_rest_of_a_report_is_checked_after_a_line_that_reads_as_a_heading(worker):  # noqa: F811
+    report = f"## H01 ({REVIEWER}) — answered\nYes, it can change.\n\n**H02 — answered.** Yes.\n"
+    problems = settle(worker, [ASK], report)
+    assert [p for p in problems if p.startswith(HIDDEN)] and [p for p in problems if p.startswith(BACKSTOP.format(
+        ids="H01 does"))]
+
+
+def test_a_persons_round_needs_its_sections_headed(worker):  # noqa: F811
+    """A report in another style alone has no `## ` section to check; in a round of the board's reviews alone it
+    passes when its lines do not read as headings with a form, as on the base."""
+    other = "**H01 — fixed.** It can change.\n"
+    unheaded = ("report: no section is headed `## H01 (<login>) — <disposition>`: in a round that answers a person's "
+                "comment every section is")
+    assert settle(worker, [ASK], other) == [unheaded]
+    assert settle(worker, [AI_REVIEW], other) == []
 
 
 def test_a_comment_whose_author_is_not_known_is_not_held_to_a_login():
@@ -713,6 +799,9 @@ def test_a_round_set_done_whose_issue_could_not_be_closed_is_closed_by_the_next_
     assert board.states == [("GATE-Foo~1", "done")] and not round1.closed and gh.patched == []
     assert (f"GATE-Foo~1: set done, not closed (#{N} is closed; the close failed: PATCH {BOARD_ISSUE}: HTTP 502)"
             in out)
+    out, board = tar.sync(tmp_path, gh, [round1])                        # the close fails again
+    assert f"GATE-Foo~1: done, still not closed (the close failed: PATCH {BOARD_ISSUE}: HTTP 502)" in out
+    assert not any("closed (set done by an earlier run" in line for line in out) and not round1.closed
     gh.refuse = False
     other = tar.gate_round(3, "done")                                    # done and open, nothing left to the operator
     out, board = tar.sync(tmp_path, gh, [round1, other])                 # done, its issue open: closed now

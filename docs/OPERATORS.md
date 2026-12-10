@@ -1083,7 +1083,7 @@ read as an instruction.
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; `## ` headings only; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
 | prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
@@ -2492,27 +2492,44 @@ request, its ownership, its scope against another roadmap). An `operator` sectio
 heading the comment it comes from and that comment's author, as `scratch/reviews.md` heads each
 comment (`## H02 (<login>, comment-123) — operator: rename the roadmap Foo to BetterFoo (its folder,
 its module path and its name in metadata.toml)`), puts what would have to be done after `operator:`,
-and says in its first sentence why the round cannot do it; a section that lacks any of these or
-names a comment of another author fails the round's checks. So does a disposition that opens with
-none of the forms above and leaves the point to someone in other words (`left to the operator: …`,
-`handed over`, `for the author`, `deferred`, …), in any round; the words after a form (`already
-satisfied: …, the bound for the operator norm`, `applied: the factors now read left to right`) are
-never read for that. A report with a line headed in another style (`1. **H02 — …**`, `- **H02 —
-…**`, `**H02 — …**`) fails too: the check reads `## ` headings only.
+and says in its first sentence why the round cannot do it.
 
-The lane checks what it can see, not only the words. In a round that answers a person's comment
-(anything but the board's own AI reviews), every section of its report is held to it: `applied` or
-`applied differently` only when the round committed something (its head moved), `disputed` only with
-its reason on the heading line (a bare `disputed`, the text below it included, is refused: below the
-last section stands the build outcome, which the check cannot tell from a reason), and every other
-section one of `answered: question`, `already satisfied: <where>` or `operator: <what>`, whatever
-the other sections did. A report that does otherwise fails the round before its push gate (``report:
-H01 says `applied`, but this round's head did not move …``, `report: H01 disputes the point without
-a reason on its heading line …`, `report: this round answers a person's comment, so every point it
-neither applies nor disputes says which it is, …`), and nothing is posted. A round that answers the
-board's own reviews alone keeps free dispositions (a plain `answered` or `disputed` among them).
-What no check can see stays the brief's: a request wrongly called a question or already satisfied,
-or disputed only because the change lies outside the round's files.
+The lane checks what it can see, not only the words. In every gate round, whether it answers a
+person's comment or the board's own reviews alone, the report fails its checks before its push gate,
+and nothing is posted, when: (1) a disposition that opens with none of `applied`, `disputed`,
+`answered`, `already satisfied` leaves the point to someone in other words (`left to the operator:
+…`, `handed over`, `for the author`, `deferred`, `to the maintainers`, …); (2) a disposition that
+opens with one of them leaves it, after the form, with a verb of leaving and the role it is left to
+(`disputed: left to the operator, …`, `applied differently: the folder is left to the operator`,
+`deferred to the maintainers`, `handed over to the author`); the other words after a form are the
+agent's own and are not read (`already satisfied: …, the bound for the operator norm`, `applied: the
+factors now read left to right`, `applied: stated with the author's convention`, `the case p = 2 is
+left for Part II`); (3) a disposition opens with the word `operator` without the full form above, or
+an `operator` section lacks its what, its why or its comment, or names a comment of another author;
+(4) a line reads as a section heading and is none of the report's `## ` headings: after spaces and a
+`#`, a list marker or bold, a section id (`H02`, `F01`, `2`) followed by a space, bold, a bracket, a
+colon or a dash, then within the line a dash, an en dash, a hyphen or a colon followed by a form
+(`applied`, `disputed`, `answered`, `already satisfied`, `operator`) or a phrase of (1) (`**H02 —
+answered.**`, `### H02 (…) — answered`, `## H02 (…): answered`, `- F02: applied to …`). The refusal
+quotes the line; a line of an explanation is reworded so that it does not open that way. Bold
+lead-ins pass (`**L2 — norm bound.**`, `**0 errors — build succeeded**`, `- **F01 — the hypothesis
+on p.**`).
+
+In a round that answers a person's comment (anything but the board's own AI reviews), the report has
+`## ` sections and every section is held further: `applied` or `applied differently` only when the
+round committed something (its head moved), `disputed` only with its reason on the heading line (a
+bare `disputed`, the text below it included, is refused: below the last section stands the build
+outcome, which the check cannot tell from a reason), and every other section one of `answered:
+question`, `already satisfied: <where>` or `operator: <what>`, whatever the other sections did
+(``report: H01 says `applied`, but this round's head did not move …``, `report: H01 disputes the
+point without a reason on its heading line …`, `report: this round answers a person's comment, so
+every point it neither applies nor disputes says which it is, …`). A round that answers the board's
+own reviews alone keeps free dispositions, a plain `answered` or `disputed` among them, under the
+four rules of the paragraph above. What no check can see stays the brief's: a request wrongly called
+a question or already satisfied, disputed only because the change lies outside the round's files, a
+hand-over after a form with no verb of leaving (`disputed: for the author to decide`, `disputed: a
+matter for the operator`), or a point hidden in an explanation line that reads as no heading (`**H02
+— fixed.**`).
 
 The round's other points are handled as usual (repairs pushed, the reply posted). The reply opens
 `Fixed in <sha7> (reply to the review; N request(s) left open for the pull request's author):`
