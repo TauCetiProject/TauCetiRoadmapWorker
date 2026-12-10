@@ -1907,15 +1907,52 @@ def waits_on_operator(job: Job) -> bool:
     return job.state == "blocked" and bool(job.inputs.get("operator_comments"))
 
 
+def open_feedback(cfg, owner: str, events: list[replies.Event]) -> tuple[list[replies.Event], list[replies.Event]]:
+    """`replies.open_feedback` read as the awaiting labels are: (unanswered, left to the operator and still
+    waiting for the author)."""
+    r = cfg.replies
+    return replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
+                                 ignored_logins(cfg), maintainers=set(r.maintainer_logins),
+                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+
+
 def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
     """'' when a review or comment of the pull request waits for a gate round; else the refs of those a
-    reply left to the operator that still wait for its author (`replies.open_feedback`, read as the
-    awaiting labels are): they keep it awaiting-author, and no round answers them again."""
-    r = cfg.replies
-    asked, left = replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
-                                        ignored_logins(cfg), maintainers=set(r.maintainer_logins),
-                                        maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+    reply left to the operator that still wait for its author (`open_feedback`): they keep it
+    awaiting-author, and no round answers them again."""
+    asked, left = open_feedback(cfg, owner, events)
     return "" if asked else ", ".join(e.ref or e.user for e in left)
+
+
+def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]]) -> list[str]:
+    """`board sync`: each gate round blocked for the operator (`waits_on_operator`) is set done and its issue
+    closed, with a note, once nothing it left waits any more: none of its `operator_comments` is among the
+    comments still left to the operator on its pull request (`still`, pull request -> refs, for the pull
+    requests listed in this run: the author's side answered, or the comment changed and gets its own round),
+    or its pull request is no longer open (read once; a read that fails, or an open pull request this run
+    did not list, leaves it as it is). One line per round closed."""
+    out = []
+    for job in rounds:
+        pr = int(job.inputs.get("pr") or 0)
+        if pr in still:
+            if set(job.inputs.get("operator_comments") or ()) & still[pr]:
+                continue
+            why = (f"nothing it left to the operator on #{pr} waits for the pull request's author any more (the "
+                   "author's side answered, or the comment changed and gets its own round)")
+        else:
+            try:
+                state = (ctx.gh.api(f"repos/{ctx.cfg.repositories.content}/pulls/{pr}") or {}).get("state")
+            except GHError:
+                continue
+            if state == "open":
+                continue
+            why = f"#{pr} is {state or 'not open'}"
+        if ctx.board.set_state(job, "done", f"Settled: {why}. This round needs nothing more; closed by the board.",
+                               expect="blocked"):
+            ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+            job.closed = True
+            out.append(f"{job.id}: done ({why})")
+    return out
 
 
 def round_key(job: Job) -> tuple[int, int]:
@@ -2021,8 +2058,8 @@ def sync_pull_requests(ctx) -> list[str]:
     manage (`open_roadmap_prs`), a GATE job when a review waits for a reply (none while a pool
     review repairs it: `repairing_review`; none for a completed roadmap revised in place:
     `revises_completed`; none for requests a round left to the operator alone: `operator_only`, and the
-    round blocked for them holds back no later one: `waits_on_operator`), and held pull requests back to
-    draft. With `[prreview] enabled`, the
+    round blocked for them holds back no later one: `waits_on_operator`, and is closed once nothing it left
+    waits: `settle_operator_rounds`), and held pull requests back to draft. With `[prreview] enabled`, the
     acceptance label (`[prreview] label`) and the approval label come off a pull request on which a
     review that points out errors waits for an answer (`errors_hold`); this step never adds them. A pull
     request an operator handed to the maintainers (`[prreview] handed_over_prs`) loses the
@@ -2040,6 +2077,8 @@ def sync_pull_requests(ctx) -> list[str]:
         pass
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
+    operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
+    still: dict[int, set[str]] = {}       # pull request -> refs still left to the operator, where a round waits on them
     for p in prs:
         number = p["pr"]
         pulled = reader.get(number)
@@ -2051,6 +2090,8 @@ def sync_pull_requests(ctx) -> list[str]:
             except GHError as exc:
                 out.append(f"#{number}: held, but not converted back to draft ({exc})")
         events = events_from_api(pulled.reviews, pulled.comments, pulled.inline)
+        if any(str(j.inputs.get("pr")) == str(number) for j in operator_rounds):
+            still[number] = {e.ref for e in open_feedback(cfg, p["owner"], events)[1]}
         want, drop = replies.wanted_label(events, pr_answerers(cfg, p["owner"]), p["head"], markers=r.review_markers,
                                           housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
                                           ignore=ignored_logins(cfg), awaiting_author=r.awaiting_author,
@@ -2119,6 +2160,7 @@ def sync_pull_requests(ctx) -> list[str]:
                 ctx.board.create(gate)
                 out.append(f"#{number}: {gate.id} created for " + (f"@{operator}" if operator else "the pool"))
         out.append(f"#{number} {p['name']}: {want or 'approved'}")
+    out += settle_operator_rounds(ctx, operator_rounds, still)
     if prs and (reader.queries or reader.rest_reads):
         out.append(reader.summary())
     return out

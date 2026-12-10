@@ -5013,6 +5013,7 @@ def test_a_finding_only_another_folder_can_settle_is_recorded_once(hub, monkeypa
     assert result.status == "submitted" and rh.head(905) == head, result.detail
     assert "1 finding deferred as outside the folder (D01)" in result.detail
     assert "outside this folder: <where the change belongs, at most 15 words>" in briefs[0][1]
+    assert lane_prreview.no_operator_brief(True) in briefs[0][1]         # and no point is left to the operator
     review = submitted_verdict(lane, job, ctx, ws)
     assert review["deferred"] == [{"id": "D01", "severity": "P1", "title": "the hypothesis on p is missing",
                                    "where": "the Bar roadmap's README", "raised": job.id}]

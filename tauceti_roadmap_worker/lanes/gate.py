@@ -334,13 +334,14 @@ class GateLane(Lane):
         report, refs = ws.report.read_text(encoding="utf-8"), ws.extra.get("answered") or {}
         ws.extra["operator"] = replies.operator_points(report, refs)
         moved = gitops.git(ws.workdir, "rev-parse", "HEAD").strip() != ws.extra["head"]
-        return replies.settling_problems(report, refs, bool(ws.extra.get("people")), moved)
+        return replies.settling_problems(report, refs, bool(ws.extra.get("people")), moved, ws.extra.get("authors"))
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The push, the reply and the labels (`push_and_reply`), then the board submission of the report.
         A round that left points to the operator submits nothing to the board: after its reply the job
-        records the comments it left (`inputs.operator_comments`, read by `intake.sync_pull_requests`) and is
-        blocked (`LaneBlocked`) with one line per point, for the operator to see done."""
+        records the comments it left and why (`inputs.operator_comments`, read by `intake.sync_pull_requests`,
+        and `inputs.operator_reason`, read by `status`) and is blocked (`LaneBlocked`) with one line per point,
+        for the operator to see done."""
         pr = ws.extra["pr"]
         new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
         moved = new != ws.extra["head"]
@@ -355,7 +356,8 @@ class GateLane(Lane):
         label = push_and_reply(self, ctx, job, ws, ws.report.read_text(encoding="utf-8"), ws.extra["answered"],
                                ws.extra["gate"], branch=ws.extra["branch"], base=base, moved=moved, operator=left)
         if left:
-            job.inputs["operator_comments"] = sorted(left)
+            reason = operator_reason(pr, points, ws.extra.get("authors") or {})
+            job.inputs.update(operator_comments=sorted(left), operator_reason=reason)
             try:
                 ctx.board.update_spec(job)
             except (GHError, AttributeError):
@@ -363,7 +365,7 @@ class GateLane(Lane):
             clear_pending(ctx, job)
             drop_kept_run(job, ws)
             self.drop_worktree(ctx, ws)
-            raise LaneBlocked(operator_reason(pr, points, ws.extra.get("authors") or {}))
+            raise LaneBlocked(reason)
         return f"answered the review on #{pr} at {new[:7]} ({label})"
 
 

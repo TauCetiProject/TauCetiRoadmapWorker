@@ -833,7 +833,16 @@ raises the point again when the folder could have settled it. Such a finding is 
 and later reviews of this folder do not raise it again."""
 
 NO_OPERATOR_BRIEF = """This repair answers the board's own review, not a person's comment: it leaves no point to the \
-operator (`operator` is for a gate round, which is blocked for it)."""
+operator (`operator` is for a gate round, which is blocked for it). {settle}"""
+
+
+def no_operator_brief(defer_outside: bool) -> str:
+    """The repair brief's paragraph on `operator`: what the repair writes instead for a point it cannot
+    settle in its files (`outside this folder: <where>` under `[prreview] defer_outside`, else a dispute)."""
+    return NO_OPERATOR_BRIEF.format(settle=(
+        "A point that only a change outside these files can settle is `outside this folder: <where>` (above)."
+        if defer_outside else "A point that only a change outside these files can settle is disputed, with "
+        "where the change belongs."))
 
 DEFERRED_BRIEF = """
 
@@ -2212,8 +2221,9 @@ class PRReviewLane(Lane):
         if report.is_file():
             # Only a gate round leaves a point to the operator (it blocks its job for one): this repair would
             # record the review as answered with the point open.
+            outside = ", `outside this folder: <where>`" if ctx.cfg.prreview.defer_outside else ""
             problems += [f"report: {fid} is left to the operator, which only a gate round does: settle it as the brief "
-                         "says (applied, applied differently, disputed)" for fid, *_rest in
+                         f"says (applied, applied differently, disputed{outside})" for fid, *_rest in
                          replies.operator_points(report.read_text(encoding="utf-8"), ())]
         if self.adding(job, ctx, ws) and report.is_file():
             problems += additions.gap_left_unanswered([(job.id, body)], report.read_text(encoding="utf-8"),
@@ -2467,7 +2477,8 @@ class PRReviewLane(Lane):
             family_brief(index, folder), board_edits_brief(job, ctx, ws),
             description_brief(ws, pr_base(ctx, ws), f"{ctx.cfg.roadmap.active_dir}/{folder}") if with_text else "",
             summary_brief(ws) if with_text else "",
-            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "", NO_OPERATOR_BRIEF) if x)
+            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "", no_operator_brief(ctx.cfg.prreview.defer_outside))
+            if x)
         values = {**self.common_values(job, ctx, ws), **answer_values(ctx, ws, job.name, folder, reviews, report),
                   "BOARD_EDITS": edits_brief}
         if merged:

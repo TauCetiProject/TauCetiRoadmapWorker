@@ -355,15 +355,15 @@ def left_to_operator(events: list[Event], ours: set[str], markers: list[str], ho
 
 def author_spoke(events: list[Event], ours: set[str], housekeeping: list[str], maintainers: set[str] = frozenset(),
                  maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> str:
-    """The time of the last word of the author's side (`speaks_for_author`: the author in any words) on
-    the pull request, '' when there is none. The workers' own notes are not a word of the author's,
-    whatever login posts them: a reply with a record (answered, carried, chore review), a housekeeping note,
-    one of the board's AI reviews, a maintainer's review, and an inline comment."""
+    """The time of the last word of the author's side (`speaks_for_author`: the author in any words, an
+    inline comment or a review included) on the pull request, '' when there is none. The workers' own notes
+    are not a word of the author's, whatever login posts them: a reply with a record (answered, carried,
+    chore review), a housekeeping note, one of the board's AI reviews, and a maintainer's review."""
     ours = {o.lower() for o in ours}
 
     def word(e: Event) -> bool:
         body = e.body or ""
-        return (not e.ref.startswith("inline-") and speaks_for_author(e, ours, owner)
+        return (speaks_for_author(e, ours, owner)
                 and answered_record(body) is None and carried_record(body) is None and chore_record(body) is None
                 and not any(body.startswith(p) for p in housekeeping)
                 and not is_maintainer_review(e, maintainers, maintainer_prefix)
@@ -729,18 +729,29 @@ def outside_where(how: str) -> str:
 # `operator: <what would have to be done>` for a request the round may not or cannot carry out (a rename of
 # the roadmap, files outside its folder, the pull request's base or branch, settings, the author's decision);
 # `answered: question` for a question that asked for information; `already satisfied: <where>` for a request
-# the head already meets. A plain `answered` stands where `settling_problems` does not ask for one of these.
+# the head already meets. A plain `answered` stands only in a round that answers no person's comment.
 OPERATOR = re.compile(r"^operator\b", re.IGNORECASE)
 QUESTION = re.compile(r"^answered\s*:\s*(?:an?\s+)?question\b", re.IGNORECASE)
 SATISFIED = re.compile(r"^already satisfied\s*:\s*\S", re.IGNORECASE)
-CHANGED = re.compile(r"^(?:applied|disputed)\b", re.IGNORECASE)
+APPLIED = re.compile(r"^applied\b", re.IGNORECASE)
+DISPUTED = re.compile(r"^disputed\b", re.IGNORECASE)
+# A disposition that leaves the point to someone else in other words than `operator:` (never "left adjoint" or
+# "operator norm": the words around them say who the point is left to).
+HANDED = re.compile(
+    r"\b(?:left|leav(?:e|es|ing))\s+(?:(?:it|this|that|open)\s+)?(?:open|to|for|with)\b"
+    r"|\bhand(?:s|ed|ing)?[\s-]*(?:it\s+|this\s+)?(?:over|off)\b|\bhandover\b"
+    r"|\b(?:to|for|with)\s+(?:the\s+)?(?:pull request's\s+|PR's\s+)?(?:operator|author|owner|maintainers?)\b"
+    r"|\bauthor(?:'s)?\s+(?:decision|call|choice)\b|\bdefer(?:s|red|ring)?\b|\bescalat\w*",
+    re.IGNORECASE)
 REF = re.compile(r"\b(?:review|comment|inline)-\d+\b")
 LEFT_OPEN = "left open for the pull request's author"
 
 
 def operator_what(how: str) -> str:
-    """What would have to be done, from the disposition `operator: <what>` ('' when it says nothing)."""
-    return re.sub(r"^operator\b\s*[:.—–-]*\s*", "", how.strip(), flags=re.IGNORECASE).strip().rstrip(".").strip()
+    """What would have to be done, from the disposition `operator: <what>` ('' when it says nothing, or
+    does not put it after a colon)."""
+    m = re.match(r"^operator\s*:\s*(.*)$", how.strip(), re.IGNORECASE)
+    return m.group(1).strip().rstrip(".").strip() if m else ""
 
 
 def gist(body: str) -> str:
@@ -750,45 +761,73 @@ def gist(body: str) -> str:
 
 
 def operator_points(report: str, refs) -> list[tuple[str, list[str], str, str]]:
-    """(section id, the refs among `refs` (the round's reviews and comments) its heading or explanation
-    names, what would have to be done, why the round cannot do it) for each section of a gate report
-    settled `operator`."""
-    return [(fid, [r for r in dict.fromkeys(REF.findall(heading + "\n" + body)) if r in refs], operator_what(how),
-             gist(body)) for fid, how, body, heading in sections(report) if OPERATOR.match(how.strip())]
+    """(section id, the refs among `refs` (the round's reviews and comments) its heading names, what would
+    have to be done, why the round cannot do it) for each section of a gate report settled `operator`."""
+    return [(fid, [r for r in dict.fromkeys(REF.findall(heading)) if r in refs], operator_what(how), gist(body))
+            for fid, how, body, heading in sections(report) if OPERATOR.match(how.strip())]
 
 
-def settling_problems(report: str, refs, person: bool, moved: bool) -> list[str]:
-    """Why a gate round's report cannot be replied with. An `operator` section says what would have to
-    be done (its disposition), why the round cannot (its explanation) and which of the round's reviews and
-    comments `refs` it comes from (`comment-123`, named in its heading). And the backstop: a round that
-    answers a person's comment (`person`: one that is not the board's own AI review), leaves the head
-    where it was (`moved` false) and applies or disputes nothing must say of every point which it is: a
-    question answered (`answered: question`), a request the head already meets (`already satisfied:
-    <where>`), or a request left to the operator (`operator: <what>`)."""
-    rows = sections(report)
-    problems = []
-    for fid, named, what, why in operator_points(report, refs):
-        if not what:
-            problems.append(f"report: {fid} leaves a point to the operator without saying what would have to be done: "
-                            f"head it `## {fid} (<login>, <comment>) — operator: <what would have to be done>`")
-        if not why:
-            problems.append(f"report: {fid} leaves a point to the operator without saying why this round cannot do it: "
-                            "say so in the section's first sentence")
-        if not named:
-            problems.append(f"report: {fid} leaves a point to the operator but names none of the comments this round "
-                            f"answers: name the one it comes from in its heading, as `reviews.md` heads it "
-                            f"({', '.join(sorted(refs)[:6]) or 'comment-<id>'})")
-    if person and not moved and not any(CHANGED.match(how.strip()) for _f, how, _b, _h in rows):
-        loose = [fid for fid, how, _b, _h in rows if not (QUESTION.match(how.strip()) or SATISFIED.match(how.strip())
-                                                          or OPERATOR.match(how.strip()))]
-        if loose:
-            verb = "does" if len(loose) == 1 else "do"
-            problems.append(f"report: this round changes nothing and applies or disputes nothing, so every point of a "
-                            f"person's comment says which it is, and {', '.join(loose)} {verb} not: `answered: "
-                            "question` (it asked for information, and the section gives it), `already satisfied: "
-                            "<where at the head>` (the request already holds there), or `operator: <what would have "
-                            "to be done>` (a request this round cannot carry out). \"It can be done\" does not answer "
-                            "\"can we do it\"")
+def _names(heading: str, login: str) -> bool:
+    """Whether a section's heading names `login` before its disposition (`## H02 (<login>, comment-123) — …`)."""
+    return bool(re.search(rf"(?<![\w-]){re.escape(login)}(?![\w-])", heading.split("—", 1)[0], re.IGNORECASE))
+
+
+def settling_problems(report: str, refs, person: bool, moved: bool, authors: dict[str, str] | None = None) -> list[str]:
+    """Why a gate round's report cannot be replied with, from what the lane knows rather than from the words
+    the agent chose. An `operator` section says what would have to be done (`operator: <what>`), why the
+    round cannot (its explanation) and, in its heading, which of the round's reviews and comments `refs` it
+    comes from and that comment's author (`authors`: ref -> login, where known). No section leaves its point
+    to anyone in other words (`HANDED`). And when the round answers a person's comment (`person`: one that is
+    not the board's own AI review), every point: `applied…` only when the round's head moved (`moved`),
+    `disputed` only with its reason, and every other point says which it is: a question answered (`answered:
+    question`), a request the head already meets (`already satisfied: <where>`), or a request left to the
+    operator (`operator: <what>`)."""
+    authors = authors or {}
+    problems, loose = [], []
+    for fid, how, body, heading in sections(report):
+        how = how.strip()
+        if OPERATOR.match(how):
+            named = [r for r in dict.fromkeys(REF.findall(heading)) if r in refs]
+            if not operator_what(how):
+                problems.append(f"report: {fid} leaves a point to the operator without saying what would have to be "
+                                f"done: head it `## {fid} (<login>, <comment>) — operator: <what would have to be "
+                                "done>`")
+            if not gist(body):
+                problems.append(f"report: {fid} leaves a point to the operator without saying why this round cannot "
+                                "do it: say so in the section's first sentence")
+            if not named:
+                problems.append(f"report: {fid} leaves a point to the operator but names none of the comments this "
+                                f"round answers: name the one it comes from in its heading, as `reviews.md` heads it "
+                                f"({', '.join(sorted(refs)[:6]) or 'comment-<id>'})")
+            for ref in named:
+                if authors.get(ref) and not _names(heading, authors[ref]):
+                    problems.append(f"report: {fid} names {ref}, which {authors[ref]} wrote, but not its author: head "
+                                    f"it `## {fid} ({authors[ref]}, {ref}) — operator: …` with the comment the point "
+                                    "comes from")
+        elif HANDED.search(how):
+            problems.append(f"report: {fid} leaves its point to someone in other words (`{how[:80]}`): a point this "
+                            f"round cannot carry out is headed `## {fid} (<login>, <comment>) — operator: <what would "
+                            "have to be done>`, and only that form leaves it open")
+        elif not person:
+            continue
+        elif APPLIED.match(how):
+            if not moved:
+                problems.append(f"report: {fid} says `{how[:40]}`, but this round's head did not move, so nothing was "
+                                "applied: if the head already does what was asked, write `already satisfied: <where>`; "
+                                "if this round cannot do it, `operator: <what would have to be done>`")
+        elif DISPUTED.match(how):
+            if not (re.sub(r"^disputed\b\W*", "", how) or gist(body)):
+                problems.append(f"report: {fid} disputes the point without a reason: say under its heading why the "
+                                "request is wrong")
+        elif not (QUESTION.match(how) or SATISFIED.match(how)):
+            loose.append(fid)
+    if loose:
+        verb = "does" if len(loose) == 1 else "do"
+        problems.append(f"report: this round answers a person's comment, so every point it neither applies nor "
+                        f"disputes says which it is, and {', '.join(loose)} {verb} not: `answered: question` (it asked "
+                        "for information, and the section gives it), `already satisfied: <where at the head>` (the "
+                        "request already holds there), or `operator: <what would have to be done>` (a request this "
+                        "round cannot carry out). \"It can be done\" does not answer \"can we do it\"")
     return problems
 
 

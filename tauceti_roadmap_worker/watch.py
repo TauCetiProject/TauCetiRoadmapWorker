@@ -7,7 +7,7 @@
 * `status [--all]` lists the board's open jobs by state with their age (since the issue last
   changed), their roadmap's origin (`target:<issue>` for a target a human filed, `explorer:<job>`
   for an import, `?` when unknown), for claimed jobs, the lease's owner and how long it has held
-  the job, and under each blocked job the reason it was blocked with (`blocked_reason`).
+  the job, and under each open blocked job the reason it was blocked with (`reasons`).
 """
 
 from __future__ import annotations
@@ -142,10 +142,21 @@ def blocked_reason(board, number: int) -> str:
     return ""
 
 
+def reasons(board, job) -> list[str]:
+    """The lines `status` prints under a job: for an open blocked job, the reason a gate round that left
+    requests to the operator keeps in its spec (`inputs.operator_reason`, one line per point, no read), else
+    its issue's latest blocked note (`blocked_reason`, one read); nothing for any other job or a closed issue."""
+    if job.state != "blocked" or job.closed:
+        return []
+    kept = str(job.inputs.get("operator_reason") or "")
+    lines = [line.strip() for line in kept.split(" | ")] if kept else [blocked_reason(board, job.number)]
+    return [line if len(line) <= REASON_LIMIT else line[:REASON_LIMIT - 3] + "..." for line in lines if line]
+
+
 def status(board, issues: list[dict], leases: dict[str, dict], project: str, at: dt.datetime | None = None,
            include_done: bool = False) -> str:
     """The board's jobs by state: number, id, age, and for claimed jobs the lease owner and its age; under
-    a blocked job, its reason (`blocked_reason`, one read of its comments)."""
+    an open blocked job, its reason (`reasons`)."""
     rows: dict[str, list[tuple[str, ...]]] = {}
     jobs = [(issue, job) for issue in issues if not issue.get("pull_request")
             for job in [board._job_from_issue(issue)] if job]
@@ -159,9 +170,8 @@ def status(board, issues: list[dict], leases: dict[str, dict], project: str, at:
             held = dt.datetime.fromtimestamp(int(lease.get("acquired_at", 0)), dt.UTC).isoformat()
             who = f"{lease.get('owner', '?')} for {age(held, at)}"
         origin = board_mod.origin_of(job, known) or "?"
-        reason = blocked_reason(board, job.number) if job.state == "blocked" else ""
         rows.setdefault(job.state, []).append((f"#{job.number}", job.id, age(issue.get("updated_at", ""), at),
-                                               origin, who, reason))
+                                               origin, who, reasons(board, job)))
     out = []
     for state in (*STATES, *sorted(set(rows) - set(STATES))):
         if state not in rows:
@@ -169,8 +179,7 @@ def status(board, issues: list[dict], leases: dict[str, dict], project: str, at:
         out.append(f"{state} ({len(rows[state])})")
         width = max(len(r[1]) for r in rows[state])
         owidth = max(len(r[3]) for r in rows[state])
-        for number, job_id, since, origin, who, reason in sorted(rows[state], key=lambda r: int(r[0][1:])):
+        for number, job_id, since, origin, who, why in sorted(rows[state], key=lambda r: int(r[0][1:])):
             out.append(f"  {number:<7} {job_id:<{width}}  {since:>5}  {origin:<{owidth}}" + (f"  {who}" if who else ""))
-            if reason:
-                out.append(f"          reason: {reason}")
+            out += [f"          reason: {line}" for line in why]
     return "\n".join(out) or "no open jobs"
