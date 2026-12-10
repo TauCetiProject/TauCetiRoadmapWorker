@@ -832,6 +832,9 @@ there. Use it only when no edit of the files above can settle the point: the nex
 raises the point again when the folder could have settled it. Such a finding is recorded once on the board \
 and later reviews of this folder do not raise it again."""
 
+NO_OPERATOR_BRIEF = """This repair answers the board's own review, not a person's comment: it leaves no point to the \
+operator (`operator` is for a gate round, which is blocked for it)."""
+
 DEFERRED_BRIEF = """
 
 **Deferred findings.** Earlier reviews of this folder raised the findings below, and the repair found for each \
@@ -2201,10 +2204,17 @@ class PRReviewLane(Lane):
 
     def repair_answer_problems(self, job: Job, ctx: Context, ws: Workspace, body: str, report: Path) -> list[str]:
         """Why the repair's answer to the review (`report`, answering the review comment `body`) is not
-        finished (`answer_problems`), and under `[roadmap] supplier_gaps = "add"` each finding about a gap it
+        finished (`answer_problems`; a point left to the operator, which only a gate round may leave), and
+        under `[roadmap] supplier_gaps = "add"` each finding about a gap it
         leaves to another roadmap: a gap is repaired by the supplier addition, never deferred to the supplier
         (`additions.gap_left_unanswered`)."""
         problems = ([] if report.is_file() else ["no repair report"]) + answer_problems(ws, report)
+        if report.is_file():
+            # Only a gate round leaves a point to the operator (it blocks its job for one): this repair would
+            # record the review as answered with the point open.
+            problems += [f"report: {fid} is left to the operator, which only a gate round does: settle it as the brief "
+                         "says (applied, applied differently, disputed)" for fid, *_rest in
+                         replies.operator_points(report.read_text(encoding="utf-8"), ())]
         if self.adding(job, ctx, ws) and report.is_file():
             problems += additions.gap_left_unanswered([(job.id, body)], report.read_text(encoding="utf-8"),
                                                       merged_for(ctx, ws) or None, job.name)
@@ -2457,7 +2467,7 @@ class PRReviewLane(Lane):
             family_brief(index, folder), board_edits_brief(job, ctx, ws),
             description_brief(ws, pr_base(ctx, ws), f"{ctx.cfg.roadmap.active_dir}/{folder}") if with_text else "",
             summary_brief(ws) if with_text else "",
-            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "") if x)
+            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "", NO_OPERATOR_BRIEF) if x)
         values = {**self.common_values(job, ctx, ws), **answer_values(ctx, ws, job.name, folder, reviews, report),
                   "BOARD_EDITS": edits_brief}
         if merged:

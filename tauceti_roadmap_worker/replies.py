@@ -20,6 +20,9 @@ Ported from the maintainer's label-sync.sh, review-batch.sh and mk-reply.py:
   agent works stays unanswered. A reply without the record (posted before it existed) acknowledges
   everything older than itself, as every reply used to; once a pull request has a recorded reply,
   later replies without one acknowledge nothing.
+* `open_feedback`: a request a gate round could not carry out is left to the operator: the reply's
+  record names it under `operator`, never under `answered`. No gate round answers it again, and it keeps
+  the pull request awaiting its author until the author's side speaks after the reply.
 * `unanswered_errors` is the part of `unanswered` that points out errors (a review in state
   CHANGES_REQUESTED, an inline comment its thread has not answered, or words that state an error or
   ask for a correction: `states_errors`). While one stands, the AI review's acceptance label is off
@@ -112,6 +115,11 @@ def undecorated(body: str) -> str:
     return body[i:]
 
 
+def board_review(e: Event) -> bool:
+    """One of the board's own AI reviews (`AI review (...`), not a person's review or comment."""
+    return bool(AI_REVIEW.match(undecorated(e.body or "")))
+
+
 def is_maintainer_review(e: Event, maintainers: set[str], prefix: str = MAINTAINER_REVIEW_PREFIX) -> bool:
     """A review or comment by a maintainer login whose text opens with `prefix` (case-insensitive,
     after optional emoji and whitespace). Exact at the start: a reply that only mentions the prefix
@@ -184,10 +192,11 @@ def wanted_label(events: list[Event], ours: set[str], head: str, *, markers: lis
                  maintainers: set[str] = frozenset(),
                  maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> tuple[str, list[str]]:
     """(label to add or '', labels to remove). `owner` is the pull request's author when `ours` has
-    other answerers (the pool): their comments then count as replies only in reply form."""
+    other answerers (the pool): their comments then count as replies only in reply form. A request a
+    reply left to the operator keeps the pull request awaiting its author (`open_feedback`)."""
     if approved_at_head(events, approvers, head):
         return "", [awaiting_author, awaiting_review]
-    if unanswered(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner):
+    if any(open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)):
         return awaiting_author, [awaiting_review]
     return awaiting_review, [awaiting_author]
 
@@ -201,12 +210,15 @@ def versions(events: list[Event]) -> dict[str, str]:
     return {e.ref: e.version for e in events if e.ref}
 
 
-def answered_marker(job: str, answered: dict[str, str], worker: str = "", head: str = "", text: bool = False) -> str:
+def answered_marker(job: str, answered: dict[str, str], worker: str = "", head: str = "", text: bool = False,
+                    operator: dict[str, str] | None = None) -> str:
     """The record a reply carries of the exact reviews and comments it answers (`versions`), and of the
     worker that wrote it and the head it answers at, when given; `text` when the answer rewrote the pull
-    request's title or description."""
+    request's title or description; `operator`, the reviews and comments (ref -> version, never also in
+    `answered`) holding a request the round left to the operator: they stay open for the pull request's
+    author (`open_feedback`)."""
     data = {"job": job, "answered": answered, **({"worker": worker} if worker else {}), **({"head": head} if head else {}),
-            **({"text": True} if text else {})}
+            **({"text": True} if text else {}), **({"operator": operator} if operator else {})}
     return f"<!-- {ANSWERED_MARK} {json.dumps(data, sort_keys=True)} -->"
 
 
@@ -281,6 +293,13 @@ def answered_by(body: str) -> dict[str, str] | None:
     return {str(k): str(v) for k, v in answered.items()} if isinstance(answered, dict) else {}
 
 
+def operator_by(body: str) -> dict[str, str]:
+    """ref -> version of the reviews and comments a reply's record left to the operator (its `operator`
+    field); {} for a reply without one."""
+    left = (answered_record(body) or {}).get("operator")
+    return {str(k): str(v) for k, v in left.items()} if isinstance(left, dict) else {}
+
+
 def acknowledged(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                  maintainers: set[str] = frozenset(),
                  maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> tuple[set[tuple[str, str]], str]:
@@ -318,13 +337,71 @@ def feedback(events: list[Event], ours: set[str], markers: list[str], housekeepi
             if review(e) or (e.ref.startswith("inline-") and e.review_id in reviewing)]
 
 
+def left_to_operator(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
+                     maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
+                     owner: str = "") -> dict[tuple[str, str], str]:
+    """(ref, version) -> the time of the latest of our recorded replies (read as `acknowledged` reads
+    them) that left that review or comment to the operator (`operator_by`)."""
+    ours = {o.lower() for o in ours}
+    out: dict[tuple[str, str], str] = {}
+    for e in sorted(events, key=lambda e: e.t):
+        if e.ref.startswith("inline-") or not is_reply(e, ours, markers, housekeeping, maintainers, maintainer_prefix,
+                                                        owner):
+            continue
+        for pair in operator_by(e.body).items():
+            out[pair] = e.t
+    return out
+
+
+def author_spoke(events: list[Event], ours: set[str], housekeeping: list[str], maintainers: set[str] = frozenset(),
+                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> str:
+    """The time of the last word of the author's side (`speaks_for_author`: the author in any words) on
+    the pull request, '' when there is none. The workers' own notes are not a word of the author's,
+    whatever login posts them: a reply with a record (answered, carried, chore review), a housekeeping note,
+    one of the board's AI reviews, a maintainer's review, and an inline comment."""
+    ours = {o.lower() for o in ours}
+
+    def word(e: Event) -> bool:
+        body = e.body or ""
+        return (not e.ref.startswith("inline-") and speaks_for_author(e, ours, owner)
+                and answered_record(body) is None and carried_record(body) is None and chore_record(body) is None
+                and not any(body.startswith(p) for p in housekeeping)
+                and not is_maintainer_review(e, maintainers, maintainer_prefix)
+                and not AI_REVIEW.match(undecorated(body)))
+    return max((e.t for e in events if word(e)), default="")
+
+
+def open_feedback(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
+                  ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
+                  maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
+                  owner: str = "") -> tuple[list[Event], list[Event]]:
+    """(`unanswered`, left to the operator), each oldest first. A review or comment a reply left to the
+    operator (`left_to_operator`) is never unanswered: no gate round answers it again. It waits for the
+    pull request's author until a later word of the author's side (`author_spoke`), a later record that
+    answers it, or a later reply without a record in reply form; an edit makes it a new version,
+    unanswered."""
+    ours_l = {o.lower() for o in ours}
+    left = left_to_operator(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
+    spoke = author_spoke(events, ours_l, housekeeping, maintainers, maintainer_prefix, owner) if left else ""
+    asked = _open(events, ours_l, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
+    return ([e for e in asked if (e.ref, e.version) not in left],
+            [e for e in asked if (e.ref, e.version) in left and spoke <= left[(e.ref, e.version)]])
+
+
 def unanswered(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
                maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
     """Every review and comment no reply acknowledges, oldest first (not only the latest), a
     maintainer's review under the owner's login included. An inline comment counts when the review
     it belongs to does, or on its own terms (`feedback`). An acknowledged review edited since is
-    unanswered again."""
+    unanswered again. One a reply left to the operator is not (`open_feedback`)."""
+    return open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)[0]
+
+
+def _open(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
+          ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
+          maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
+    """The reviews and comments no reply acknowledges (`unanswered` before the operator's are set apart)."""
     ours_l = {o.lower() for o in ours}
     seen, before = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
     # The board's own AI reviews supersede one another, roadmap folder by roadmap folder: only the
@@ -482,9 +559,11 @@ def unanswered_errors(events: list[Event], ours: set[str], markers: list[str], h
     form, never in the reply form the pool uses, and may open every comment with one of the review markers
     (2026-11-21: an accepted pull request was held over a self-review, posted from a second account
     seventeen days earlier, that its author had answered nine minutes later under ":robot: AI-assisted
-    reply"). An inline comment still waits for an answer in its thread."""
+    reply"). An inline comment still waits for an answer in its thread. A review a reply left to the
+    operator (`open_feedback`) still waits, as an unanswered one does."""
     ours_l = {o.lower() for o in ours}
-    pending = unanswered(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
+    asked, left = open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
+    pending = sorted(asked + left, key=lambda e: e.t)
     if owner and ours_l == {owner.lower()}:
         last = spoke_since(events, owner, maintainers, maintainer_prefix)
         # Under the author's own login only a maintainer's review asks for anything: the board's reviews of such
@@ -556,8 +635,14 @@ def parse_findings(report: str) -> list[tuple[str, str, str]]:
     briefs ask for: `## R01 ... — applied`, `1. **R01 — applied.**`, `- **R01 — applied.**`,
     `**R01 — applied.**`. The id is the heading's, qualified (`RT-Foo~2a/F01`) or naming several
     findings (`RT-Foo~2a/F01, RT-Foo~2b/F03`) as written: `finding_ids` splits it."""
+    return [(fid, how, body) for fid, how, body, _heading in sections(report)]
+
+
+def sections(report: str) -> list[tuple[str, str, str, str]]:
+    """`parse_findings`, each section with its heading line as written."""
     for style in _FINDING_STYLES:
-        rows = [(m.group(1), m.group(2).strip().rstrip("."), m.group(3).strip()) for m in style.finditer(report)]
+        rows = [(m.group(1), m.group(2).strip().rstrip("."), m.group(3).strip(), m.group(0).split("\n", 1)[0])
+                for m in style.finditer(report)]
         if rows:
             return rows
     return []
@@ -640,14 +725,85 @@ def outside_where(how: str) -> str:
     return re.sub(r"^outside (?:this|the) folder\s*[:.—–-]*\s*", "", how.strip(), flags=re.IGNORECASE).strip()
 
 
+# How a gate round settles a point of a review or comment besides applying or disputing it (`prompts/gate.md`):
+# `operator: <what would have to be done>` for a request the round may not or cannot carry out (a rename of
+# the roadmap, files outside its folder, the pull request's base or branch, settings, the author's decision);
+# `answered: question` for a question that asked for information; `already satisfied: <where>` for a request
+# the head already meets. A plain `answered` stands where `settling_problems` does not ask for one of these.
+OPERATOR = re.compile(r"^operator\b", re.IGNORECASE)
+QUESTION = re.compile(r"^answered\s*:\s*(?:an?\s+)?question\b", re.IGNORECASE)
+SATISFIED = re.compile(r"^already satisfied\s*:\s*\S", re.IGNORECASE)
+CHANGED = re.compile(r"^(?:applied|disputed)\b", re.IGNORECASE)
+REF = re.compile(r"\b(?:review|comment|inline)-\d+\b")
+LEFT_OPEN = "left open for the pull request's author"
+
+
+def operator_what(how: str) -> str:
+    """What would have to be done, from the disposition `operator: <what>` ('' when it says nothing)."""
+    return re.sub(r"^operator\b\s*[:.—–-]*\s*", "", how.strip(), flags=re.IGNORECASE).strip().rstrip(".").strip()
+
+
+def gist(body: str) -> str:
+    """A section's explanation as the reply quotes it: links as their text, on one line, two sentences."""
+    body = " ".join(re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", body).split())
+    return " ".join(re.split(r"(?<=[.!?])\s", body)[:2])
+
+
+def operator_points(report: str, refs) -> list[tuple[str, list[str], str, str]]:
+    """(section id, the refs among `refs` (the round's reviews and comments) its heading or explanation
+    names, what would have to be done, why the round cannot do it) for each section of a gate report
+    settled `operator`."""
+    return [(fid, [r for r in dict.fromkeys(REF.findall(heading + "\n" + body)) if r in refs], operator_what(how),
+             gist(body)) for fid, how, body, heading in sections(report) if OPERATOR.match(how.strip())]
+
+
+def settling_problems(report: str, refs, person: bool, moved: bool) -> list[str]:
+    """Why a gate round's report cannot be replied with. An `operator` section says what would have to
+    be done (its disposition), why the round cannot (its explanation) and which of the round's reviews and
+    comments `refs` it comes from (`comment-123`, named in its heading). And the backstop: a round that
+    answers a person's comment (`person`: one that is not the board's own AI review), leaves the head
+    where it was (`moved` false) and applies or disputes nothing must say of every point which it is: a
+    question answered (`answered: question`), a request the head already meets (`already satisfied:
+    <where>`), or a request left to the operator (`operator: <what>`)."""
+    rows = sections(report)
+    problems = []
+    for fid, named, what, why in operator_points(report, refs):
+        if not what:
+            problems.append(f"report: {fid} leaves a point to the operator without saying what would have to be done: "
+                            f"head it `## {fid} (<login>, <comment>) — operator: <what would have to be done>`")
+        if not why:
+            problems.append(f"report: {fid} leaves a point to the operator without saying why this round cannot do it: "
+                            "say so in the section's first sentence")
+        if not named:
+            problems.append(f"report: {fid} leaves a point to the operator but names none of the comments this round "
+                            f"answers: name the one it comes from in its heading, as `reviews.md` heads it "
+                            f"({', '.join(sorted(refs)[:6]) or 'comment-<id>'})")
+    if person and not moved and not any(CHANGED.match(how.strip()) for _f, how, _b, _h in rows):
+        loose = [fid for fid, how, _b, _h in rows if not (QUESTION.match(how.strip()) or SATISFIED.match(how.strip())
+                                                          or OPERATOR.match(how.strip()))]
+        if loose:
+            verb = "does" if len(loose) == 1 else "do"
+            problems.append(f"report: this round changes nothing and applies or disputes nothing, so every point of a "
+                            f"person's comment says which it is, and {', '.join(loose)} {verb} not: `answered: "
+                            "question` (it asked for information, and the section gives it), `already satisfied: "
+                            "<where at the head>` (the request already holds there), or `operator: <what would have "
+                            "to be done>` (a request this round cannot carry out). \"It can be done\" does not answer "
+                            "\"can we do it\"")
+    return problems
+
+
 def build_reply(head7: str, report: str, validation: str, intro: str = "reply to the review",
                 markers: list[str] | None = None) -> str:
     lines = [f"Fixed in `{head7}` ({intro}):", ""]
     for fid, how, body in parse_findings(report):
-        body = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", body)
-        body = " ".join(body.split())
-        first_two = " ".join(re.split(r"(?<=[.!?])\s", body)[:2])
-        lines.append(f"- **{fid}** ({how}) — {first_two}")
+        if OPERATOR.match(how.strip()):
+            why = gist(body)
+            why += "." if why and why[-1] not in ".!?" else ""
+            lines.append(f"- **{fid}** ({LEFT_OPEN}) — Requested: {operator_what(how)}. This reply round cannot make "
+                         f"that change.{' ' + why if why else ''} The request stays open for the pull request's "
+                         "author.")
+            continue
+        lines.append(f"- **{fid}** ({how}) — {gist(body)}")
     lines += ["", validation]
     return guard_reply("\n".join(lines) + "\n", markers or [])
 

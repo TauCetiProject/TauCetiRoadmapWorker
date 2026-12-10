@@ -237,8 +237,10 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
 (`workers/<id>/rounds.log`: every line the worker prints, timestamped) and the live output of the
 agent on its current job (`jobs/<JOB>/run-N.out`), moving to the next job when the worker starts
 one; Ctrl-C stops it. `tauceti-roadmap status [--all]` lists the board's jobs by state with their
-age since the issue last changed and, for claimed jobs, the lease's owner and how long it has
-held the job.
+age since the issue last changed, for claimed jobs the lease's owner and how long it has held the
+job, and under each blocked job the reason it was blocked with (`reason: …`: its issue's latest
+`Blocked by worker …`, `Blocked:` or `Parked for a human:` note, without that opening, at most 300
+characters; one read of the issue's comments per blocked job).
 
 **What it costs.** Both agent CLIs stream their events (`claude -p --output-format stream-json
 --verbose`, `codex exec --json`); the raw events are kept as `jobs/<JOB>/run-N.jsonl`, and
@@ -1079,7 +1081,7 @@ read as an instruction.
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers, labels | the PR branch owner | finding sections, clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why and which comment; a reply that changes nothing for a person's comment says of every point what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
 | prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
@@ -1827,6 +1829,8 @@ job folder records its version), the agent runs on the `gate` brief and writes i
 `repair-report.md` in the job folder (one `## H01 (…) — applied | applied differently | disputed |
 answered` section per point), and the checks are the gate lane's: the report's sections, no
 uncommitted change, the push gate with the targeted build at the repaired head, the elaboration.
+The repair leaves no point to the operator: that is a gate round's (see "Requests a gate round
+cannot carry out"), and a repair report with an `operator` section fails its checks.
 The worker then pushes onto the pull request's branch in its head repository while it is still at
 the head reviewed, posts the finding-by-finding reply (`Fixed in <sha7> (reply to the review): …`)
 whose answered record names the review comment, the worker and the new head, and sets
@@ -2471,6 +2475,50 @@ done, labelled `superseded` and closed with `Superseded by GATE-<Name>~k, which 
 references` (logged `GATE-<Name>~j: superseded by GATE-<Name>~k (waits on the same references)`;
 `; dry run: not written` without `--yes`). A round a worker took meanwhile is left alone.
 
+**Requests a gate round cannot carry out (`operator`).** A gate round commits only inside its
+roadmap's folder. Its report settles each point of a review or comment as `applied`, `applied
+differently`, `disputed`, `answered: question` (a question that asked for information, answered),
+`already satisfied: <where>` (the head already meets the request, and the section says where), or
+`operator: <what would have to be done>`: a request the round may not or cannot carry out, such as
+renaming the roadmap (its folder, module path or canonical name), a change in files the job may not
+commit to, the pull request's base, branch or merge, repository or board settings, or a decision
+that belongs to the pull request's author. An `operator` section names the comment it comes from
+in its heading, as `scratch/reviews.md` heads each comment (`## H02 (<login>, comment-123) —
+operator: rename the roadmap Foo to BetterFoo (its folder, its module path and its name in
+metadata.toml)`), and its first sentence says why the round cannot do it; a report whose
+`operator` section lacks any of the three fails the round's checks. A round that answers a
+person's comment (anything but the board's own AI reviews), leaves the head where it was and
+applies or disputes nothing must give every section one of the last three forms: a plain
+`answered` there fails the round before its push gate (`report: this round changes nothing and
+applies or disputes nothing, so every point of a person's comment says which it is, …`), and
+nothing is posted.
+
+The round's other points are handled as usual (repairs pushed, the reply posted). The reply opens
+`Fixed in <sha7> (reply to the review; N request(s) left open for the pull request's author):`
+(`reply to the review, no change made; …` when the head did not move: never "no change needed"),
+and shows each such point as `- **H02** (left open for the pull request's author) — Requested:
+<what>. This reply round cannot make that change. <why> The request stays open for the pull
+request's author.` Its record names the comment under `operator`, never under `answered`. So no
+gate round answers that comment again unless it is edited (an edit is a new version), and the
+comment keeps the pull request `awaiting-author` until the author's side speaks after the reply: a
+later comment or review of the author in any words, or a hand reply in reply form (not an inline
+comment, a reply that carries a worker's record, a carried or chore note, a housekeeping note, or
+an AI or maintainer's review posted under that login). A later comment of a reviewer is a new
+comment and gets its round. While only such comments wait, `board sync` logs `#N: gate round not
+filed: comment-123 left to the operator, open for the pull request's author`. A review that points
+out errors and was left to the operator counts for `ai-found-no-errors` as an unanswered one does
+(see the AI review section).
+
+The round submits no report to the board. It records the comments on its job
+(`inputs.operator_comments`) and ends in `state:blocked`, with the note ``Blocked by worker `<id>`:
+#N comment-123 by `<login>`: to do: <what>. Not done by the gate round: <why>. A human decides how
+to continue.``; `tauceti-roadmap status` shows that reason under the job. Such a round does not hold
+back the next gate round of its roadmap (a blocked round without the record, or one in any other
+open state, still does). What the operator does: see the change made (make it, or ask the pull
+request's author to; or the author decides against it and says so on the pull request), then close
+the job's issue. Do not move the job back to `state:available`: its comment no longer waits for a
+round, so another attempt finds nothing to answer.
+
 No gate round is filed for a pull request that revises a completed roadmap in place: one whose head
 holds `<completed_dir>/<Name>/README.md` and no `<active_dir>/<Name>/` (logged `#N: gate round not
 filed: <Name> is a completed roadmap revised in place (answered by hand)`). The gate lane works under
@@ -2988,6 +3036,12 @@ reach) is not built yet.
   A review that points out errors (requested changes, an inline comment, or words such as "false" or
   "please fix") takes `ai-found-no-errors` off until it is answered; one that found no errors and asks a
   question leaves it (see the AI review section).
+  A request the gate round cannot carry out (renaming the roadmap, a change outside its folder, the
+  pull request's base or branch, a setting, the author's decision) is left to the operator: the
+  reply says it stays open for the pull request's author, the pull request stays awaiting-author,
+  and the round's job is `state:blocked` with what is to be done (`status` shows it). See the change
+  made, or have the author answer on the pull request, then close the job's issue (see "Requests a
+  gate round cannot carry out").
   The reply records the exact reviews and comments it answers (an HTML comment at its end), so a
   review posted or edited while the gate works stays awaiting-author and gets its own round; a
   comment of the branch owner's acknowledges nothing once the pull request has such a reply, unless

@@ -1901,6 +1901,23 @@ def sync_leases(ctx, shared: claims.Claims | None) -> list[str]:
 GATE_OPEN = ("available", "claimed", "submitted", "blocked")     # a gate round under way (or a human's)
 
 
+def waits_on_operator(job: Job) -> bool:
+    """A gate round blocked after it left requests to the operator (`lanes.gate`, `inputs.operator_comments`):
+    it waits on the operator and the pull request's author, not on the next review, which gets its round."""
+    return job.state == "blocked" and bool(job.inputs.get("operator_comments"))
+
+
+def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
+    """'' when a review or comment of the pull request waits for a gate round; else the refs of those a
+    reply left to the operator that still wait for its author (`replies.open_feedback`, read as the
+    awaiting labels are): they keep it awaiting-author, and no round answers them again."""
+    r = cfg.replies
+    asked, left = replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
+                                        ignored_logins(cfg), maintainers=set(r.maintainer_logins),
+                                        maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+    return "" if asked else ", ".join(e.ref or e.user for e in left)
+
+
 def round_key(job: Job) -> tuple[int, int]:
     """A job's place among the rounds of its roadmap: its round, then its issue."""
     return board.parse_job_id(job.id).round, job.number or 0
@@ -2003,7 +2020,9 @@ def sync_pull_requests(ctx) -> list[str]:
     """The awaiting-author / awaiting-review labels of every open roadmap pull request the workers
     manage (`open_roadmap_prs`), a GATE job when a review waits for a reply (none while a pool
     review repairs it: `repairing_review`; none for a completed roadmap revised in place:
-    `revises_completed`), and held pull requests back to draft. With `[prreview] enabled`, the
+    `revises_completed`; none for requests a round left to the operator alone: `operator_only`, and the
+    round blocked for them holds back no later one: `waits_on_operator`), and held pull requests back to
+    draft. With `[prreview] enabled`, the
     acceptance label (`[prreview] label`) and the approval label come off a pull request on which a
     review that points out errors waits for an answer (`errors_hold`); this step never adds them. A pull
     request an operator handed to the maintainers (`[prreview] handed_over_prs`) loses the
@@ -2071,14 +2090,18 @@ def sync_pull_requests(ctx) -> list[str]:
             out.append(f"#{number}: labels on {repo} not changed ({exc})")
         if want == r.awaiting_author:
             mine = [j for j in jobs if j.kind == "gate" and j.name == p["name"]]
-            open_round = any(j.under_way(GATE_OPEN) for j in mine)
+            open_round = any(j.under_way(GATE_OPEN) and not waits_on_operator(j) for j in mine)
             # A round parked for references answers the review once they come: another round would
             # wait on the same references.
             waiting = None if open_round else max((j for j in mine if j.under_way(("needs-references",))),
                                                   key=round_key, default=None)
             open_round = open_round or waiting is not None
             repairing = None if open_round else repairing_review(cfg, jobs, number, p["owner"])
-            if not open_round and any(e.approved for e in events):
+            left = "" if open_round else operator_only(cfg, p["owner"], events)
+            if left:
+                out.append(f"#{number}: gate round not filed: {left} left to the operator, open for the pull "
+                           "request's author")
+            elif not open_round and any(e.approved for e in events):
                 # the answer would push to an approved head and dismiss the approval: a human answers,
                 # without a push, or after the merge
                 out.append(f"#{number}: gate round not filed: a human approval stands (a push would dismiss it)")

@@ -6,8 +6,8 @@
   of the round log names, and moves on when the worker starts another. Ctrl-C stops it.
 * `status [--all]` lists the board's open jobs by state with their age (since the issue last
   changed), their roadmap's origin (`target:<issue>` for a target a human filed, `explorer:<job>`
-  for an import, `?` when unknown) and, for claimed jobs, the lease's owner and how long it has held
-  the job.
+  for an import, `?` when unknown), for claimed jobs, the lease's owner and how long it has held
+  the job, and under each blocked job the reason it was blocked with (`blocked_reason`).
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 from . import board as board_mod
 from . import claims
 from .board import STATES
+from .gh import GHError
 
 START = re.compile(r"\bstart (\S+) \(")
 ROUND_LOG = "rounds.log"
@@ -119,9 +120,32 @@ def age(stamp: str, at: dt.datetime | None = None) -> str:
     return f"{max(seconds, 0)}s"
 
 
+# The notes a job is blocked or parked with on its issue: the worker's (`worker.release`), the board's.
+BLOCKED_NOTE = re.compile(r"^(?:Blocked by worker `[^`\n]*`:|Blocked:|Parked for a human:)\s*")
+REASON_LIMIT = 300
+
+
+def blocked_reason(board, number: int) -> str:
+    """Why the job of issue #number is blocked: its latest comment that opens as a blocked or parked note,
+    without that opening and the closing "A human decides how to continue.", on one line ('' when there
+    is none or the comments cannot be read)."""
+    try:
+        comments = board.comments(number) or []
+    except (GHError, AttributeError):
+        return ""
+    for c in reversed(comments):
+        body = (c.get("body") or "").strip()
+        m = BLOCKED_NOTE.match(body)
+        if m:
+            text = " ".join(body[m.end():].split()).removesuffix(" A human decides how to continue.")
+            return text if len(text) <= REASON_LIMIT else text[:REASON_LIMIT - 3] + "..."
+    return ""
+
+
 def status(board, issues: list[dict], leases: dict[str, dict], project: str, at: dt.datetime | None = None,
            include_done: bool = False) -> str:
-    """The board's jobs by state: number, id, age, and for claimed jobs the lease owner and its age."""
+    """The board's jobs by state: number, id, age, and for claimed jobs the lease owner and its age; under
+    a blocked job, its reason (`blocked_reason`, one read of its comments)."""
     rows: dict[str, list[tuple[str, ...]]] = {}
     jobs = [(issue, job) for issue in issues if not issue.get("pull_request")
             for job in [board._job_from_issue(issue)] if job]
@@ -135,8 +159,9 @@ def status(board, issues: list[dict], leases: dict[str, dict], project: str, at:
             held = dt.datetime.fromtimestamp(int(lease.get("acquired_at", 0)), dt.UTC).isoformat()
             who = f"{lease.get('owner', '?')} for {age(held, at)}"
         origin = board_mod.origin_of(job, known) or "?"
+        reason = blocked_reason(board, job.number) if job.state == "blocked" else ""
         rows.setdefault(job.state, []).append((f"#{job.number}", job.id, age(issue.get("updated_at", ""), at),
-                                               origin, who))
+                                               origin, who, reason))
     out = []
     for state in (*STATES, *sorted(set(rows) - set(STATES))):
         if state not in rows:
@@ -144,6 +169,8 @@ def status(board, issues: list[dict], leases: dict[str, dict], project: str, at:
         out.append(f"{state} ({len(rows[state])})")
         width = max(len(r[1]) for r in rows[state])
         owidth = max(len(r[3]) for r in rows[state])
-        for number, job_id, since, origin, who in sorted(rows[state], key=lambda r: int(r[0][1:])):
+        for number, job_id, since, origin, who, reason in sorted(rows[state], key=lambda r: int(r[0][1:])):
             out.append(f"  {number:<7} {job_id:<{width}}  {since:>5}  {origin:<{owidth}}" + (f"  {who}" if who else ""))
+            if reason:
+                out.append(f"          reason: {reason}")
     return "\n".join(out) or "no open jobs"
