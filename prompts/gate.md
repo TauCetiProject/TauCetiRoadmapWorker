@@ -94,16 +94,19 @@ __COMMIT__
 ## Report
 
 Write `__REPORT__`, one section per point, each headed exactly `## H01 (<reviewer's login>) —
-<applied | applied differently | disputed | answered: question | already satisfied: <where at the
-head> | operator: <what would have to be done>>`, followed by one or two sentences a reviewer can
-check: what changed (old → new) with the line, or the evidence, or the answer. `answered: question`
-is for a question that asks for information, and the section gives it; `already satisfied: <where>`
-is for a request the head already meets, with the file and the place; `operator` is for a request
-this round cannot carry out (above), its heading naming the comment's record and its author. On a
-person's comment, `applied` holds only for a change this round commits, `disputed` only with its
-reason, and every other point is one of these three: a report that does otherwise, or that leaves a
-point to anyone in other words than `operator:`, is refused. Address the mathematics, not the
-person; no thanks, no apologies, no mention of tools or models in the first line of any section.
+<applied | applied differently | disputed: <the reason in a few words> | answered: question |
+already satisfied: <where at the head> | operator: <what would have to be done>>`, followed by one
+or two sentences a reviewer can check: what changed (old → new) with the line, or the evidence, or
+the answer. `disputed: <reason>` carries its reason on the heading line and the evidence below;
+`answered: question` is for a question that asks for information, and the section gives it; `already
+satisfied: <where>` is for a request the head already meets, with the file and the place; `operator`
+is for a request this round cannot carry out (above), its heading naming the comment's record and
+its author. In a round that answers a person's comment, every section: `applied` or `applied
+differently` only for a change this round commits, `disputed` only with its reason on the heading
+line, and every other one of `answered: question`, `already satisfied: <where>` or `operator:
+<what>`. A report that does otherwise, that heads a section in another style than `## `, or that
+leaves a point to anyone in other words than `operator:`, is refused. Address the mathematics, not
+the person; no thanks, no apologies, no mention of tools or models in the first line of any section.
 Then the exact build outcome and the gate summary line.
 
 <!-- include: sections/lean-form.md -->

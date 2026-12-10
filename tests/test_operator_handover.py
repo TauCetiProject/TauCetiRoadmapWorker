@@ -301,13 +301,16 @@ def test_the_gate_brief_says_how_a_request_is_settled():
             "below): \"it can be done\" is not an answer to \"can we do X\", and a request is never "
             "`answered`.") in text
     assert "a decision that belongs to the pull request's author (withdrawing or splitting the pull request" in text
-    assert ("On a person's comment, `applied` holds only for a change this round commits, `disputed` only with its "
-            "reason, and every other point is one of these three") in text
+    assert ("In a round that answers a person's comment, every section: `applied` or `applied differently` only for "
+            "a change this round commits, `disputed` only with its reason on the heading line, and every other one of "
+            "`answered: question`, `already satisfied: <where>` or `operator: <what>`.") in text
+    assert "that heads a section in another style than `## `" in text
     assert "`answered: question` is for a question that asks for information, and the section gives it" in text
     assert ("Its section is `## H01 (<their login>, comment-123) — operator: rename the roadmap QuuxForms to "
             "QuuxModularForms (its folder, its module path and its name in metadata.toml)`") in text
-    assert ("`## H01 (<reviewer's login>) — <applied | applied differently | disputed | answered: question | already "
-            "satisfied: <where at the head> | operator: <what would have to be done>>`") in text
+    assert ("`## H01 (<reviewer's login>) — <applied | applied differently | disputed: <the reason in a few words> | "
+            "answered: question | already satisfied: <where at the head> | operator: <what would have to be "
+            "done>>`") in text
 
 
 # --- who settles what was left to the operator ---------------------------------------------------------
@@ -328,6 +331,7 @@ LATER = "2026-11-01T12:00:00Z"
     (event(3, LATER, OWNER, "Fixed in `def5678` (reply to the review): renamed."), True),  # a hand reply (reply form)
     (event(3, LATER, OWNER, "I would rather keep it.", ref="inline-3"), True),            # an inline comment too
     (event(3, LATER, MATE, "I would rather keep the name."), False),                      # another answerer's own words
+    (event(3, LATER, MATE, "Reply to reviewer-q: the name stays.", ref="inline-3"), True),  # ... or in reply form
     (event(3, LATER, OWNER, "Fixed in `def5678` (reply to the review):\n\n- **H01** (applied) — x\n"
            + replies.answered_marker("GATE-Foo~2", {"comment-9": "v"})), False),          # a later round's reply
     (event(3, LATER, OWNER, "Folded a stray file.\n\n" + replies.carried_marker("a" * 40, "b" * 40)), False),
@@ -397,13 +401,20 @@ def test_a_no_change_reply_to_a_persons_request_without_saying_what_it_is_is_ref
     assert lane.check(job, worker(gh), ws) == problems and gh.comments == [ASK]
 
 
-# The review's table: each a round answering the rename request, refused whatever the report's other words.
+# Rounds answering the rename request (and a typo, or the board's review): each refused, whatever the other
+# sections of the report say.
 @pytest.mark.parametrize("comments, report, moved, problem", [
     ([ASK], f"## H01 ({REVIEWER}) — applied\nThe roadmap can be renamed to BetterFoo.\n", False,
      UNMOVED.format(how="applied")),
     ([ASK], f"## H01 ({REVIEWER}) — applied differently\nThe name can change; the folder lies outside this round.\n",
      False, UNMOVED.format(how="applied differently")),
     ([ASK], f"## H01 ({REVIEWER}) — disputed\n", False, NO_REASON),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed\n", True, NO_REASON),                     # a moved head as well
+    ([ASK], f"## H01 ({REVIEWER}) — disputed\nThe name is the one the family index uses.\n", False, NO_REASON),
+    # The build outcome below the last section is no reason.
+    ([ASK], (f"## H01 ({REVIEWER}) — disputed\n\nBuild: `lake build` succeeded with `sorry` as the only warning.\n"
+             "Gate: every check passed.\n"), False, NO_REASON),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed:\nNo reason after the colon.\n", False, NO_REASON),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — applied\nLayer 2 now reads `iso`.\n\n" + PLAIN.replace("H01", "H02"), True,
      BACKSTOP.format(ids="H02 does")),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — disputed\n`isom` is the source's notation.\n\n"
@@ -424,15 +435,29 @@ def test_every_point_of_a_persons_comment_is_held_to_what_the_lane_can_see(worke
 
 @pytest.mark.parametrize("comments, report, moved", [
     ([ASK], f"## H01 ({REVIEWER}) — applied differently\nThe folder is renamed in this round's commit.\n", True),
-    ([ASK], f"## H01 ({REVIEWER}) — disputed\nThe name is the one the family index uses.\n", False),
-    ([ASK], f"## H01 ({REVIEWER}) — disputed: the family index uses this name\n", False),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed: the family index uses this name\nIts README lists it.\n", False),
+    ([ASK], f"## H01 ({REVIEWER}) — Disputed: the family index uses this name\n", False),
     ([ASK, TYPO], f"## H01 ({REVIEWER}) — already satisfied: README.md, Layer 2\nIt reads `iso`.\n\n" + HANDED.replace(
         "H01", "H02"), False),
     ([ASK], f"## H01 ({REVIEWER}) — applied differently: stated for left modules\nDone.\n", True),
     ([ASK], f"## H01 ({REVIEWER}) — applied: the operator norm bound is stated\nDone.\n", True),
+    # Text after a form is the agent's own, never read for a hand-over (mathematics and authors' conventions).
+    ([ASK], (f"## H01 ({REVIEWER}) — already satisfied: README.md, Layer 3, the bound for the operator norm\n"
+             "It is there.\n"), False),
+    ([ASK], (f"## H01 ({REVIEWER}) — already satisfied: README.md, References, the pointer to the author's paper\n"
+             "It is there.\n"), False),
+    ([ASK], f"## H01 ({REVIEWER}) — applied: the factors now read left to right\nDone.\n", True),
+    ([ASK], f"## H01 ({REVIEWER}) — applied: stated with the author's convention\nDone.\n", True),
+    ([ASK], f"## H01 ({REVIEWER}) — disputed: the source defers the proof to §4\nSo does the README.\n", False),
     # A round that answers the board's own review alone keeps its words, as before.
     ([AI_REVIEW], PLAIN, False),
     ([AI_REVIEW], "## H01 (ai-poster) — applied\nDone.\n", False),
+    ([AI_REVIEW], "## H01 (ai-poster) — disputed\nThe hypothesis is in Layer 2.\n", False),
+    ([AI_REVIEW], "## H01 (ai-poster) — not actionable here\nFree text.\n", False),
+    ([AI_REVIEW], "## H01 (ai-poster) — answered: the general case is left to Part II\nIt says so.\n", False),
+    ([AI_REVIEW], "## H01 (ai-poster) — applied differently: the case p = 2 is left for Part II\nDone.\n", False),
+    ([AI_REVIEW], "## H01 (ai-poster) — disputed: the map is adjoint to the operator T, as Layer 2 says\nSee it.\n",
+     False),
 ])
 def test_what_the_lane_can_see_passes(worker, comments, report, moved):  # noqa: F811
     assert settle(worker, comments, report, moved) == []
@@ -441,6 +466,7 @@ def test_what_the_lane_can_see_passes(worker, comments, report, moved):  # noqa:
 @pytest.mark.parametrize("disposition", [
     "left to the operator: rename the roadmap", "handed over: rename the roadmap", "for the author to decide",
     "deferred to a later round", "escalated: rename the roadmap", "left open: the name", "to the maintainers",
+    "handover to the board", "leaves it open", "with the maintainers", "the author's decision",
 ])
 def test_a_point_left_to_anyone_in_other_words_is_refused_in_every_round(worker, disposition):  # noqa: F811
     report = f"## H01 (ai-poster) — applied\nDone.\n\n## H02 (ai-poster, comment-7011) — {disposition}\nNot here.\n"
@@ -484,6 +510,26 @@ NOT_ITS_AUTHOR = "report: H01 names comment-7011, which ai-poster wrote, but not
 def test_a_point_left_to_the_operator_says_what_why_which_comment_and_whose(worker, comments, report, problem):  # noqa: F811
     _job, _ws, _lane, problems = round_(worker, tar.PullGH(comments=comments), 1, report)
     assert [p for p in problems if p.startswith(problem)], problems
+
+
+def test_the_author_is_the_login_named_whole_in_any_case_for_every_record_named(worker):  # noqa: F811
+    assert settle(worker, [ASK], HANDED.replace(f"({REVIEWER},", "(Reviewer-Q,")) == []
+    wrong = f"report: H01 names comment-7002, which {REVIEWER} wrote, but not its author"
+    assert [p for p in settle(worker, [ASK], HANDED.replace(f"({REVIEWER},", f"({REVIEWER}q,")) if p.startswith(wrong)]
+    both = HANDED.replace("comment-7002)", "comment-7002, comment-7011)")
+    assert [p for p in settle(worker, [AI_REVIEW, ASK], both) if p.startswith(NOT_ITS_AUTHOR)]
+
+
+def test_a_report_in_a_second_heading_style_is_refused(worker):  # noqa: F811
+    two = "report: a section is headed in another style than `## `"
+    for line in ("**H02 — answered.** Yes, it can change: this roadmap is not on main.",
+                 "1. **H02 — answered.** Yes, it can change.", "- **H02 — answered.** Yes, it can change."):
+        report = f"## H01 ({REVIEWER}) — applied\nLayer 2 reads `iso`.\n\n{line}\n"
+        assert [p for p in settle(worker, [ASK, TYPO], report, True) if p.startswith(two)], line
+        # In a round of the board's review alone too: the check reads `## ` headings only.
+        assert [p for p in settle(worker, [AI_REVIEW], report.replace(REVIEWER, "ai-poster")) if p.startswith(two)]
+    note = f"## H01 ({REVIEWER}) — applied\n1. **Note.** Layer 2 reads `iso`.\n"   # a bold word is no heading
+    assert settle(worker, [ASK, TYPO], note, True) == []
 
 
 def test_a_comment_whose_author_is_not_known_is_not_held_to_a_login():
@@ -577,6 +623,27 @@ def test_an_inline_comment_can_be_left_to_the_operator(worker):  # noqa: F811
     assert gh.labels == ["awaiting-author"]
 
 
+def test_an_inline_request_left_to_the_operator_is_not_read_again_with_its_edited_review(tmp_path, worker):  # noqa: F811
+    review = tar.review(7020, "2026-10-24T10:00:00Z", "Changes needed: see the inline comments.", user=REVIEWER)
+    line = tar.inline(7021, 7020, "2026-10-24T10:00:00Z", "Rename the roadmap to `BetterFoo` here.", user=REVIEWER)
+    gh = tar.PullGH(reviews=[review], inline=[line])
+    job, ws, _lane, problems = round_(worker, gh, 1, f"## H01 ({REVIEWER}, inline-7021) — operator: {WHAT}\n{WHY}\n")
+    assert problems == [] and deliver(worker, gh, job, ws)[0].status == "blocked"
+    # The reviewer edits the review: a new version, and a round for it, which does not read the inline request
+    # again and so cannot record it as answered.
+    review["body"] += " Also: Layer 2 says `isom` for `iso`."
+    out, _board = tar.sync(tmp_path, gh, [blocked_round(comments=("inline-7021",))])
+    assert f"#{N}: GATE-Foo~2 created for @{OWNER}" in out
+    gh.clock = "2026-10-24T14:00:00Z"
+    satisfied = f"## H01 ({REVIEWER}) — already satisfied: README.md, Layer 2\nLayer 2 reads `iso`.\n"
+    job2, ws2, _lane2, problems = round_(worker, gh, 2, satisfied)
+    assert "inline-7021" not in tar.reviews_read(ws2) and set(ws2.extra["answered"]) == {"review-7020"}
+    assert problems == [] and tar.finish(worker(gh), job2, ws2, satisfied).endswith("(awaiting-author)")
+    assert set(replies.answered_by(gh.comments[-1]["body"])) == {"review-7020"}
+    out, board = tar.sync(tmp_path, gh, [blocked_round(comments=("inline-7021",)), tar.gate_round(2, "done")])
+    assert board.states == [] and f"#{N} Foo: awaiting-author" in out        # the inline request still waits
+
+
 def test_who_and_when_settles_what_was_left_to_the_operator():
     ours = {OWNER, MATE}
 
@@ -598,28 +665,93 @@ def test_who_and_when_settles_what_was_left_to_the_operator():
 # --- the board closes a round once nothing it left waits ------------------------------------------------
 
 class StateGH(tar.PullGH):
-    """PullGH whose pull request is in `state` (or cannot be read: None)."""
+    """PullGH whose pull request is in `state` (None: the read fails; "empty": an empty answer), and whose
+    writes to the board's issues are recorded in `patched` (they fail as a 5xx while `refuse`)."""
 
     def __init__(self, state, **kw):
         super().__init__(**kw)
-        self.state = state
+        self.state, self.patched, self.refuse = state, [], False
 
     def api(self, path: str, paginate: bool = False):
         if path.split("?")[0].endswith(f"/pulls/{N}"):
             if self.state is None:
                 raise GHError("HTTP 502")
-            return {"number": N, "state": self.state}
+            return None if self.state == "empty" else {"number": N, "state": self.state}
         return super().api(path, paginate)
 
+    def write(self, method: str, path: str, payload: dict | None = None):
+        if method == "PATCH" and "/issues/" in path:
+            if self.refuse:
+                raise GHError(f"PATCH {path}: HTTP 502")
+            self.patched.append((path, payload))
+            return {}
+        return super().write(method, path, payload)
 
-@pytest.mark.parametrize("state, closes", [("closed", True), ("open", False), (None, False)])
+
+BOARD_ISSUE = f"repos/{example_config().repositories.board_repo()}/issues/41"
+
+
+@pytest.mark.parametrize("state, closes", [("closed", True), ("open", False), (None, False), ("empty", False),
+                                           ("merged", False)])
 def test_a_round_left_to_the_operator_is_closed_with_its_pull_request(tmp_path, monkeypatch, state, closes):
     monkeypatch.setattr(intake, "open_roadmap_prs", lambda ctx: [])     # the pull request is not listed
     round1, by_hand = blocked_round(), blocked_round(2)
     by_hand.closed = True                                               # an operator closed it already: left alone
-    out, board = tar.sync(tmp_path, StateGH(state, comments=[ASK]), [round1, by_hand])
+    gh = StateGH(state, comments=[ASK])
+    out, board = tar.sync(tmp_path, gh, [round1, by_hand])
     assert board.states == ([("GATE-Foo~1", "done")] if closes else []) and round1.closed == closes
+    assert gh.patched == ([(BOARD_ISSUE, {"state": "closed"})] if closes else [])
     assert (f"GATE-Foo~1: done (#{N} is closed)" in out) == closes
+
+
+def test_a_round_set_done_whose_issue_could_not_be_closed_is_closed_by_the_next_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(intake, "open_roadmap_prs", lambda ctx: [])
+    gh = StateGH("closed", comments=[ASK])
+    gh.refuse = True
+    round1 = blocked_round()
+    out, board = tar.sync(tmp_path, gh, [round1])
+    assert board.states == [("GATE-Foo~1", "done")] and not round1.closed and gh.patched == []
+    assert (f"GATE-Foo~1: set done, not closed (#{N} is closed; the close failed: PATCH {BOARD_ISSUE}: HTTP 502)"
+            in out)
+    gh.refuse = False
+    other = tar.gate_round(3, "done")                                    # done and open, nothing left to the operator
+    out, board = tar.sync(tmp_path, gh, [round1, other])                 # done, its issue open: closed now
+    assert board.states == [] and round1.closed and gh.patched == [(BOARD_ISSUE, {"state": "closed"})]
+    assert "GATE-Foo~1: closed (set done by an earlier run that could not close it)" in out
+    out, board = tar.sync(tmp_path, gh, [round1])                        # closed: nothing more
+    assert gh.patched == [(BOARD_ISSUE, {"state": "closed"})] and not any("GATE-Foo~1" in line for line in out)
+
+
+class LiveBoard(FakeBoard):
+    """FakeBoard whose jobs may have moved on since the run listed them (`live`: job id -> state now)."""
+
+    def __init__(self, live: dict, **kw):
+        super().__init__(**kw)
+        self.live = live
+
+    def set_state(self, job, state: str, comment: str = "", expect: str = "", labels=()) -> bool:
+        if expect and self.live.get(job.id, job.state) != expect:
+            return False
+        return super().set_state(job, state, comment, "", labels)
+
+
+def test_a_round_no_longer_blocked_when_it_is_written_is_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(intake, "open_roadmap_prs", lambda ctx: [])
+    gh = StateGH("closed", comments=[ASK])
+    board = LiveBoard({"GATE-Foo~1": "available"}, jobs=[blocked_round()])     # an operator made it available
+    out = intake.sync_pull_requests(SimpleNamespace(cfg=example_config(), gh=gh, board=board, state=tmp_path))
+    assert board.states == [] and gh.patched == [] and not any("GATE-Foo~1" in line for line in out)
+
+
+def test_a_round_that_left_two_comments_stays_while_one_of_them_waits(tmp_path, worker):  # noqa: F811
+    gh = tar.PullGH(comments=[dict(ASK), dict(MOVE)])
+    handed2 = "## H02 (other-rev, comment-7006) — operator: move the roadmap\nNot in this folder.\n"
+    job, ws, _lane, problems = round_(worker, gh, 1, HANDED + "\n" + handed2)
+    assert problems == [] and deliver(worker, gh, job, ws)[0].status == "blocked"
+    both = blocked_round(comments=("comment-7002", "comment-7006"))
+    gh.comments[1]["body"] += " Or under Algebra."                        # one of them changes: a new round
+    out, board = tar.sync(tmp_path, gh, [both])
+    assert board.states == [] and f"#{N}: GATE-Foo~2 created for @{OWNER}" in out
 
 
 def test_one_word_of_the_author_settles_every_round_left_on_the_pull_request(tmp_path, worker):  # noqa: F811
@@ -677,12 +809,17 @@ def test_without_an_operator_point_the_reply_its_record_the_labels_and_the_job_a
         gh = tar.PullGH(reviews=reviews, comments=comments)
         job, ws, lane, problems = round_(worker, gh, 1, report)
         if key == "person-applied":
-            # The check now asks of `applied` on a person's comment that the round committed it: refused on the
-            # head it read, passed on a moved one. The reply below is what `finish` makes of the report either way.
+            # `applied` on a person's comment holds for a round that committed: refused on the head the round read,
+            # passed on a moved one. `finish` makes the reply below of the report either way.
             assert [p[:len(UNMOVED.format(how="applied"))] for p in problems] == [UNMOVED.format(how="applied")]
             ws.extra["head"] = "f" * 40
             problems = lane.settling(ws)
             ws.extra["head"] = SHA
+        if key == "person-disputed":
+            # A dispute of a person's comment carries its reason on the heading line.
+            assert [p[:len(NO_REASON)] for p in problems] == [NO_REASON]
+            ws.report.write_text(report.replace("— disputed", "— disputed: `foo` has it"), encoding="utf-8")
+            problems = lane.settling(ws)
         assert problems == [] and ws.extra["operator"] == [], key
         ctx = worker(gh)
         assert tar.finish(ctx, job, ws, report) == f"answered the review on #{N} at abc1234 (awaiting-review)", key

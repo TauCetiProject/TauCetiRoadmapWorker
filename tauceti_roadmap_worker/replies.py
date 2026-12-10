@@ -725,21 +725,25 @@ def outside_where(how: str) -> str:
     return re.sub(r"^outside (?:this|the) folder\s*[:.—–-]*\s*", "", how.strip(), flags=re.IGNORECASE).strip()
 
 
-# How a gate round settles a point of a review or comment besides applying or disputing it (`prompts/gate.md`):
-# `operator: <what would have to be done>` for a request the round may not or cannot carry out (a rename of
-# the roadmap, files outside its folder, the pull request's base or branch, settings, the author's decision);
-# `answered: question` for a question that asked for information; `already satisfied: <where>` for a request
-# the head already meets. A plain `answered` stands only in a round that answers no person's comment.
+# How a gate round settles a point of a review or comment (`prompts/gate.md`): `applied`, `applied differently`,
+# `disputed: <reason>`, `answered: question` for a question that asked for information, `already satisfied:
+# <where>` for a request the head already meets, and `operator: <what would have to be done>` for a request the
+# round may not or cannot carry out (a rename of the roadmap, files outside its folder, the pull request's base
+# or branch, settings, the author's decision). A plain `answered` or `disputed`, and any other wording, stand
+# only in a round that answers no person's comment.
 OPERATOR = re.compile(r"^operator\b", re.IGNORECASE)
 QUESTION = re.compile(r"^answered\s*:\s*(?:an?\s+)?question\b", re.IGNORECASE)
 SATISFIED = re.compile(r"^already satisfied\s*:\s*\S", re.IGNORECASE)
 APPLIED = re.compile(r"^applied\b", re.IGNORECASE)
 DISPUTED = re.compile(r"^disputed\b", re.IGNORECASE)
-# A disposition that leaves the point to someone else in other words than `operator:` (never "left adjoint" or
-# "operator norm": the words around them say who the point is left to).
+REASONED = re.compile(r"^disputed\s*:\s*\S", re.IGNORECASE)
+# The words a disposition opens with when it settles the point: what follows them is the agent's own text
+# (a place, a reason, "the operator norm", "left to right") and is never read for a hand-over.
+KNOWN = re.compile(r"^(?:applied|disputed|answered|already satisfied)\b", re.IGNORECASE)
+# A disposition that opens with none of those and leaves the point to someone in other words than `operator:`.
 HANDED = re.compile(
     r"\b(?:left|leav(?:e|es|ing))\s+(?:(?:it|this|that|open)\s+)?(?:open|to|for|with)\b"
-    r"|\bhand(?:s|ed|ing)?[\s-]*(?:it\s+|this\s+)?(?:over|off)\b|\bhandover\b"
+    r"|\bhand(?:s|ed|ing)?[\s-]*(?:it\s+|this\s+)?(?:over|off)\b"
     r"|\b(?:to|for|with)\s+(?:the\s+)?(?:pull request's\s+|PR's\s+)?(?:operator|author|owner|maintainers?)\b"
     r"|\bauthor(?:'s)?\s+(?:decision|call|choice)\b|\bdefer(?:s|red|ring)?\b|\bescalat\w*",
     re.IGNORECASE)
@@ -772,19 +776,34 @@ def _names(heading: str, login: str) -> bool:
     return bool(re.search(rf"(?<![\w-]){re.escape(login)}(?![\w-])", heading.split("—", 1)[0], re.IGNORECASE))
 
 
+# A line headed in one of the other styles `sections` reads (`1. **H02 — …**`, `- **H02 — …**`, `**H02 — …**`):
+# a bold finding id, then a dash before the bold ends.
+OTHER_HEADING = re.compile(r"^(?:\d+\.\s+|[-*]\s+)?\*\*[A-Z]{0,3}\d+\b[^*\n]*—", re.MULTILINE)
+
+
+def gate_sections(report: str) -> list[tuple[str, str, str, str]]:
+    """The sections of a gate report as `sections` gives them, read from `## ` headings only."""
+    return [(m.group(1), m.group(2).strip().rstrip("."), m.group(3).strip(), m.group(0).split("\n", 1)[0])
+            for m in _FINDING_STYLES[0].finditer(report)]
+
+
 def settling_problems(report: str, refs, person: bool, moved: bool, authors: dict[str, str] | None = None) -> list[str]:
     """Why a gate round's report cannot be replied with, from what the lane knows rather than from the words
-    the agent chose. An `operator` section says what would have to be done (`operator: <what>`), why the
-    round cannot (its explanation) and, in its heading, which of the round's reviews and comments `refs` it
-    comes from and that comment's author (`authors`: ref -> login, where known). No section leaves its point
-    to anyone in other words (`HANDED`). And when the round answers a person's comment (`person`: one that is
-    not the board's own AI review), every point: `applied…` only when the round's head moved (`moved`),
-    `disputed` only with its reason, and every other point says which it is: a question answered (`answered:
-    question`), a request the head already meets (`already satisfied: <where>`), or a request left to the
-    operator (`operator: <what>`)."""
+    the agent chose. Every section is headed `## ` (a line in another heading style would hide a section from
+    the check). An `operator` section says what would have to be done (`operator: <what>`), why the round
+    cannot (its explanation) and, in its heading, which of the round's reviews and comments `refs` it comes
+    from and that comment's author (`authors`: ref -> login, where known). A disposition that opens with none
+    of the known forms (`KNOWN`) does not leave its point to anyone in other words (`HANDED`). And in a round
+    that answers a person's comment (`person`: one that is not the board's own AI review), every section:
+    `applied…` only when the round's head moved (`moved`), `disputed: <reason>` with the reason on its heading
+    line, and every other one a question answered (`answered: question`), a request the head already meets
+    (`already satisfied: <where>`), or a request left to the operator (`operator: <what>`)."""
     authors = authors or {}
     problems, loose = [], []
-    for fid, how, body, heading in sections(report):
+    if OTHER_HEADING.search(report):
+        problems.append("report: a section is headed in another style than `## ` (`1. **H01 — …**`, `- **H01 …**` "
+                        "or `**H01 — …**`): head every section `## H01 (<login>) — <disposition>`")
+    for fid, how, body, heading in gate_sections(report):
         how = how.strip()
         if OPERATOR.match(how):
             named = [r for r in dict.fromkeys(REF.findall(heading)) if r in refs]
@@ -804,10 +823,11 @@ def settling_problems(report: str, refs, person: bool, moved: bool, authors: dic
                     problems.append(f"report: {fid} names {ref}, which {authors[ref]} wrote, but not its author: head "
                                     f"it `## {fid} ({authors[ref]}, {ref}) — operator: …` with the comment the point "
                                     "comes from")
-        elif HANDED.search(how):
-            problems.append(f"report: {fid} leaves its point to someone in other words (`{how[:80]}`): a point this "
+        elif not KNOWN.match(how) and HANDED.search(how):
+            problems.append(f"report: {fid} leaves its point to someone in other words (`{how[:80]}`): a request this "
                             f"round cannot carry out is headed `## {fid} (<login>, <comment>) — operator: <what would "
-                            "have to be done>`, and only that form leaves it open")
+                            "have to be done>`; a point not left to anyone is reworded with one of `applied`, `applied "
+                            "differently`, `disputed: <reason>`, `answered: question`, `already satisfied: <where>`")
         elif not person:
             continue
         elif APPLIED.match(how):
@@ -816,9 +836,9 @@ def settling_problems(report: str, refs, person: bool, moved: bool, authors: dic
                                 "applied: if the head already does what was asked, write `already satisfied: <where>`; "
                                 "if this round cannot do it, `operator: <what would have to be done>`")
         elif DISPUTED.match(how):
-            if not (re.sub(r"^disputed\b\W*", "", how) or gist(body)):
-                problems.append(f"report: {fid} disputes the point without a reason: say under its heading why the "
-                                "request is wrong")
+            if not REASONED.match(how):
+                problems.append(f"report: {fid} disputes the point without a reason on its heading line: head it "
+                                f"`## {fid} (<login>) — disputed: <the reason in a few words>`, the explanation below")
         elif not (QUESTION.match(how) or SATISFIED.match(how)):
             loose.append(fid)
     if loose:

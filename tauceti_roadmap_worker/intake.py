@@ -1924,13 +1924,16 @@ def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
     return "" if asked else ", ".join(e.ref or e.user for e in left)
 
 
-def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]]) -> list[str]:
+def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]], unclosed: list[Job] = ()) -> list[str]:
     """`board sync`: each gate round blocked for the operator (`waits_on_operator`) is set done and its issue
     closed, with a note, once nothing it left waits any more: none of its `operator_comments` is among the
     comments still left to the operator on its pull request (`still`, pull request -> refs, for the pull
     requests listed in this run: the author's side answered, or the comment changed and gets its own round),
-    or its pull request is no longer open (read once; a read that fails, or an open pull request this run
-    did not list, leaves it as it is). One line per round closed."""
+    or its pull request reads `closed` (read once; a read that fails or answers anything else, an open pull
+    request this run did not list included, leaves it as it is). The state is written only while the round
+    is still blocked. A close that fails leaves the round done on an open issue (logged `set done, not
+    closed`); such rounds (`unclosed`: done, open, with `operator_comments`) are closed by the next runs.
+    One line per round."""
     out = []
     for job in rounds:
         pr = int(job.inputs.get("pr") or 0)
@@ -1944,15 +1947,28 @@ def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]]) -
                 state = (ctx.gh.api(f"repos/{ctx.cfg.repositories.content}/pulls/{pr}") or {}).get("state")
             except GHError:
                 continue
-            if state == "open":
+            if state != "closed":
                 continue
-            why = f"#{pr} is {state or 'not open'}"
+            why = f"#{pr} is closed"
         if ctx.board.set_state(job, "done", f"Settled: {why}. This round needs nothing more; closed by the board.",
                                expect="blocked"):
-            ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
-            job.closed = True
-            out.append(f"{job.id}: done ({why})")
+            failed = close_issue(ctx, job)
+            out.append(f"{job.id}: " + (f"set done, not closed ({why}; {failed})" if failed else f"done ({why})"))
+    for job in unclosed:
+        failed = close_issue(ctx, job)
+        out.append(f"{job.id}: " + (f"done, still not closed ({failed})" if failed else
+                                    "closed (set done by an earlier run that could not close it)"))
     return out
+
+
+def close_issue(ctx, job: Job) -> str:
+    """Close the job's issue on the board: '' when it is closed, else why not."""
+    try:
+        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+    except GHError as exc:
+        return f"the close failed: {str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__}"
+    job.closed = True
+    return ""
 
 
 def round_key(job: Job) -> tuple[int, int]:
@@ -2078,6 +2094,7 @@ def sync_pull_requests(ctx) -> list[str]:
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
     operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
+    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",)) and j.inputs.get("operator_comments")]
     still: dict[int, set[str]] = {}       # pull request -> refs still left to the operator, where a round waits on them
     for p in prs:
         number = p["pr"]
@@ -2160,7 +2177,7 @@ def sync_pull_requests(ctx) -> list[str]:
                 ctx.board.create(gate)
                 out.append(f"#{number}: {gate.id} created for " + (f"@{operator}" if operator else "the pool"))
         out.append(f"#{number} {p['name']}: {want or 'approved'}")
-    out += settle_operator_rounds(ctx, operator_rounds, still)
+    out += settle_operator_rounds(ctx, operator_rounds, still, unclosed)
     if prs and (reader.queries or reader.rest_reads):
         out.append(reader.summary())
     return out

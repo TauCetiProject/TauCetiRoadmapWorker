@@ -1083,7 +1083,7 @@ read as an instruction.
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; on a person's comment every point is applied with a commit, disputed with a reason, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; `## ` headings only; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
 | prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
@@ -2480,31 +2480,39 @@ references` (logged `GATE-<Name>~j: superseded by GATE-<Name>~k (waits on the sa
 `; dry run: not written` without `--yes`). A round a worker took meanwhile is left alone.
 
 **Requests a gate round cannot carry out (`operator`).** A gate round commits only inside its
-roadmap's folder. Its report settles each point of a review or comment as `applied`, `applied
-differently`, `disputed`, `answered: question` (a question that asked for information, answered),
-`already satisfied: <where>` (the head already meets the request, and the section says where), or
-`operator: <what would have to be done>`: a request the round may not or cannot carry out, such as
-renaming the roadmap (its folder, module path or canonical name), a change in files the job may not
-commit to, the pull request's base, branch or merge, repository or board settings, or a decision
-that belongs to the pull request's author (withdrawing or splitting the pull request, its ownership,
-its scope against another roadmap). An `operator` section names in its heading the comment it comes
-from and that comment's author, as `scratch/reviews.md` heads each comment (`## H02 (<login>,
-comment-123) — operator: rename the roadmap Foo to BetterFoo (its folder, its module path and its
-name in metadata.toml)`), puts what would have to be done after `operator:`, and says in its first
-sentence why the round cannot do it; a section that lacks any of these, names a comment of another
-author, or leaves a point to someone in other words (`left to the operator: …`, `handed over`, `for
-the author`, `deferred`, …) fails the round's checks.
+roadmap's folder. Its report heads every section `## H01 (<login>) — <disposition>` and settles each
+point of a review or comment as `applied`, `applied differently`, `disputed: <reason>` (the reason
+on the heading line, the evidence below), `answered: question` (a question that asked for
+information, answered), `already satisfied: <where>` (the head already meets the request, and the
+section says where), or `operator: <what would have to be done>`: a request the round may not or
+cannot carry out, such as renaming the roadmap (its folder, module path or canonical name), a change
+in files the job may not commit to, the pull request's base, branch or merge, repository or board
+settings, or a decision that belongs to the pull request's author (withdrawing or splitting the pull
+request, its ownership, its scope against another roadmap). An `operator` section names in its
+heading the comment it comes from and that comment's author, as `scratch/reviews.md` heads each
+comment (`## H02 (<login>, comment-123) — operator: rename the roadmap Foo to BetterFoo (its folder,
+its module path and its name in metadata.toml)`), puts what would have to be done after `operator:`,
+and says in its first sentence why the round cannot do it; a section that lacks any of these or
+names a comment of another author fails the round's checks. So does a disposition that opens with
+none of the forms above and leaves the point to someone in other words (`left to the operator: …`,
+`handed over`, `for the author`, `deferred`, …), in any round; the words after a form (`already
+satisfied: …, the bound for the operator norm`, `applied: the factors now read left to right`) are
+never read for that. A report with a line headed in another style (`1. **H02 — …**`, `- **H02 —
+…**`, `**H02 — …**`) fails too: the check reads `## ` headings only.
 
-The lane checks what it can see, not only the words. When the round answers a person's comment
+The lane checks what it can see, not only the words. In a round that answers a person's comment
 (anything but the board's own AI reviews), every section of its report is held to it: `applied` or
 `applied differently` only when the round committed something (its head moved), `disputed` only with
-a reason, and every other section one of `answered: question`, `already satisfied: <where>` or
-`operator: <what>`, whatever the other sections did. A report that does otherwise fails the round
-before its push gate (``report: H01 says `applied`, but this round's head did not move …``, `report:
-this round answers a person's comment, so every point it neither applies nor disputes says which it
-is, …`), and nothing is posted. A plain `answered` stands only in a round that answers the board's
-own reviews alone. What no check can see stays the brief's: a request wrongly called a question or
-already satisfied, or disputed only because the change lies outside the round's files.
+its reason on the heading line (a bare `disputed`, the text below it included, is refused: below the
+last section stands the build outcome, which the check cannot tell from a reason), and every other
+section one of `answered: question`, `already satisfied: <where>` or `operator: <what>`, whatever
+the other sections did. A report that does otherwise fails the round before its push gate (``report:
+H01 says `applied`, but this round's head did not move …``, `report: H01 disputes the point without
+a reason on its heading line …`, `report: this round answers a person's comment, so every point it
+neither applies nor disputes says which it is, …`), and nothing is posted. A round that answers the
+board's own reviews alone keeps free dispositions (a plain `answered` or `disputed` among them).
+What no check can see stays the brief's: a request wrongly called a question or already satisfied,
+or disputed only because the change lies outside the round's files.
 
 The round's other points are handled as usual (repairs pushed, the reply posted). The reply opens
 `Fixed in <sha7> (reply to the review; N request(s) left open for the pull request's author):`
@@ -2531,21 +2539,27 @@ the note ``Blocked by worker `<id>`: #N comment-123 by `<login>`: to do: <what>.
 gate round: <why>. A human decides how to continue.``; `tauceti-roadmap status` shows that reason
 under the job, one line per point, from the job itself. Such a round does not hold back the next
 gate round of its roadmap (a blocked round without the record, or one in any other open state, still
-does).
+does). A later round does not read again an inline comment left to the operator that still waits,
+though it answers the review the comment belongs to: its record could not then count that comment as
+answered.
 
 What the operator does: see the change made (make it, or ask the pull request's author to), or have
 the author decide against it. Either way it is a comment of the author's side on the pull request
 after the change (the author's, or a pool member's in reply form: `Reply to …`) that settles the
-request: it moves the label to `awaiting-review`, and the next `board sync` sets the round done and
-closes its issue (logged `GATE-<Name>~k: done (nothing it left to the operator on #N waits for the
-pull request's author any more …)`, with a `Settled:` note on the issue). A change pushed without
-such a comment leaves the pull request `awaiting-author` and the round blocked. A comment of someone
-outside the author's side is a new review and gets a gate round of its own. `board sync` also closes
-the round once its pull request is merged or closed (`… done (#N is closed)`). The operator may
-close the issue by hand at any time. Do not move the job back to `state:available`: its comment no
-longer waits for a round, so a worker's attempt stops before its agent (`#N: no unanswered review`,
-released as a setup failure, not counted), and meanwhile the job, open and not blocked, holds back
-every later gate round of its roadmap until a person closes it.
+request: it moves the label to `awaiting-review`, and the next `board sync` sets the round done
+(only while it is still `state:blocked`) and closes its issue (logged `GATE-<Name>~k: done (nothing
+it left to the operator on #N waits for the pull request's author any more …)`, with a `Settled:`
+note on the issue). A change pushed without such a comment leaves the pull request `awaiting-author`
+and the round blocked. A comment of someone outside the author's side is a new review and gets a
+gate round of its own. `board sync` also closes the round once its pull request reads `closed`
+(merged or closed: `… done (#N is closed)`); a read that fails or answers anything else leaves it.
+When the issue cannot be closed, the round is left done on an open issue (logged `GATE-<Name>~k: set
+done, not closed (…)`) and a later `board sync` closes it (`… closed (set done by an earlier run
+that could not close it)`). The operator may close the issue by hand at any time. Do not move the
+job back to `state:available`: its comment no longer waits for a round, so a worker's attempt stops
+before its agent (`#N: no unanswered review`, released as a setup failure, not counted), and
+meanwhile the job, open and not blocked, holds back every later gate round of its roadmap until a
+person closes it.
 
 No gate round is filed for a pull request that revises a completed roadmap in place: one whose head
 holds `<completed_dir>/<Name>/README.md` and no `<active_dir>/<Name>/` (logged `#N: gate round not

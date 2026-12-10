@@ -261,14 +261,17 @@ class GateLane(Lane):
         r = ctx.cfg.replies
         inline = inline_comments(ctx, pr)
         authors = pr_answerers(ctx.cfg, mine["owner"])
-        since = replies.unanswered(timeline(ctx, pr) + inline, authors, r.review_markers,
-                                   r.housekeeping_prefixes, ignored_logins(ctx.cfg), maintainers=set(r.maintainer_logins),
-                                   maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"])
+        since, waiting = replies.open_feedback(timeline(ctx, pr) + inline, authors, r.review_markers,
+                                               r.housekeeping_prefixes, ignored_logins(ctx.cfg),
+                                               maintainers=set(r.maintainer_logins),
+                                               maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"])
         if since:
             # Every inline comment of the reviews being answered (a maintainer's review under the owner's
-            # login brings its own), those an earlier reply answered included.
-            answered = {e.review_id for e in since if e.review_id}
-            since += [e for e in inline if e.review_id in answered and e not in since]
+            # login brings its own), those an earlier reply answered included; not one an earlier reply left
+            # to the operator that still waits for the author: this round's record would count it answered.
+            answered, held = {e.review_id for e in since if e.review_id}, {(e.ref, e.version) for e in waiting}
+            since += [e for e in inline
+                      if e.review_id in answered and e not in since and (e.ref, e.version) not in held]
             since.sort(key=lambda e: e.t)
         if not since and not submission_started(ctx, job):
             # An attempt that finishes a kept run may find its own reply as the last one.
