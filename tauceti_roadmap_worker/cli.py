@@ -1357,12 +1357,25 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
 
 # --- parser ---------------------------------------------------------------------------------------
 
+class BuildVersion(argparse.Action):
+    """`--version`: the installed build as a worker's start line names it (`build <version>+<hash>`,
+    `build.build_id`), the version alone when the install cannot be read."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, help="print the installed build, `<version>+<hash>`, as the "
+                         "start line of a worker on it names it")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"tauceti-roadmap {build.build_id() or __version__}")
+        parser.exit()
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tauceti-roadmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--conf", help="tauceti-roadmap.toml path or https URL")
     ap.add_argument("--overlay", help="this operator's host settings over the project file (default: $TAUCETI_ROADMAP_OVERLAY)")
     ap.add_argument("--dry-run", action="store_true", help="print GitHub writes instead of making them")
-    ap.add_argument("--version", action="version", version=f"tauceti-roadmap {__version__}")
+    ap.add_argument("--version", action=BuildVersion)
     sub = ap.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="report the tools, credentials and configuration this host can use")
