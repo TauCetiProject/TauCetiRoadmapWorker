@@ -290,10 +290,12 @@ per_run = 3
 text_per_run = 10
 # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request does
 # not get it, and loses it with `approval_label`, while a review round of it is under way or one of its
-# roadmap folders is due such a check of the text; `board sync` alone puts it on. Not for a head a human has
-# approved, `operator_prs`, or `text_per_run` or `per_run` 0. Before setting it false, or installing a build
-# without it, set `text_per_run = 0` for one `board sync` run (docs/OPERATORS.md). false: the label follows
-# the acceptance alone, and a review lane labels as before.
+# roadmap folders is due such a check of the text. Only a `board sync` run that can write the content
+# repository's labels puts it on (no review lane does): where no such run exists, set it false. Not for a
+# head a human has approved, `operator_prs`, or `text_per_run` or `per_run` 0. Before setting it false, or
+# installing a build without it: set `text_per_run = 0` for the labelling host's sync and keep it so until
+# a run of it prints no `... wait for their review rounds: ...` line and no `not added` line
+# (docs/OPERATORS.md). false: the label follows the acceptance alone, and a review lane labels as before.
 label_waits_for_checks = true
 # Passes before the final review: the first rounds of a roadmap folder of a pull request the pool repairs run
 # on `pre_model` (family `pre_agent`), each ending with its repair, and never decide the label. When a pass

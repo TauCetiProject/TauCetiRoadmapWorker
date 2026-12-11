@@ -358,15 +358,18 @@ class PRReview:
     # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request
     # does not get it, and loses it with `approval_label`, while a review round of it is under way (available,
     # claimed or submitted) or one of its roadmap folders is due such a check of the text, which a run files
-    # for it now or later; `board sync` alone puts it on (a review lane that accepts leaves it to the sync).
-    # Not for a head a human has approved, a pull request of `operator_prs`, or with `text_per_run` or
-    # `per_run` 0 (no check is ever filed): those are labelled as before. A pull request whose text could not
-    # be read keeps its label as it is for that run, on or off. The checks of the text get at least one place
-    # a run, beyond `per_run` when the other rounds took it all. A carried record (`carry_accept`) also counts
-    # on an unlabelled pull request while every folder's latest review settles it, so that an acceptance the
-    # wait took the label from comes back when the checks accept, or when they are paused (`text_per_run`
-    # 0). Before switching this off, or installing a build without it, pause the checks for one run: the
-    # labels that waited come back (docs/OPERATORS.md). Off: the label follows the acceptance alone.
+    # for it now or later. Only a `board sync` run that can write the content repository's labels puts it on
+    # (no review lane does: with this on, a board where no sync run can label gets no label; set it false
+    # there). A run that cannot take a waiting label off files no check for that pull request. The wait does
+    # not apply to a head a human has approved, a pull request of `operator_prs`, or with `text_per_run` or
+    # `per_run` 0 (no check is ever filed). A pull request whose text could not be read keeps its label as it
+    # is for that run, on or off. The checks of the text get at least one place a run, beyond `per_run` when
+    # the other rounds took it all. A carried record (`carry_accept`) also counts on an unlabelled pull request
+    # while every folder's latest review settles it (also where the wait does not apply), so that an
+    # acceptance the wait took the label from comes back when the checks accept, or when they are paused.
+    # Before switching this off, or installing a build without it: set `text_per_run = 0` for the labelling
+    # host's sync and keep it so until a run of it prints no `... wait for their review rounds: ...` line and
+    # no `not added` line (docs/OPERATORS.md). Off: the label follows the acceptance alone, and a lane labels.
     label_waits_for_checks: bool = True
     # Passes before the final review (0: none; with any, `pre_model` names their model, of the family
     # `pre_agent`). The first rounds of a roadmap folder of a pull request the pool repairs run on that
