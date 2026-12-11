@@ -412,13 +412,17 @@ def test_the_lane_does_not_label_an_accepted_head_while_a_review_points_out_erro
         ctx = lane_ctx(review_env, gh=gh)
         lane, ws = finished_ws(review_env, ctx, job, "accepted")
         assert lane.finish(job, ctx, ws).endswith(ends) and gh.labels == after
-    # Answered: the acceptance labels.
-    gh = LabelGH()
-    gh.reviews = {PR: [CHANGES]}
-    gh.comments.append(dict(REPLY, user={"login": "carol"}))
-    ctx = lane_ctx(review_env, gh=gh)
-    lane, ws = finished_ws(review_env, ctx, job, "accepted")
-    assert lane.finish(job, ctx, ws).endswith(f"labelled {LABEL}") and gh.labels == [LABEL]
+    # Answered: the acceptance labels (with `label_waits_for_checks` on, the default, the board's sync does).
+    for waits, ends, after in ((False, f"labelled {LABEL}", [LABEL]),
+                               (True, (f"labelled later: board sync adds {LABEL} once no round of #{PR} is under way "
+                                       "or due"), [])):
+        gh = LabelGH()
+        gh.reviews = {PR: [CHANGES]}
+        gh.comments.append(dict(REPLY, user={"login": "carol"}))
+        ctx = lane_ctx(review_env, gh=gh)
+        ctx.cfg.prreview.label_waits_for_checks = waits
+        lane, ws = finished_ws(review_env, ctx, job, "accepted")
+        assert lane.finish(job, ctx, ws).endswith(ends) and gh.labels == after
 
 
 def test_the_hold_names_the_review_and_its_signal():
