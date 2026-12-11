@@ -5,7 +5,9 @@ Ported from the maintainer's label-sync.sh, review-batch.sh and mk-reply.py:
 * `classify` sorts a pull request's timeline (reviews and issue comments) into reviews and our
   replies. A comment counts as a review when it comes from someone else, or when it is ours but
   names an AI review tool in its first 60 characters (a review we posted on a reviewer's behalf).
-  Approvals and "findings addressed" notes are not reviews that need an answer.
+  One of ours that opens with an attribution line (`*🤖 Written by Claude*`) is read from the text
+  after that line (`judged_text`). Approvals and "findings addressed" notes are not reviews that
+  need an answer.
 * `is_maintainer_review`: the maintainer may act as the same login as the workers, so a worker's
   pull request can carry the maintainer's own review under the owner's login. A review or comment
   by a configured maintainer login that opens with the maintainer-review prefix is read as another
@@ -67,6 +69,16 @@ CARRIED_REVIEW = re.compile(r"AI review \([^)\n]*carried to the pull request\)")
 # review of the pull request, not an answer on the author's behalf.
 REPLY_FORM = re.compile(r"\(reply to the review|^Fixed in `|^Reply to |tauceti-roadmap-answered", re.M)
 THANKS = re.compile(r"^(?:Thank you|Thanks)")
+# An attribution line: a first line that only says who or what wrote the comment (`*🤖 Written by Claude
+# (Opus 5.5)*`, `🤖 Written with a model.`, `_Drafted with Codex_`, `Posted for <login> by ...`), read after
+# its emphasis marks, emoji and shortcodes; at most `ATTRIBUTION_MAX` characters and naming no review
+# (`NAMES_REVIEW`). An attribution that closes a comment (`🤖 Generated with ...` as its last line) is none.
+ATTRIBUTION = re.compile(r"(?:(?:written|drafted|generated)\s+(?:by|with)|posted\s+by|posted\s+for\s+\S.*?\s+by)\s+\S",
+                         re.IGNORECASE)
+ATTRIBUTION_MAX = 100
+NAMES_REVIEW = re.compile(r"review|verdict", re.IGNORECASE)     # "review", "re-review", "verdict"
+EMPHASIS = re.compile(r"[*_]+")
+BLANK_LINES = re.compile(r"(?:[ \t\r]*\n)*")
 MAINTAINER_REVIEW_PREFIX = "Maintainer review"
 SHORTCODE = re.compile(r":[a-z0-9_+-]+:")
 # Leading characters skipped before the prefix: emoji and other symbols, skin tones, variation
@@ -139,18 +151,53 @@ def speaks_for_author(e: Event, ours: set[str], owner: str = "") -> bool:
     return bool(REPLY_FORM.search(e.body or ""))
 
 
+def _attribution(body: str) -> tuple[str, str]:
+    """(the comment's attribution line, the text after it with its leading blank lines skipped); ('', body)
+    for a comment that does not open with one (`ATTRIBUTION`)."""
+    line, _, rest = body.lstrip().partition("\n")
+    line = line.strip()
+    if len(line) > ATTRIBUTION_MAX or NAMES_REVIEW.search(line) or not ATTRIBUTION.match(
+            undecorated(EMPHASIS.sub("", line))):
+        return "", body
+    return line, rest[BLANK_LINES.match(rest).end():]
+
+
+def opening_attribution(body: str) -> str:
+    """The attribution line a comment opens with (`ATTRIBUTION`), stripped; '' when it opens with none."""
+    return _attribution(body or "")[0]
+
+
+def judged_text(e: Event, ours: set[str], owner: str = "") -> str:
+    """The text a comment is judged by where its opening is read for a review marker or for thanks (`is_review`,
+    `is_reply`): for a comment of an answerer speaking for the author (`speaks_for_author`) that opens with an
+    attribution line (`opening_attribution`), the text after that line, its leading blank lines skipped; else
+    the whole comment. A review marker in the line says which tool wrote the comment, not that it is a review;
+    one in the text after it (`🤖 AI-assisted review`, the board's `🤖 AI review (`) still makes it one. An
+    author's replies under `*🤖 Written by Claude (Opus 5.5)*` that opened with thanks were read as unanswered
+    reviews once the author joined the pool, and five accepted pull requests lost the acceptance label."""
+    body = e.body or ""
+    return _attribution(body)[1] if speaks_for_author(e, ours, owner) else body
+
+
 def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = frozenset(),
               maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
               owner: str = "", housekeeping: list[str] | tuple[str, ...] = ()) -> bool:
+    """Whether a review or comment asks the author for an answer (the ignore list, an answerer's housekeeping
+    note and carried record aside). A comment speaking for the author (`speaks_for_author`), unless it is a
+    maintainer's review, does only when a review marker stands in the first 60 characters of the text it is
+    judged by (`judged_text`) and that text does not open with thanks; then, as any other, unless it approves
+    or reads as settled with no request for changes."""
     if e.user.lower() in {login.lower() for login in ignore}:
         return False
     if e.user.lower() in ours and any((e.body or "").startswith(p) for p in housekeeping):
         return False     # an answerer's housekeeping note (on another pool member's pull request too): no review
     if e.user.lower() in ours and carried_record(e.body or ""):
         return False     # an answerer's housekeeping note carrying an acceptance (small repairs): no review
-    body = ("Verdict: APPROVE " if e.approved else "") + (e.body or "")
+    verdict = "Verdict: APPROVE " if e.approved else ""
+    body = verdict + (e.body or "")
     mine = speaks_for_author(e, ours, owner) and not is_maintainer_review(e, maintainers, maintainer_prefix)
-    if mine and not (_markers_re(markers).search(body[:60]) and not THANKS.match(body)):
+    opening = verdict + judged_text(e, ours, owner)
+    if mine and not (_markers_re(markers).search(opening[:60]) and not THANKS.match(opening)):
         return False
     if APPROVE_VERDICT.search(body):
         return False
@@ -160,9 +207,12 @@ def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = f
 def is_reply(e: Event, ours: set[str], markers: list[str], housekeeping: list[str],
              maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
              owner: str = "") -> bool:
+    """Whether a comment is a reply of the author's side: one speaking for the author (`speaks_for_author`), not a
+    maintainer's review, with no review marker in the first 40 characters of the text it is judged by
+    (`judged_text`), and no housekeeping note."""
     if not speaks_for_author(e, ours, owner) or is_maintainer_review(e, maintainers, maintainer_prefix):
         return False
-    if _markers_re(markers).search((e.body or "")[:40]):
+    if _markers_re(markers).search(judged_text(e, ours, owner)[:40]):
         return False
     return not any((e.body or "").startswith(p) for p in housekeeping)
 
