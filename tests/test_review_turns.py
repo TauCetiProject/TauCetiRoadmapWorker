@@ -2038,8 +2038,13 @@ def test_a_pull_request_closed_after_its_slice_gets_no_check_of_its_text():
 
 def test_a_pass_with_no_room_for_a_check_of_the_text_reads_nothing_for_it():
     log: list = []
-    _out, checks = text_due(Watched(due_nodes(), log, **due_files()), log, per_run=1)
+    _out, checks = text_due(Watched(due_nodes(), log, **due_files()), log, per_run=1, label_waits_for_checks=False)
     assert checks == [] and [e[1] for e in log if e[0] == "read"] == [[7], [12]]
+    # With `label_waits_for_checks` the label of #12 waits for that check: it has a room of its own, one a run, and
+    # #12 is read again before it is filed.
+    log.clear()
+    _out, checks = text_due(Watched(due_nodes(), log, **due_files()), log, per_run=1)
+    assert checks == [("PRREVIEW-Foo~2", H1)] and [e[1] for e in log if e[0] == "read"] == [[7], [12], [12]]
 
 
 def test_a_pull_request_whose_labels_past_the_first_page_cannot_be_read_is_left_to_the_next_run():

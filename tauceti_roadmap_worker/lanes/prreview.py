@@ -2600,7 +2600,13 @@ class PRReviewLane(Lane):
         labels are never touched. When another folder's review has not accepted yet, the board's sync
         adds the label once the last one does. Nor is the label put on while a review by someone other
         than the author's side that points out errors waits for an answer (`intake.errors_hold`, which the
-        board's sync reads too: it would take the label off again); one on already comes off. A label the
+        board's sync reads too: it would take the label off again); one on already comes off. With
+        `[prreview] label_waits_for_checks` an accepting review puts no label on: the sync alone does, once no
+        round of the pull request is under way or due (another folder's check of the text may still be to come,
+        and this review's own job is under way until the board takes its submission; the sync would take a
+        label put on here off again, and both labels would be on meanwhile). That rests on this host's setting
+        alone, not on the checks' counts or `operator_prs`, which are the sync host's: where the sync holds
+        nothing back it adds the label at its next run. A label the
         operator's token cannot change, or a verdict or a review GitHub did not answer for, is reported,
         not raised: the board's sync keeps the label honest."""
         repo, label = ctx.cfg.repositories.content, ctx.cfg.prreview.label
@@ -2627,6 +2633,8 @@ class PRReviewLane(Lane):
                     return f"not labelled {label}: {held}"
                 if label in have:
                     return f"{label} kept"
+                if ctx.cfg.prreview.label_waits_for_checks:
+                    return f"labelled later: board sync adds {label} once no round of #{pr} is under way or due"
                 ctx.gh.write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [label]})
                 return f"labelled {label}"
             if label in have:
