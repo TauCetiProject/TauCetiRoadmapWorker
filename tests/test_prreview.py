@@ -3571,7 +3571,8 @@ def test_an_accepted_review_stands_with_a_completed_section_check_or_with_the_ch
     assert result.status == "submitted", result.detail
     assert gated == [required] and agents == [""]
     [comment] = rh.comments[905]
-    assert "\nVerdict: APPROVE (roadmap `Foo`)\n" in comment["body"] and rh.labels == ["ai-found-no-errors"]
+    assert "\nVerdict: APPROVE (roadmap `Foo`)\n" in comment["body"]
+    assert rh.labels == [] and "labelled later: board sync adds ai-found-no-errors" in result.detail   # (`label_waits_for_checks`)
 
 
 @needs_git
@@ -3608,7 +3609,7 @@ def test_a_gate_kept_with_its_section_check_done_is_not_run_again(hub, monkeypat
     assert gated == [True]
     result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
     assert result.status == "submitted", result.detail
-    assert gated == [True] and agents == [""] and rh.labels == ["ai-found-no-errors"]
+    assert gated == [True] and agents == [""] and rh.labels == []      # (the board's sync labels it: `label_waits_for_checks`)
 
 
 def test_only_a_required_section_check_that_failed_holds_the_review():
