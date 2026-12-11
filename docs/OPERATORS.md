@@ -946,7 +946,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `late_except` | `[]` | pull request numbers of those authors that keep their ordinary place (the ones other roadmaps wait for) |
 | `parent_roadmaps` | `[]` | roadmap folders that carry sub-roadmaps below them yet are roadmaps in their own right: their README stays under review instead of being read as a family index |
 | `library_search` | `true` | before a PR review, ask Loogle and LeanSearch about every declaration of the roadmap's `Suggested.lean` and hand the reviewer `scratch/library-matches.md` (leads for targets Mathlib or Tau Ceti already prove under another name) |
-| `library_main` | `true` | before a PR review, compare the tree of the library's main branch with the pinned tree (two reads of the Git tree API, kept in the state directory by commit) and hand the reviewer `scratch/library-main.md`: the directories that hold files the pin lacks under a proper name the README uses. What main provides past the pin is reported for the human reviewers, never as a finding against the pinned text |
+| `library_main` | `true` | before a PR review, compare the tree of the library's main branch with the pinned tree (two reads of the Git tree API, kept in the state directory by commit; a pin that is not a full commit ID skips it) and hand the reviewer `scratch/library-main.md`: the directories that hold files the pin lacks under a proper name the README uses. What main provides past the pin is reported for the human reviewers, never as a finding against the pinned text |
 | `max_folders` | `10` | a pull request editing more roadmap folders than this is a chore and not reviewed, unless it adds the README.md of every one of them |
 | `small_change_lines` | `150` | a re-review whose folder changed by at most this many lines (insertions plus deletions) since the head the previous review read is incremental |
 | `diff_cap_lines` | `2000` | lines of the folder's diff since that head the reviewer gets in `changes.md` |
@@ -1621,8 +1621,8 @@ The worker cuts the opening into numbered sentences (`check-<attempt>/sentences.
 answers for each number in `check-<attempt>/check.json`: the subsection or declaration that supports
 it, hypotheses, quantifier scope and strength of conclusion compared, or that it asserts nothing. A
 sentence it cannot support is sent back to the writer once, then the README is refused (`refused: the
-README does not support “…”`); so is a reader that leaves a number unanswered, calls every sentence
-orientation, leaves no answer or does not finish, whatever it wrote first.
+README does not support “…”`); so is a reader that leaves a number unanswered, answers one twice, calls
+every sentence orientation, leaves no answer or does not finish, whatever it wrote first.
 `--no-check` skips the reading. (2026-11-18: an opening said a notion did not depend "on the metric"
 where the layer proves it for any two continuous Riemannian metrics; a referee's report found it the
 next day, on an accepted pull request.)

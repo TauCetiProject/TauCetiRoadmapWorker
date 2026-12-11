@@ -874,7 +874,7 @@ class Lane:
         library gained since the pin is a lead the reviewer opens. The pin is the reviewed tree's
         (`ws.workdir`, the head of a pull request, which can pin an older commit than the content
         repository's main); a board package has no manifest of its own and takes the content checkout's.
-        Off with `[prreview] library_main = false`; best effort, like the citations."""
+        A pin that is not a full commit ID skips the report (`librarymain.commit_id`). Off with `[prreview] library_main = false`; best effort, like the citations."""
         if not getattr(ctx.cfg.prreview, "library_main", True) or ctx.dry_run or ctx.gh is None:
             return
         repo = ctx.cfg.repositories.library
@@ -882,6 +882,11 @@ class Lane:
         try:
             pin = librarymain.pinned_rev(ws.workdir, package) or librarymain.pinned_rev(ws.content, package)
             if not pin:
+                return
+            if not librarymain.commit_id(pin):
+                # (the reviewed tree's manifest names the cache file and the API path: only a commit ID may)
+                print(f"{ws.job_dir.name}: the library's main branch was not compared with the pin "
+                      f"(the pin is not a full commit ID: {pin[:80]!r})")
                 return
             text, count = librarymain.report(
                 ctx.gh, repo, pin, "main",

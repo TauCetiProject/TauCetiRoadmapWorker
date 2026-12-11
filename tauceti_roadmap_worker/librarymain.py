@@ -18,6 +18,9 @@ from pathlib import Path
 RARE = 80             # a path word counts when at most this many files of the main tree carry it
 MIN_LEN = 5
 LISTED = 30
+# A full commit ID (SHA-1 or SHA-256), the only form a pin or a branch head takes here: it names a file of the
+# tree cache and a path of the API, so a manifest's `rev` of any other form (`../x`, `/tmp/x`, a branch) is no pin.
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 # The README's proper names: a capitalised word that does not open a sentence (Beltrami, Wirtinger,
 # Sobolev). Ordinary words match thousands of paths; the names a subject is known by match its files.
@@ -38,8 +41,17 @@ def pinned_rev(content: Path, package: str) -> str:
                  if isinstance(p, dict) and str(p.get("name") or "").lower() == package.lower()), "")
 
 
+def commit_id(rev: str) -> bool:
+    """Whether `rev` is a full commit ID (`COMMIT`)."""
+    return bool(COMMIT.fullmatch(rev))
+
+
 def lean_files(gh, repo: str, sha: str, cache: Path | None) -> tuple[set[str], bool]:
-    """(the `.lean` paths of the tree of `sha`, whether GitHub truncated the listing)."""
+    """(the `.lean` paths of the tree of `sha`, whether GitHub truncated the listing). `sha` must be a full
+    commit ID (`commit_id`): it names the kept tree, a file directly under `cache`, the only directory the
+    trees are kept and pruned in."""
+    if not commit_id(sha):
+        raise ValueError(f"not a full commit ID: {sha[:80]!r}")
     kept = cache / f"{sha}.json" if cache is not None else None
     if kept is not None and kept.is_file():
         data = json.loads(kept.read_text(encoding="utf-8"))
@@ -48,8 +60,8 @@ def lean_files(gh, repo: str, sha: str, cache: Path | None) -> tuple[set[str], b
     files = sorted(str(e.get("path")) for e in tree.get("tree") or []
                    if e.get("type") == "blob" and str(e.get("path") or "").endswith(".lean"))
     if kept is not None:
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        for old in sorted(kept.parent.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-6]:
+        cache.mkdir(parents=True, exist_ok=True)
+        for old in sorted(cache.glob("*.json"), key=lambda p: p.stat().st_mtime)[:-6]:
             old.unlink(missing_ok=True)
         kept.write_text(json.dumps({"files": files, "truncated": bool(tree.get("truncated"))}), encoding="utf-8")
     return set(files), bool(tree.get("truncated"))
@@ -85,8 +97,13 @@ def matches(new: set[str], main: set[str], text: str) -> list[tuple[str, int, li
 
 def report(gh, repo: str, pin: str, branch: str, text: str, cache: Path | None = None) -> tuple[str, int]:
     """(the text of `scratch/library-main.md`, how many directories it found). `text` is the roadmap's README
-    and Lean file."""
+    and Lean file. A pin or a branch head that is not a full commit ID (`commit_id`) raises ValueError before
+    any tree is read or kept."""
+    if not commit_id(pin):
+        raise ValueError(f"the pin is not a full commit ID: {pin[:80]!r}")
     head = str(gh.api(f"repos/{repo}/commits/{branch}", jq=".sha") or "").strip()
+    if head and not commit_id(head):
+        raise ValueError(f"the head of {branch} is not a full commit ID: {head[:80]!r}")
     lines = [f"# `{repo}` on `{branch}` (`{head[:10]}`) against the pin `{pin[:10]}`", ""]
     if not head or head == pin:
         return "\n".join(lines + ["The pin is the head of the branch: nothing to compare."]) + "\n", 0

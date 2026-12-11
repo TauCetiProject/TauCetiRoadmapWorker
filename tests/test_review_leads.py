@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tauceti_roadmap_worker import librarymain, needs
 
 from .test_overlaps import lane_workspace, world  # noqa: F401 - `world` is a fixture
@@ -141,6 +143,15 @@ def test_the_library_past_the_pin_is_listed_by_the_proper_names_of_the_readme(tm
     assert librarymain.report(gh, "o/Lib", PIN, "main", text, tmp_path / "trees")[1] == 2
     assert gh.calls == ["repos/o/Lib/commits/main"]
     assert librarymain.report(TreeGH(PIN), "o/Lib", PIN, "main", text)[1] == 0          # the pin is the head
+    # a pin or a head that is not a full commit ID is refused before any tree is read or kept
+    for pin, head in (("../x", HEAD), (PIN, "../x"), (PIN, "/tmp/x")):
+        gh = TreeGH(head)
+        with pytest.raises(ValueError, match="not a full commit ID"):
+            librarymain.report(gh, "o/Lib", pin, "main", text, tmp_path / "trees")
+        assert not any("/git/trees/" in c for c in gh.calls)
+    with pytest.raises(ValueError):
+        librarymain.lean_files(TreeGH(), "o/Lib", "../" + PIN, tmp_path / "trees")
+    assert librarymain.commit_id(PIN) and librarymain.commit_id("c" * 64) and not librarymain.commit_id("c" * 41)
     (tmp_path / "lake-manifest.json").write_text(json.dumps({"packages": [{"name": "mathlib", "rev": "m"},
                                                                          {"name": "Lib", "rev": PIN}]}))
     assert librarymain.pinned_rev(tmp_path, "lib") == PIN and librarymain.pinned_rev(tmp_path / "none", "Lib") == ""
@@ -180,6 +191,20 @@ def test_a_review_round_is_handed_both_leads(world, tmp_path):  # noqa: F811
         ws.extra.pop("library_main", None)
         lane.prepare_library_main(ctx, ws, ws.board / "packages" / job.name / "README.md", ws.scratch / "none.lean")
         assert "library_main" not in ws.extra
+    # a pin that is not a full commit ID is no pin: no tree is read, and nothing outside the tree cache is
+    # read, written or pruned (the manifest's `rev` named a file of the cache)
+    outside = ctx.state / "outside"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "keep.json").write_text(json.dumps({"files": [], "truncated": False}))
+    for k in range(8):
+        (outside / f"old{k}.json").write_text("{}")
+    for bad in ("../outside/keep", str(outside / "keep"), "main", PIN[:12], PIN.upper(), PIN + "\n"):
+        (ws.workdir / "lake-manifest.json").write_text(json.dumps({"packages": [{"name": "Lib", "rev": bad}]}))
+        ctx.gh = TreeGH()
+        ws.extra.pop("library_main", None)
+        lane.prepare_library_main(ctx, ws, ws.board / "packages" / job.name / "README.md", ws.scratch / "none.lean")
+        assert "library_main" not in ws.extra and ctx.gh.calls == []
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.json"] + [f"old{k}.json" for k in range(8)]
     (ws.workdir / "lake-manifest.json").unlink()
     (tmp_path / "lake-manifest.json").write_text(json.dumps({"packages": [{"name": "Lib", "rev": PIN}]}))
     lane.prepare_library_main(ctx, ws, ws.board / "packages" / job.name / "README.md", ws.scratch / "none.lean")

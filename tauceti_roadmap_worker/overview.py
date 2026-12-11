@@ -29,6 +29,7 @@ import json
 import re
 import shutil
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -255,9 +256,9 @@ def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: i
     its sentences numbered (`sentences`, as `sentences.json`) and the README without it in a folder of
     its own (`check-<attempt>`), and writes `check.json`: one entry for each number, saying that the
     README supports the sentence, that it does not, or that the sentence asserts nothing. The answer is
-    held to the numbers: a sentence with no entry is unread, and an opening with an unread sentence is
-    not proposed, nor one of which the reader says that no sentence asserts anything. A reader that did
-    not finish has not read it either, whatever it wrote first."""
+    held to the numbers: a sentence with no entry is unread, and an opening with an unread sentence, or with
+    a sentence answered twice, is not proposed, nor one of which the reader says that no sentence asserts
+    anything. A reader that did not finish has not read it either, whatever it wrote first."""
     cfg, where = ctx.cfg, workdir / f"check-{attempt}"
     if where.exists():
         shutil.rmtree(where)
@@ -287,10 +288,17 @@ def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: i
                 + ("timed out" if result.timed_out else f"exit {result.exit_code}") + ")"], False
     try:
         answer = json.loads((where / CHECK_NAME).read_text(encoding="utf-8"))
-        entries = {x["n"]: x for x in answer["sentences"]
-                   if isinstance(x, dict) and isinstance(x.get("n"), int) and not isinstance(x["n"], bool)}
+        numbered = [x for x in answer["sentences"]
+                    if isinstance(x, dict) and isinstance(x.get("n"), int) and not isinstance(x["n"], bool)]
     except (OSError, ValueError, KeyError, TypeError):
         return [f"the reader of the opening wrote no usable `{CHECK_NAME}`"], False
+    # Each number once: of two answers for one sentence, neither is the reading (a dictionary keeps the last).
+    counts = Counter(x["n"] for x in numbered)
+    twice = sorted(k for k, c in counts.items() if c > 1 and 1 <= k <= len(asked))
+    if twice:
+        return [f"the reader of the opening answered more than once for sentence(s) {', '.join(map(str, twice[:12]))}"
+                + (", …" if len(twice) > 12 else "")], False
+    entries = {x["n"]: x for x in numbered}
     unread = [k for k in range(1, len(asked) + 1) if k not in entries]
     if unread:
         return [f"the reader of the opening answered for {len(asked) - len(unread)} of its {len(asked)} sentences "

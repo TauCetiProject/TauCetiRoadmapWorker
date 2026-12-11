@@ -260,7 +260,12 @@ def test_a_second_agent_reads_the_opening_against_the_rest_before_it_is_proposed
                         ({"sentences": yes + [{"n": True, "supported": True}]}, no + "answered for 2 of its 3 sentences (not for 3)"),
                         ({"sentences": [{"n": k, "asserts": False} for k in (1, 2, 3)]}, no + "found no sentence that asserts anything"),
                         ({"sentences": yes + [{"n": 3}]},
-                         "the README does not support “Layer 1 defines the order; Layer 2 proves Lagrange's theorem.”")):
+                         "the README does not support “Layer 1 defines the order; Layer 2 proves Lagrange's theorem.”"),
+                        # two answers for one sentence, conflicting, in either order: neither is the reading
+                        ({"sentences": [bad["sentences"][0], *good["sentences"]]},
+                         no + "answered more than once for sentence(s) 1"),
+                        ({"sentences": [*good["sentences"], bad["sentences"][0]]},
+                         no + "answered more than once for sentence(s) 1")):
         launch, seen = writer_and_reader(OPENING, plan, [answer, answer])
         assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True).why == "refused: " + why
     # A reader that fails after writing its support for one sentence has not read the opening.
