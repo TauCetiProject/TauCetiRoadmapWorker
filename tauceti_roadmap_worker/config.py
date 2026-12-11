@@ -337,7 +337,8 @@ class PRReview:
     # The AI review of every open roadmap pull request of the content repository, whoever opened it:
     # `board sync` files a PRREVIEW job for each roadmap folder a head adds or edits that no review
     # covers yet, and a pull request whose every roadmap folder an AI review of its current head
-    # accepts carries `label`. A human still approves and merges.
+    # accepts carries `label` (with `label_waits_for_checks`, once nothing of it is still to be reviewed).
+    # A human still approves and merges.
     enabled: bool = False
     label: str = "ai-found-no-errors"
     # The label `roadmaps dependency-labels` keeps (when it is given no `--label`): on an open roadmap
@@ -356,6 +357,22 @@ class PRReview:
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
     text_per_run: int = 10
+    # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request
+    # does not get it, and loses it with `approval_label`, while a review round of it is under way (available,
+    # claimed or submitted) or one of its roadmap folders is due such a check of the text, which a run files
+    # for it now or later. Only a `board sync` run that can write the content repository's labels puts it on
+    # (no review lane does: with this on, a board where no sync run can label gets no label; set it false
+    # there). A run that cannot take a waiting label off files no check for that pull request. The wait does
+    # not apply to a head a human has approved, a pull request of `operator_prs`, or with `text_per_run` or
+    # `per_run` 0 (no check is ever filed). A pull request whose text could not be read keeps its label as it
+    # is for that run, on or off. The checks of the text get at least one place a run, beyond `per_run` when
+    # the other rounds took it all. A carried record (`carry_accept`) also counts on an unlabelled pull request
+    # while every folder's latest review settles it (also where the wait does not apply), so that an
+    # acceptance the wait took the label from comes back when the checks accept, or when they are paused.
+    # Before switching this off, or installing a build without it: set `text_per_run = 0` for the labelling
+    # host's sync and keep it so until a run of it prints no `... wait for their review rounds: ...` line and
+    # no `not added` line (docs/OPERATORS.md). Off: the label follows the acceptance alone, and a lane labels.
+    label_waits_for_checks: bool = True
     # Passes before the final review (0: none; with any, `pre_model` names their model, of the family
     # `pre_agent`). The first rounds of a roadmap folder of a pull request the pool repairs run on that
     # model, each ending with its repair, and never accept or settle the folder. When one leaves the
@@ -374,7 +391,8 @@ class PRReview:
     # Aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests
     # (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no
     # review round, no overlap fact, no merge-order link, no layout request). It carries `label` exactly when every
-    # roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts.
+    # roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts (and
+    # whose label does not wait for its reviews to come, `label_waits_for_checks`).
     aggregate_prs: list[int] = field(default_factory=list)
     # Title prefixes the project fixes (a series the maintainers find by its title, e.g. "Template update: "): a
     # pull request whose title begins with one keeps its title through every review and repair.
@@ -431,7 +449,8 @@ class PRReview:
     # carries the acceptance of H0 (a head an AI review accepted) to H1 when, between the two, the roadmap
     # folders changed by at most `small_change_lines` lines and nothing outside them changed: the label stays
     # and no review of H1 is filed. For the small repairs an accepting review lists (its P3 findings), applied
-    # without a re-review at the maintainer's decision.
+    # without a re-review at the maintainer's decision. With `label_waits_for_checks`, on an unlabelled pull
+    # request too while the latest review of every folder settles it (the label may be off for the wait).
     carry_accept: bool = False
     # A review whose every finding is P3 ends with its repair: once the repair is pushed and answered (or
     # answered without a change) and changed at most `small_change_lines` lines of the folder, the review's
