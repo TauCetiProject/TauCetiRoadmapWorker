@@ -164,7 +164,9 @@ checkout, submits a PR to the board, and the intake advances the state.
     APPROVE (roadmap `<Folder>`)``, `CHANGES NEEDED` or `REJECT` likewise; on a pull request with
     several folders, a sentence under it says so) and records the verdict on the board. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
-    one of its roadmap folders (the lane adds it when the last folder accepts, `board sync` otherwise;
+    one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
+    under way and no check of its title and description is due (the lane adds it when the last folder
+    accepts, a check of the text excepted, `board sync` otherwise;
     a head that only moved, with every roadmap folder's git tree that of an accepted head, counts as
     that head: a rebase or a merge of the base branch costs neither the label nor a review; and on a
     pull request with several folders, a folder whose latest review settled the files it still holds
@@ -317,7 +319,9 @@ Agents fetch what they need themselves, within rules:
   an acceptance carries to it) and no review by someone other than the author's side that points out
   errors waits for an answer (`replies.unanswered_errors`: a review in state CHANGES_REQUESTED, an
   inline comment its thread has not answered, or words that state an error or ask for a correction,
-  `[replies] error_cues`, negated forms aside). One function decides it (`intake.errors_hold`), read by
+  `[replies] error_cues`, negated forms aside); with `[prreview] label_waits_for_checks`, also only while
+  nothing of the pull request is still to be reviewed (no review round of it under way, no check of its
+  text due). One function decides the errors rule (`intake.errors_hold`), read by
   both steps of `board sync` and by the review lane, so none undoes another. An answer brings the label
   back at the next sync with no new review when the head did not move. A review that says it found no
   errors and asks a question, or lists gaps against its source, is not one: a gap against a source is

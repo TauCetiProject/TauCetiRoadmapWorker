@@ -1455,7 +1455,9 @@ nothing (without the `dependency_label`, or, when that is empty, whose descripti
 request), then those that wait only for such, and so on; then `awaiting-review` before the rest,
 non-drafts before drafts, and the oldest first. The titles and descriptions are read for the run in
 batches (`prbatch.pull_texts`). The log reads `#N: PRREVIEW-<Leaf>~k created (a check of its title and
-description: changed since its review; dependency depth 0)`.
+description: changed since its review; dependency depth 0)`. While a folder is due its check, or a check
+is under way, the pull request does not carry the label (`label_waits_for_checks`, "The label waits for
+the reviews still to come" below).
 
 The fourth needs no record: a title or description that is not the text the head's latest review read,
 when that review does not accept (`intake.text_moved`: the verdict's `text` against the digest of the
@@ -1493,6 +1495,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
+| `label_waits_for_checks` | `true` | `label` is on only when nothing of the pull request is still to be reviewed: off an accepted pull request, with the approval label, while a review round of it is under way or one of its folders is due such a check of the text; not for a head a human approved, `operator_prs`, or `text_per_run` or `per_run` 0 ("The label waits for the reviews still to come", below); `false`: the label follows the acceptance alone |
 | `pre_passes` | `0` | passes before the final review of a pull request the pool repairs (below); `0`: none |
 | `pre_agent`, `pre_model` | `"claude"`, `""` | the family and the model the passes run on; `pre_model` is required with `pre_passes` |
 | `authors` | `[]` | only these authors' pull requests (empty: everyone's) |
@@ -1929,17 +1932,53 @@ claimed, the gate round is filed as usual. The next review of the repaired head 
 worker's (`not_worker`).
 
 The label means: for every roadmap folder of the pull request, the latest AI review of the current
-head accepted it. The worker adds it when its review accepts the head the pull request still has and
+head accepted it, and (with `label_waits_for_checks`, below) nothing of the pull request is still to
+be reviewed. The worker adds it when its review accepts the head the pull request still has and
 the latest reviews of the other folders at that head (their verdicts on the board's main) accept too;
 otherwise its summary says `labelled later: N folders not yet accepted`. It removes the label when its
 review blocks. `board sync` applies the same rule: it adds the label when the last folder's verdict
 lands, and removes it from a pull request one of whose folders no accepted review of the current
 head covers (the head moved, a later review of that head blocks, a folder is not reviewed yet, the
 pull request is a chore, or the label was added by hand); it leaves the label alone while a review
-of the current head is being finished. Verdicts are read only for a pull request whose every folder
+of the current head is being finished (with `label_waits_for_checks` it takes one that is on off).
+Verdicts are read only for a pull request whose every folder
 has a finished review of its head, the most recent first, stopping at the first that does not
 accept. A human still approves and merges; the AI never does, and the awaiting-author and
 awaiting-review labels are left to the gate lane and `board sync`.
+
+**The label waits for the reviews still to come** (`[prreview] label_waits_for_checks`, on by default).
+A pull request of many roadmap folders carried the label and the approval label at its head, a
+maintainer approved it, and minutes later a check of one folder's text, filed while the label was on,
+asked for changes on lines a P3-only repair had written. So the label is on only when nothing of the
+pull request is still to be reviewed: an accepted pull request (by any route: every folder accepted at
+the head, `carry_accept`, `carry_minor`, `carry_unchanged`, `carry_unchanged_folders`, `carry_layout`,
+section tags) does not get it, and loses it, while a review round of it is under way (available,
+claimed or submitted, of whatever head; one of the current head being finished too) or one of its
+roadmap folders is due a check of its title and description (the third case above, by the same test:
+`intake.checks_due`). The approval label goes with it (`#N: <approval label> removed
+(ai-found-no-errors is off)`). The log says what the label waits for, once: `#N: ai-found-no-errors
+removed (waits: 3 roadmap folder(s) await a check of the title and description; 1 round under way)`
+when it comes off, and, on a pull request that did not carry it, `#N: ai-found-no-errors waits (...)`
+while nothing of the wait is on the board yet (no round of it under way, no check of its current head's
+text filed); nothing while the label is off for this and the rounds come in. When the last check
+accepts, the label goes on in that run or the next, with no further round: a check is an incremental
+review of the head, and an acceptance carried to the head holds meanwhile (with the setting,
+`carry_accept` counts a carried record whether or not the label is on, so that the checks are filed and
+no review of the carried head is). A check of the text that accepts leaves the label to `board sync`
+(its summary says `labelled later: board sync adds ai-found-no-errors once no round of #N is under way
+or due`): the checks of the other folders may still be to come.
+
+The label waits only on the pull requests a check of the text is filed for, so that it never waits
+for a check that will not come: a head a human has approved is labelled as before (no round is filed
+for it, and the human has decided), and so is a pull request of `operator_prs` (the operator files its
+rounds); with `text_per_run` or `per_run` 0 nothing changes; a chore, a pull request whose folders
+changed in their section tags only, and an author `authors` or `skip_authors` leave out get no check
+either. An open gate round of the pull request only puts its checks off to a later run. A pull request
+whose title and description could not be read keeps its label as it is for that run (`#N:
+ai-found-no-errors not checked (its title and description could not be read)`), unless a round of it is
+under way. The checks of a waiting pull request are filed in the order above; a pull request with a
+check due never carries the label, so no labelled one is served before it. `false`: the label follows
+the acceptance alone, as before.
 
 **A review that points out errors takes the label off** (the owner's rule of 2026-11-21: a pull request
 that says the AI found no errors loses that label when a new review points out errors, until it is
@@ -1989,8 +2028,9 @@ for `awaiting-author`) and the AI reviews accept the current head again, at the 
   `carry_minor`; a carried record, `carry_accept`). With `carry_accept` a carried record counts on a
   pull request such a review may have taken the label off as on a labelled one (the worker keeps
   nothing between runs; it reads "may have" as "a review that points out errors, answered or not, is
-  on the pull request, the board's own AI reviews aside"), so the acceptance of the repaired head
-  comes back with the reply.
+  on the pull request, the board's own AI reviews aside"; with `label_waits_for_checks`, on any pull
+  request whose label that setting may hold back, labelled or not), so the acceptance of the repaired
+  head comes back with the reply.
 
 The review step reads the reviews, issue comments and inline comments of the open roadmap pull
 requests for this in batches (`prbatch.PullReader`, GraphQL), the first time in a run that a pull
@@ -2080,7 +2120,8 @@ may label its pull requests (TauCetiRoadmap's `dependency-labels.yml`).
 **The approval label.** The same run keeps a second label when it is given one (`--approval-label`, else
 `[prreview] approval_label`; neither: none): on an open roadmap pull request exactly while a human
 approval is all that stands between it and a merge. That is: it carries the acceptance label
-(`[prreview] label`) and not the label of a review its author has yet to answer (`[replies]
+(`[prreview] label`, which with `label_waits_for_checks` is off while a review round of the pull request
+is under way or a check of its text is due) and not the label of a review its author has yet to answer (`[replies]
 awaiting_author`), it waits for nothing by the reading above (and every answer that reading needs
 came), it is no draft, no approving review stands and no reviewer requests changes, it is not in the
 merge queue, and it does not conflict with its base branch. The first two are read from the run's own

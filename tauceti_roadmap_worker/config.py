@@ -354,6 +354,15 @@ class PRReview:
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
     text_per_run: int = 10
+    # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request
+    # does not get it, and loses it with `approval_label`, while a review round of it is under way (available,
+    # claimed or submitted) or one of its roadmap folders is due such a check of the text, which a run files
+    # for it now or later. A head a human has approved, a pull request of `operator_prs`, and `text_per_run`
+    # or `per_run` 0 (no check is ever filed) are left as before; so is a pull request whose text could not
+    # be read, for that run. With it, a carried record (`carry_accept`) counts whether or not the label is
+    # on: the acceptance it carried comes back once the checks accept. Off: the label follows the
+    # acceptance alone.
+    label_waits_for_checks: bool = True
     # Passes before the final review (0: none; with any, `pre_model` names their model, of the family
     # `pre_agent`). The first rounds of a roadmap folder of a pull request the pool repairs run on that
     # model, each ending with its repair, and never accept or settle the folder. When one leaves the

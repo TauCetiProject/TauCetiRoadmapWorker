@@ -792,7 +792,9 @@ def test_an_accepted_head_whose_text_its_review_did_not_read_gets_one_check_roun
     assert job.inputs == {"pr": 12, "head": H1, "owner": "carol", "name": "Foo", "folder": "Foo", "rereview": True,
                           "previous_head": H1, "previous_job": "PRREVIEW-Foo~1", "text_check": True,
                           "text_digest": digest}
-    assert out == [("#12: PRREVIEW-Foo~2 created (a check of its title and description: its review did not record "
+    assert out == [("#12: ai-found-no-errors removed (waits: 1 roadmap folder(s) await a check of the title and "
+                    "description)"),
+                   ("#12: PRREVIEW-Foo~2 created (a check of its title and description: its review did not record "
                     "it; dependency depth 0)")]
     # The review read this text: nothing. A merge order rewritten by a tool is not the text it read.
     retold = text_pr(12, body=pulls[12]["body"].replace("#3 → this", "#4 → this"))
@@ -805,7 +807,7 @@ def test_an_accepted_head_whose_text_its_review_did_not_read_gets_one_check_roun
                      text_per_run=10)
     [(job, _s, _p)] = fake.created
     assert job.inputs["text_digest"] == summary.text_digest("Roadmap: Foo", "It builds Foo and Bar.\n")
-    assert out[0].endswith("(a check of its title and description: changed since its review; dependency depth 0)")
+    assert out[-1].endswith("(a check of its title and description: changed since its review; dependency depth 0)")
     # A head and text whose check round finished on a worker that records no digest (an older build) get
     # no second one, and nothing is filed with the setting off.
     check = review_job(41, 2, 12, H1, "done")
@@ -840,7 +842,7 @@ def test_text_checks_go_first_to_the_pull_requests_that_wait_for_nothing():
     # wait for: #21 waits for something the description does not name, #20 for #21.
     got, out = order(text_per_run=5, per_run=10, dependency_label=deps)
     assert got == [22, 24, 23, 21, 20]
-    assert [line.rsplit("depth ", 1)[1] for line in out] == ["0)", "0)", "0)", "1)", "2)"]
+    assert [line.rsplit("depth ", 1)[1] for line in out if "depth " in line] == ["0)", "0)", "0)", "1)", "2)"]
     got, out = order(text_per_run=2, per_run=10, dependency_label=deps)
     assert got == [22, 24]
     assert out[-1] == ("3 roadmap folder(s) of accepted pull requests wait for a check of their text "
@@ -890,7 +892,8 @@ def test_a_carried_acceptance_has_its_text_checked_against_the_verdict_it_carrie
     assert sorted(j.inputs["folder"] for j, _s, _p in fake.created) == ["Bar", "Foo"]
     assert all(j.inputs["head"] == H2 and j.inputs["previous_head"] == H1 and j.inputs["text_check"]
                for j, _s, _p in fake.created)
-    assert out[0].startswith("#1164: ai-found-no-errors kept") and "a check of its title and description" in out[1]
+    assert out[0].startswith("#1164: ai-found-no-errors removed (waits: 2 roadmap folder(s)")
+    assert "a check of its title and description" in out[1]
     read = {**verdict_read(foo, "accepted", H1, digest), **verdict_read(bar, "accepted", H1, digest)}
     assert run(read)[1].created == []
 
@@ -965,7 +968,9 @@ def test_one_folders_correction_of_the_text_files_no_check_of_the_other_folders(
     # check of the text it made, whichever pipeline writes came before it.
     out, made = run("z", both, [*first, foo, bar])
     assert made == ["PRREVIEW-Bar~3", "PRREVIEW-Baz~2", "PRREVIEW-Foo~3"]
-    assert all("(a check of its title and description: changed since its review;" in line for line in out)
+    assert out[0] == ("#12: ai-found-no-errors removed (waits: 3 roadmap folder(s) await a check of the title and "
+                      "description)")
+    assert all("(a check of its title and description: changed since its review;" in line for line in out[1:])
     # ... and so is a text such an edit made before a check wrote over it: Foo's check read X, the author changed
     # it to Z, and the check's write replaced Z. Its verdict keeps X; no review has read what the author wrote.
     raced = {**accepted, **verdict_rewrote(foo, "accepted", H1, digest["x"], digest["z"], digest["y"])}
@@ -1206,7 +1211,7 @@ def test_the_text_of_a_head_that_only_moved_is_held_against_the_review_that_acce
     pulls = text_pr(1164, title="Two roadmaps", body="Both, with Foo's new section.\n")
     gh = ContentGH([two_folder_pr(H3, ["ai-found-no-errors"])], pulls=pulls, files=files, trees=other)
     out, fake = sync(gh, [foo, bar, later], text_per_run=10)
-    assert out[0].startswith("#1164: ai-found-no-errors kept")
+    assert out[0].startswith("#1164: ai-found-no-errors removed (waits: 2 roadmap folder(s)")
     checks = sorted((j.inputs["folder"], j.inputs["text_digest"]) for j, _s, _p in fake.created)
     assert checks == [("Bar", digest_b), ("Foo", digest_b)]
 
@@ -1277,7 +1282,7 @@ def test_an_old_rejection_brought_back_by_a_reset_does_not_cover_its_text():
     gh = ContentGH([two_folder_pr(H1, ["ai-found-no-errors"])], pulls=text_pr(1164, title="Two roadmaps", body=text_a),
                    files=files, trees=same_trees(H1, H2))
     out, fake = sync(gh, [foo, bar, again], text_per_run=10)
-    assert out[0].startswith("#1164: ai-found-no-errors kept")
+    assert out[0].startswith("#1164: ai-found-no-errors removed (waits: 1 roadmap folder(s)")
     assert [(j.inputs["folder"], j.inputs["text_digest"]) for j, _s, _p in fake.created] == [("Foo", digest_a)]
     # A check of A at H1 that accepted after H2's review is the later review, and covers A.
     check = review_job(44, 3, 1164, H1, "done", folder="Foo")
@@ -1285,6 +1290,297 @@ def test_an_old_rejection_brought_back_by_a_reset_does_not_cover_its_text():
     gh = ContentGH([two_folder_pr(H1, ["ai-found-no-errors"])], pulls=text_pr(1164, title="Two roadmaps", body=text_a),
                    files={**files, **verdict_read(check, "accepted", H1, digest_a)}, trees=same_trees(H1, H2))
     assert sync(gh, [foo, bar, again, check], text_per_run=10)[1].created == []
+
+
+# --- the acceptance label waits for the reviews still to come (`[prreview] label_waits_for_checks`) ---------------
+
+READY = "awaiting-human-approval"            # the approval label, `[prreview] approval_label`
+OLD_TEXT, NEW_TEXT = "It builds Foo.\n", "It builds Foo and Bar.\n"
+WAITS_ONE = "1 roadmap folder(s) await a check of the title and description"
+
+
+def one_folder_read(text=OLD_TEXT):
+    """#12 (Foo) accepted at H1 by a review that read the description `text`: the job and its verdict."""
+    done = review_job(40, 1, 12, H1, "done")
+    return done, verdict_read(done, "accepted", H1, summary.text_digest("Roadmap: Foo", text))
+
+
+def text_check(number, round_, pr, head, state, text, name="Foo"):
+    job = review_job(number, round_, pr, head, state, name=name, folder=name)
+    job.inputs.update(text_check=True, text_digest=summary.text_digest("Roadmap: Foo" if pr == 12 else "Two roadmaps",
+                                                                       text))
+    return job
+
+
+def test_an_accepted_pull_request_due_a_check_of_its_text_loses_the_label_and_gets_the_check():
+    # 2026-12: a pull request carried both labels at its head, a maintainer approved it, and a check of one folder's
+    # text, filed while the label was on, came back asking for changes. The label is off while a check is due.
+    done, read = one_folder_read()
+    labels = f"repos/{REPO}/issues/12/labels"
+    gh = ContentGH([node(12, H1, labels=["ai-found-no-errors", READY])], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    out, fake = sync(gh, [done], text_per_run=10, approval_label=READY)
+    assert gh.writes == [("DELETE", f"{labels}/ai-found-no-errors", {}), ("DELETE", f"{labels}/{READY}", {})]
+    assert out == [f"#12: ai-found-no-errors removed (waits: {WAITS_ONE})",
+                   f"#12: {READY} removed (ai-found-no-errors is off)",
+                   ("#12: PRREVIEW-Foo~2 created (a check of its title and description: changed since its review; "
+                    "dependency depth 0)")]
+    [(job, _s, _p)] = fake.created
+    assert job.inputs["text_check"] and job.inputs["text_digest"] == summary.text_digest("Roadmap: Foo", NEW_TEXT)
+    # A head accepted while the label was off does not get it: the line says what it waits for, and the check is
+    # filed. The text its review read is no wait: the label goes on.
+    gh = ContentGH([node(12, H1)], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    out, fake = sync(gh, [done], text_per_run=10)
+    assert gh.writes == [] and [j.id for j, _s, _p in fake.created] == ["PRREVIEW-Foo~2"]
+    assert out[0] == f"#12: ai-found-no-errors waits ({WAITS_ONE})"
+    gh = ContentGH([node(12, H1)], pulls=text_pr(12), files=read)
+    out, fake = sync(gh, [done], text_per_run=10)
+    assert gh.writes == [("POST", labels, {"labels": ["ai-found-no-errors"]})] and fake.created == []
+
+
+def test_the_label_goes_on_when_the_last_check_accepts_with_no_further_round():
+    foo, bar = review_job(41, 1, 1164, H1, "done", folder="Foo"), review_job(42, 1, 1164, H1, "done", name="Bar",
+                                                                               folder="Bar")
+    old, new = (summary.text_digest("Two roadmaps", t) for t in (OLD_TEXT, NEW_TEXT))
+    files = {**verdict_read(foo, "accepted", H1, old), **verdict_read(bar, "accepted", H1, old)}
+    foo_check = text_check(43, 2, 1164, H1, "done", NEW_TEXT)
+    files.update(verdict_read(foo_check, "accepted", H1, new))
+    pulls = text_pr(1164, title="Two roadmaps", body=NEW_TEXT)
+
+    def run(bar_check, extra=()):
+        gh = ContentGH([two_folder_pr(H1)], pulls=pulls, files={**files, **dict(extra)})
+        out, fake = sync(gh, [foo, bar, foo_check, bar_check], text_per_run=10)
+        return gh.writes, out, fake.created
+
+    # Foo's check accepted, Bar's is under way: the label waits, and nothing is said again or filed.
+    assert run(text_check(44, 2, 1164, H1, "available", NEW_TEXT, name="Bar")) == ([], [], [])
+    assert run(text_check(44, 2, 1164, H1, "claimed", NEW_TEXT, name="Bar")) == ([], [], [])
+    # Bar's check accepts: the label goes on in this run, and no round is filed.
+    last = text_check(44, 2, 1164, H1, "done", NEW_TEXT, name="Bar")
+    writes, out, made = run(last, verdict_read(last, "accepted", H1, new))
+    assert writes == [("POST", f"repos/{REPO}/issues/1164/labels", {"labels": ["ai-found-no-errors"]})] and made == []
+    assert out == [f"#1164: ai-found-no-errors added (the AI review of {H1[:7]} accepts all 2 roadmap folders)"]
+
+
+def test_a_check_that_asks_for_changes_keeps_the_label_off_and_the_head_waits_for_its_author():
+    done, read = one_folder_read()
+    labels = f"repos/{REPO}/issues/12/labels"
+    gh = ContentGH([node(12, H1, labels=["ai-found-no-errors"])], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    out, fake = sync(gh, [done], text_per_run=10)
+    assert gh.writes == [("DELETE", f"{labels}/ai-found-no-errors", {})] and len(fake.created) == 1
+    # The check finds the description wrong: the head is not accepted, the label stays off, and no round follows
+    # until the author answers (a correction made without a push then gets its round, as for any check).
+    check = text_check(41, 2, 12, H1, "done", NEW_TEXT)
+    files = {**read, **verdict_read(check, "needs_changes", H1, summary.text_digest("Roadmap: Foo", NEW_TEXT))}
+    gh = ContentGH([node(12, H1)], pulls=text_pr(12, body=NEW_TEXT), files=files)
+    out, fake = sync(gh, [done, check], text_per_run=10)
+    assert gh.writes == [] and fake.created == []
+    assert out == [(f"#12: no round is due at {H1[:7]} (Foo was reviewed there 1 times and the last review does not "
+                    "accept it): it waits for a push or an operator's round")]
+
+
+def test_a_round_under_way_holds_the_label_back():
+    # The text was read: nothing is due. A round an operator filed at the accepted head is still to come.
+    done, read = one_folder_read()
+    labels = f"repos/{REPO}/issues/12/labels"
+
+    def asked(state):
+        job = review_job(41, 2, 12, H1, state)
+        job.inputs["operator_check"] = True
+        return job
+
+    for state in ("available", "claimed", "submitted"):
+        gh = ContentGH([node(12, H1, labels=["ai-found-no-errors", READY])], pulls=text_pr(12), files=read)
+        out, fake = sync(gh, [done, asked(state)], text_per_run=10, approval_label=READY)
+        assert gh.writes == [("DELETE", f"{labels}/ai-found-no-errors", {}), ("DELETE", f"{labels}/{READY}", {})], state
+        assert out == ["#12: ai-found-no-errors removed (waits: 1 round under way)",
+                       f"#12: {READY} removed (ai-found-no-errors is off)"] and fake.created == [], state
+        # The label already off for it: nothing changes and nothing is said.
+        gh = ContentGH([node(12, H1)], pulls=text_pr(12), files=read)
+        out, fake = sync(gh, [done, asked(state)], text_per_run=10)
+        assert gh.writes == [] and out == [] and fake.created == [], state
+    # The round is over and accepts: the label is back.
+    over = asked("done")
+    files = {**read, **verdict_read(over, "accepted", H1, summary.text_digest("Roadmap: Foo", OLD_TEXT))}
+    gh = ContentGH([node(12, H1)], pulls=text_pr(12), files=files)
+    out, fake = sync(gh, [done, over], text_per_run=10)
+    assert gh.writes == [("POST", labels, {"labels": ["ai-found-no-errors"]})] and fake.created == []
+
+
+def test_a_head_a_human_approved_keeps_its_label_and_gets_no_check():
+    done, read = one_folder_read()
+    labels = f"repos/{REPO}/issues/12/labels"
+    approved = {**node(12, H1, labels=["ai-found-no-errors"]), "reviewDecision": "APPROVED"}
+    gh = ContentGH([approved], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    out, fake = sync(gh, [done], text_per_run=10)
+    assert gh.writes == [] and fake.created == []
+    assert out == [f"#12: no round filed: a human approval stands at {H1[:7]}"]
+    # Without its label it gets it, as before; the same head without the approval waits for its check.
+    gh = ContentGH([{**approved, "labels": {"nodes": []}}], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    sync(gh, [done], text_per_run=10)
+    assert gh.writes == [("POST", labels, {"labels": ["ai-found-no-errors"]})]
+    gh = ContentGH([node(12, H1, labels=["ai-found-no-errors"])], pulls=text_pr(12, body=NEW_TEXT), files=read)
+    sync(gh, [done], text_per_run=10)
+    assert gh.writes == [("DELETE", f"{labels}/ai-found-no-errors", {})]
+
+
+def test_operator_prs_and_no_checks_of_the_text_leave_the_label_as_before():
+    done, read = one_folder_read()
+    labels = f"repos/{REPO}/issues/12/labels"
+    asked = review_job(41, 2, 12, H1, "available")
+    asked.inputs["operator_check"] = True
+
+    def run(jobs, **over):
+        gh = ContentGH([node(12, H1, labels=["ai-found-no-errors"])], pulls=text_pr(12, body=NEW_TEXT), files=read)
+        out, fake = sync(gh, jobs, **over)
+        return gh.writes, out, fake.created
+
+    # The operator files the rounds of a pull request of `operator_prs`: no check is filed, and none is waited for.
+    assert run([done], text_per_run=10, operator_prs=[12]) == (
+        [], ["#12: rounds filed by the operator (prreview.operator_prs)"], [])
+    assert run([done, asked], text_per_run=10, operator_prs=[12]) == (
+        [], ["#12: rounds filed by the operator (prreview.operator_prs)"], [])
+    # No checks of the text (`text_per_run = 0`), or no rounds at all (`per_run = 0`): nothing changes.
+    assert run([done]) == ([], [], []) and run([done, asked]) == ([], [], [])
+    assert run([done], text_per_run=10, per_run=0) == ([], [], [])
+    # Otherwise the label waits.
+    assert run([done, asked], text_per_run=10)[0] == [("DELETE", f"{labels}/ai-found-no-errors", {})]
+
+
+def test_a_text_that_could_not_be_read_leaves_the_label_as_it_is():
+    done, read = one_folder_read()
+    for labels in (["ai-found-no-errors"], []):
+        gh = ContentGH([node(12, H1, labels=labels)], files=read)              # no title and description to read
+        out, fake = sync(gh, [done], text_per_run=10)
+        assert gh.writes == [] and fake.created == []
+        assert out == ["#12: ai-found-no-errors not checked (its title and description could not be read)",
+                       "#12: text not checked (its title and description could not be read)"]
+    # A round under way is known all the same: it holds the label back.
+    asked = review_job(41, 2, 12, H1, "available")
+    asked.inputs["operator_check"] = True
+    gh = ContentGH([node(12, H1, labels=["ai-found-no-errors"])], files=read)
+    out, _fake = sync(gh, [done, asked], text_per_run=10)
+    assert out == ["#12: ai-found-no-errors removed (waits: 1 round under way)"]
+
+
+def test_with_the_setting_off_the_label_follows_the_acceptance_alone():
+    done, read = one_folder_read()
+    asked = review_job(41, 2, 12, H1, "available")
+    asked.inputs["operator_check"] = True
+
+    def run(jobs, **over):
+        gh = ContentGH([node(12, H1, labels=["ai-found-no-errors"])], pulls=text_pr(12, body=NEW_TEXT), files=read)
+        out, fake = sync(gh, jobs, text_per_run=10, **over)
+        return gh.writes, out, [j.id for j, _s, _p in fake.created]
+
+    created_line = ("#12: PRREVIEW-Foo~2 created (a check of its title and description: changed since its review; "
+                    "dependency depth 0)")
+    assert run([done], label_waits_for_checks=False) == ([], [created_line], ["PRREVIEW-Foo~2"])
+    assert run([done, asked], label_waits_for_checks=False) == ([], [], [])
+    _writes, out, made = run([done])
+    assert out == [f"#12: ai-found-no-errors removed (waits: {WAITS_ONE})", created_line] and made == ["PRREVIEW-Foo~2"]
+
+
+def test_an_edited_description_takes_the_label_off_until_its_checks_accept():
+    foo, bar = review_job(41, 1, 1164, H1, "done", folder="Foo"), review_job(42, 1, 1164, H1, "done", name="Bar",
+                                                                               folder="Bar")
+    old, new = (summary.text_digest("Two roadmaps", t) for t in (OLD_TEXT, NEW_TEXT))
+    files = {**verdict_read(foo, "accepted", H1, old), **verdict_read(bar, "accepted", H1, old)}
+    labels = f"repos/{REPO}/issues/1164/labels"
+
+    def run(text, jobs, labelled):
+        gh = ContentGH([two_folder_pr(H1, ["ai-found-no-errors", READY] if labelled else [])],
+                       pulls=text_pr(1164, title="Two roadmaps", body=text), files=files)
+        out, fake = sync(gh, jobs, text_per_run=10, approval_label=READY)
+        return gh.writes, out, created(fake)
+
+    # Labelled while the text is the one the reviews read: kept, nothing filed.
+    assert run(OLD_TEXT, [foo, bar], True) == ([], [], [])
+    # The description is edited: both labels come off in the next run, and each folder's check is filed.
+    writes, out, made = run(NEW_TEXT, [foo, bar], True)
+    assert writes == [("DELETE", f"{labels}/ai-found-no-errors", {}), ("DELETE", f"{labels}/{READY}", {})]
+    assert out[:2] == [("#1164: ai-found-no-errors removed (waits: 2 roadmap folder(s) await a check of the title and "
+                        "description)"), f"#1164: {READY} removed (ai-found-no-errors is off)"]
+    assert sorted(made) == [("PRREVIEW-Bar~2", "Bar"), ("PRREVIEW-Foo~2", "Foo")]
+    checks = [text_check(43, 2, 1164, H1, "available", NEW_TEXT), text_check(44, 2, 1164, H1, "available", NEW_TEXT,
+                                                                             name="Bar")]
+    # While they are under way, nothing changes.
+    assert run(NEW_TEXT, [foo, bar, *checks], False) == ([], [], [])
+    # Both accept: the label returns, and nothing more is filed.
+    for check in checks:
+        check.state = "done"
+        files.update(verdict_read(check, "accepted", H1, new))
+    writes, out, made = run(NEW_TEXT, [foo, bar, *checks], False)
+    assert writes == [("POST", labels, {"labels": ["ai-found-no-errors"]})] and made == []
+
+
+def test_a_carried_acceptance_waits_for_its_checks_and_files_no_review_of_the_carried_head():
+    """`carry_accept` counts a carried record on a labelled pull request, and the label is off while checks of
+    its text are due: the record counts all the same, so the checks are filed (one a run here) and no review of
+    the repaired head is, and the label is back once they accept."""
+    foo, bar = review_job(41, 1, 1164, H1, "done", folder="Foo"), review_job(42, 1, 1164, H1, "done", name="Bar",
+                                                                               folder="Bar")
+    old, new = (summary.text_digest("Two roadmaps", t) for t in (OLD_TEXT, NEW_TEXT))
+    files = {**verdict_read(foo, "accepted", H1, old), **verdict_read(bar, "accepted", H1, old)}
+    carried = {1164: [{"id": 1, "body": "Applied the P3 repairs.\n\n" + replies.carried_marker(H1, H2, "maintainer"),
+                       "user": {"login": "carol"}}]}
+    small = [{"filename": "TauCetiRoadmap/Foo/README.md", "additions": 5, "deletions": 2}]
+    pulls = {1164: {"number": 1164, "state": "open", "head": {"sha": H2}, "title": "Two roadmaps", "body": NEW_TEXT}}
+
+    def run(jobs, labelled=False, approved=False):
+        listed = {**two_folder_pr(H2, ["ai-found-no-errors"] if labelled else []),
+                  **({"reviewDecision": "APPROVED"} if approved else {})}
+        gh = ContentGH([listed], pulls=pulls, files=files, comments=carried, compares={(H1, H2): small})
+        out, fake = sync(gh, jobs, carry_accept=True, text_per_run=1)
+        return gh.writes, out, created(fake)
+
+    writes, out, made = run([foo, bar], labelled=True)
+    assert writes == [("DELETE", f"repos/{REPO}/issues/1164/labels/ai-found-no-errors", {})]
+    assert out[0] == ("#1164: ai-found-no-errors removed (waits: 2 roadmap folder(s) await a check of the title and "
+                      "description)") and made == [("PRREVIEW-Bar~2", "Bar")]
+    # A human who approves meanwhile has decided: the acceptance still carries, and the label goes on.
+    writes, out, made = run([foo, bar], approved=True)
+    assert writes == [("POST", f"repos/{REPO}/issues/1164/labels", {"labels": ["ai-found-no-errors"]})] and made == []
+    first = text_check(43, 2, 1164, H2, "available", NEW_TEXT, name="Bar")
+    # The label is off and the first check under way: no review of H2 is filed for either folder.
+    assert run([foo, bar, first]) == ([], [], [])
+    # The first check accepts: the other folder's is filed, still with no review of H2 and no label.
+    first.state = "done"
+    files.update(verdict_read(first, "accepted", H2, new))
+    assert run([foo, bar, first]) == ([], [
+        ("#1164: PRREVIEW-Foo~2 created (a check of its title and description: changed since its review; "
+         "dependency depth 0)")], [("PRREVIEW-Foo~2", "Foo")])
+    second = text_check(44, 2, 1164, H2, "done", NEW_TEXT)
+    files.update(verdict_read(second, "accepted", H2, new))
+    writes, out, made = run([foo, bar, first, second])
+    assert writes == [("POST", f"repos/{REPO}/issues/1164/labels", {"labels": ["ai-found-no-errors"]})] and made == []
+
+
+def test_a_check_of_the_text_that_accepts_leaves_the_label_to_the_boards_sync(review_env):
+    # The sync knows whether another folder's check is still due; a check that labelled the pull request on its own
+    # would have the next sync take the label off again, batch after batch of checks.
+    gh = LabelGH(labels=["awaiting-review"])
+    ctx = lane_ctx(review_env, gh=gh)
+    check = new_job("PRREVIEW-Foo~2", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo",
+                                              "text_check": True, "text_digest": "0" * 16})
+    lane = lane_for(check)
+    assert lane.update_label(check, ctx, 905, H1, "accepted") == (
+        "labelled later: board sync adds ai-found-no-errors once no round of #905 is under way or due")
+    assert gh.labels == ["awaiting-review"]
+    assert lane.update_label(check, ctx, 905, H1, "needs_changes") == ""
+    # Any other review labels as before, and a check does with the setting off.
+    review = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    assert lane.update_label(review, ctx, 905, H1, "accepted") == "labelled ai-found-no-errors"
+    gh.labels.remove("ai-found-no-errors")
+    ctx.cfg.prreview.label_waits_for_checks = False
+    assert lane.update_label(check, ctx, 905, H1, "accepted") == "labelled ai-found-no-errors"
+
+
+def test_the_label_waits_for_checks_by_default_and_the_setting_is_a_boolean():
+    assert config.PRReview().label_waits_for_checks is True
+    text = '[project]\nname = "P"\n[prreview]\nlabel_waits_for_checks = false\n'
+    assert config.parse(text).prreview.label_waits_for_checks is False
+    with pytest.raises(config.ConfigError, match="prreview.label_waits_for_checks: expected bool, got int"):
+        config.parse(text.replace("false", "0"))
 
 
 def test_the_dependency_depth_cuts_a_cycle_and_ignores_closed_pull_requests():

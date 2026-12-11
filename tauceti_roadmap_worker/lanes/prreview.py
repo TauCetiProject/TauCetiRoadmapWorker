@@ -2600,7 +2600,11 @@ class PRReviewLane(Lane):
         labels are never touched. When another folder's review has not accepted yet, the board's sync
         adds the label once the last one does. Nor is the label put on while a review by someone other
         than the author's side that points out errors waits for an answer (`intake.errors_hold`, which the
-        board's sync reads too: it would take the label off again); one on already comes off. A label the
+        board's sync reads too: it would take the label off again); one on already comes off. With
+        `[prreview] label_waits_for_checks` a check of the text (`text_check`) that accepts leaves the label
+        to the board's sync, which puts it on once no round of the pull request is under way or due: the
+        checks of its other folders may still be to come, and the sync would take a label put on here off
+        again, batch after batch of checks. A label the
         operator's token cannot change, or a verdict or a review GitHub did not answer for, is reported,
         not raised: the board's sync keeps the label honest."""
         repo, label = ctx.cfg.repositories.content, ctx.cfg.prreview.label
@@ -2608,6 +2612,10 @@ class PRReviewLane(Lane):
             have = {x.get("name") for x in ctx.gh.api(f"repos/{repo}/issues/{pr}/labels") or [] if isinstance(x, dict)}
             if status == "accepted" and job.inputs.get("pre"):
                 return f"a pass before the final review: {label} is decided by that review"
+            p = ctx.cfg.prreview
+            if (status == "accepted" and job.inputs.get("text_check") and p.label_waits_for_checks
+                    and min(p.text_per_run, p.per_run) > 0 and int(pr) not in p.operator_prs):
+                return f"labelled later: board sync adds {label} once no round of #{pr} is under way or due"
             if status == "accepted":
                 live = pr_head(ctx, repo, pr)
                 if live != head:

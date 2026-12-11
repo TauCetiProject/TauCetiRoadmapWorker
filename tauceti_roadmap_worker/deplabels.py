@@ -40,8 +40,10 @@ pull request that still carries the label loses it.
 The approval label (`--approval-label`, else `[prreview] approval_label`; none when both are empty) is
 kept by the same run, on an open roadmap pull request exactly while a human approval is all that stands
 between it and a merge: it carries the acceptance label (`[prreview] label`: the AI review accepted its
-current head) and not the label of a review its author has yet to answer (`[replies] awaiting_author`),
-it waits for nothing (as above, and every answer came), it is no draft, no approving review stands, no
+current head and, with `[prreview] label_waits_for_checks`, `board sync` found no review round of it under
+way and no check of its title and description due) and not the label of a review its author has yet to
+answer (`[replies] awaiting_author`), it waits for nothing (as above, and every answer came), it is no
+draft, no approving review stands, no
 reviewer requests changes, it is not in the merge queue, and it does not conflict with its base branch
 (`merge_states`, read afresh for the pull requests the rest admits). A pull
 request GitHub gave no answer for, or whose mergeability it had not computed after `TRIES` readings,
