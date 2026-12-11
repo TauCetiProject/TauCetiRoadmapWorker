@@ -2081,8 +2081,10 @@ rounds go on as if the label were there: an accepted head stays accepted and get
 a pull request the workers manage a gate round is filed for the review as for any other (on another
 author's pull request, the author's own comment answers it, as it would `awaiting-author`).
 
-The label comes back once the review is answered (a reply in reply form, or a fix and its reply, as
-for `awaiting-author`) and the AI reviews accept the current head again, at the next `board sync`:
+The label comes back once the review is answered (a reply in reply form, a fix and its reply, or a
+reply of the author's side that addresses the reviewer as `@login`, as for `awaiting-author`; a
+change request or an inline thread a reply answers no longer holds it) and the AI reviews accept the
+current head again, at the next `board sync`:
 
 - answered without a push, the accepted head is still the head, and the label is back with no new
   review (`#N: ai-found-no-errors added (the AI review of <sha7> accepts it)`);
@@ -3211,7 +3213,10 @@ reach) is not built yet.
   review posted or edited while the gate works stays awaiting-author and gets its own round; a
   comment of the branch owner's acknowledges nothing once the pull request has such a reply, unless
   it is written in a reply form: `Fixed in <sha7> …`, `… (reply to the review)`, or a hand answer
-  that opens `Reply to `.
+  that opens `Reply to `. One that addresses a reviewer as `@login` in its own words (not in code, a
+  quoted line or an HTML comment) still answers that reviewer's reviews and comments older than it,
+  inline comments included, and nobody else's, nor one of the board's own AI reviews posted under
+  that login: `@<login>, all three findings are fixed in <sha7>`.
   On a pull request of the pool, another pool member's comment in their own words is a review. A
   note that only says what was done to the branch must open with one of `[replies]
   housekeeping_prefixes` (`Merged main into this branch`, `Housekeeping at <sha7>`, …): it is then
@@ -3226,7 +3231,10 @@ reach) is not built yet.
   (`review`, `re-review` and `verdict` do not occur in it). A review marker right after the line
   (`🤖 AI-assisted review …`, the board's `🤖 AI review (…`) still makes the comment a review; an
   attribution at the end of a comment, a comment by anyone else and a maintainer's review are read
-  as before.
+  as before. A speaker prefix is read the same way: an opening `<name> says:` (`:robot: Claude
+  says:`, `**Codex says:**`; the name at most four words, not a sentence, naming no review, the colon
+  required), the answer following on the same line or after blank lines. A speaker that is one of
+  `review_markers` (`ChatGPT says:`) is a review tool speaking, and the comment stays a review.
   A round is under way only while its issue is open. Closing a job issue by hand ends the round
   whatever state label it still carries: the next review of that roadmap gets its round.
   A maintainer whose login is also the one the workers act as is the author of every worker-ported
