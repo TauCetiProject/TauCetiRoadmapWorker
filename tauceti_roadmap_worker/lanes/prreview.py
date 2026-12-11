@@ -1815,6 +1815,9 @@ class PRReviewLane(Lane):
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.folder = board.prreview_folder(job)
         opts.sections_base = pr_base(ctx, ws)      # a repair's gate diffs against the head it repaired
+        # The head is the pull request's: the section check runs the project branch's script and modules on its
+        # data, never what the head proposes under `.github/scripts/` (which would run before the reviewer).
+        opts.section_checker = f"origin/{cfg.project.branch}"
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         active = re.escape(cfg.roadmap.active_dir)
         if opts.supplier_gaps == "add" and "ported" in ws.extra:

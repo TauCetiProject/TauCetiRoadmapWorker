@@ -1251,6 +1251,10 @@ class GateOptions:
     # on when that is not the gate's `base` (a repair diffs against the head it repaired).
     section_check: bool = True
     sections_base: str = ""
+    # A ref of the trusted branch whose `.github/scripts/` runs the section check, for a tree whose own
+    # scripts are not to be run (the head of a pull request under review, `sections.check_tree`); '' : the
+    # tree's own copy (a tree the worker made from its own checkout).
+    section_checker: str = ""
     # `[roadmap] supplier_gaps`. Under "add" the gate counts the supplier gaps the README has and
     # `base_readme` (the README before the change; None: not known, no count) did not (`gaps`), and a
     # supplier addition to another roadmap's folder is no outside-folder hit (`additions.supplier_addition`).
@@ -1633,7 +1637,8 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
         r.add("git", [str(exc)])
     r.add("source-material", material)
     if opts.section_check:
-        record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base))
+        record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base,
+                                                    checker=opts.section_checker))
     if build_cmd:
         modules = build_targets(root, opts.active_dir, opts.folder or name)
         for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
@@ -1648,7 +1653,7 @@ def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     """The section check in a gate's result: its blocking lines under `section-needs`, its failure
     under `section-check`, and a note when there was no check to run or a line that does not block."""
     if not check.ran:
-        r.notes.append(f"section check skipped: {sections.UNAVAILABLE}")
+        r.notes.append(f"section check skipped: {check.unavailable or sections.UNAVAILABLE}")
         return
     r.add("section-needs", check.findings)
     r.add("section-check", [check.failure] if check.failure else [])

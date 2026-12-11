@@ -4,9 +4,14 @@
 checkout, prints one line per finding (`CYCLE:`, `UNRESOLVED:`, `HELD:`, `NO-NEEDS:`,
 `UNSECTIONED:`) and exits 1 on errors; with `--base` it reports only what is new relative to REV,
 and a README that REV does not have is held to every kind. The worker runs the copy the checkout
-carries: a checkout without one is not checked (`SectionCheck.ran` False), and a run that crashes or
+carries (or the trusted branch's, below): a checkout without one is not checked (`SectionCheck.ran` False), and a run that crashes or
 outlives `TIMEOUT` is a failure of the check (`SectionCheck.failure`), never a finding against the
 roadmap.
+
+A tree whose scripts are not to be trusted (the head of a pull request under review) is checked with
+`checker`, a ref of the trusted branch: the script and its sibling modules come from there, written
+over the scripts directory of a throwaway clone of the tree, so that nothing the tree proposes under
+`.github/scripts/` runs (`check_tree`).
 
 `check_tree` checks a roadmap in a checkout or worktree of the content repository; `check_overlay`
 checks a README that lives elsewhere (a package on the board) by writing it into a throwaway clone
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -42,6 +48,7 @@ class SectionCheck:
     failure: str = ""                   # why the check did not complete (a crash, a timeout)
     new: bool = False
     base: str = ""
+    unavailable: str = ""               # why there was nothing to run, when not ran ('' : `UNAVAILABLE`)
 
     @property
     def ok(self) -> bool:
@@ -115,10 +122,20 @@ def _must(root: Path, *args: str) -> str:
     return out.stdout.strip()
 
 
-def check_tree(root: Path, name: str, readme: str, base: str = "") -> SectionCheck:
+def check_tree(root: Path, name: str, readme: str, base: str = "", checker: str = "") -> SectionCheck:
     """The check of the roadmap whose README is `readme` (relative to `root`) in a content checkout or
     worktree. With `base` (a ref of the branch the roadmap is built on), against the merge base with
-    HEAD, and the roadmap counts as new when its README is not there."""
+    HEAD, and the roadmap counts as new when its README is not there.
+
+    With `checker` (a ref of the trusted branch in `root`'s repository), the tree's own scripts are not
+    run: the check runs in a throwaway shared clone of `root` at its HEAD whose scripts directory is
+    replaced whole by the one at `checker` (`trusted_tree`), so that neither the entry script nor a
+    module it imports, nor a module that would shadow one, comes from the tree checked. The data
+    checked is HEAD's: a change not committed is not seen (the gate reports it as `dirty`). A trusted
+    branch without the script is no check (not `ran`), whatever the tree carries; a `checker` that does
+    not resolve is a failure of the check."""
+    if checker:
+        return trusted_tree(root, name, readme, base, checker)
     if not available(root):
         return SectionCheck()
     rev = ""
@@ -129,6 +146,36 @@ def check_tree(root: Path, name: str, readme: str, base: str = "") -> SectionChe
             return SectionCheck(ran=True, failure=f"no merge base with {base}: {exc}")
     new = bool(rev) and _git(root, "cat-file", "-e", f"{rev}:{readme}").returncode != 0
     return run(root, name, base=rev, new=new)
+
+
+def trusted_tree(root: Path, name: str, readme: str, base: str, checker: str) -> SectionCheck:
+    """`check_tree` with the scripts of `checker` (above)."""
+    scripts = SCRIPT.rsplit("/", 1)[0]
+    try:
+        trusted = _must(root, "rev-parse", "--verify", "-q", f"{checker}^{{commit}}")
+        head = _must(root, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+    except (GitFailed, OSError, subprocess.SubprocessError) as exc:
+        return SectionCheck(ran=True, failure=f"the trusted copy of {SCRIPT} ({checker}) cannot be read: {exc}")
+    if _git(root, "cat-file", "-e", f"{trusted}:{SCRIPT}").returncode != 0:
+        return SectionCheck(unavailable=f"the section check is unavailable: {checker} has no `{SCRIPT}`, and the "
+                                        "copy a tree under review carries is not run")
+    with tempfile.TemporaryDirectory(prefix="section-check-") as tmp:
+        tree = Path(tmp) / "content"
+        try:
+            _must(Path(tmp), "clone", "-q", "--shared", "--no-checkout", str(Path(root).resolve()), str(tree))
+            _must(tree, "checkout", "-q", "--detach", head)
+            shutil.rmtree(tree / scripts, ignore_errors=True)
+            _must(tree, "checkout", "-q", trusted, "--", scripts)
+        except (GitFailed, OSError, subprocess.SubprocessError) as exc:
+            return SectionCheck(ran=True, failure=f"no copy of the tree to check with the trusted {SCRIPT}: {exc}")
+        rev = ""
+        if base:
+            try:
+                rev = _must(root, "merge-base", base, "HEAD")      # (`base` names a ref of `root`, not of the clone)
+            except (GitFailed, OSError, subprocess.SubprocessError) as exc:
+                return SectionCheck(ran=True, failure=f"no merge base with {base}: {exc}")
+        new = bool(rev) and _git(root, "cat-file", "-e", f"{rev}:{readme}").returncode != 0
+        return run(tree, name, base=rev, new=new)
 
 
 def roadmap_readme(root: Path, active_dir: str, name: str) -> Path:
@@ -182,7 +229,7 @@ def check_readme(readme: Path, name: str, content: Path, active_dir: str, base: 
 def report_lines(check: SectionCheck) -> list[str]:
     """What the agents' command prints: every line of the check, then one line saying what blocks."""
     if not check.ran:
-        return [f"sections: {UNAVAILABLE}; not checked"]
+        return [f"sections: {check.unavailable or UNAVAILABLE}; not checked"]
     if check.failure:
         return [f"sections: the check itself failed ({check.failure}); nothing was checked, and this is not a "
                 "finding against the roadmap"]

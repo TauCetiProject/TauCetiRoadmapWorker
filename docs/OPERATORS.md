@@ -1065,7 +1065,12 @@ content checkout, commits it there, and checks it against that checkout's head. 
 `UNRESOLVED:` and `HELD:` lines count under `section-needs`; so do `NO-NEEDS:` and `UNSECTIONED:`
 lines when the roadmap's README is not at the base (a new roadmap), while for a roadmap on main they
 are a note in the gate's result. A checkout without the script is not checked, and the gate's result
-notes the skip. A run that crashes (a traceback, an exit code other than 0 or 1, an exit 1 with no
+notes the skip. The PR-review lane's gates (the review's and its repairs') never run what the pull
+request's head carries under `.github/scripts/`: the check runs in a throwaway shared clone of the
+head whose scripts directory is replaced whole by the one on `origin/<project branch>`, so the head's
+data is checked by main's script and modules (a head that changes them, or adds a module that would
+shadow one, runs none of it). While main has no script, a PR review is not section-checked, whatever
+the head carries; a main branch that cannot be read is a failure of the check. A run that crashes (a traceback, an exit code other than 0 or 1, an exit 1 with no
 finding line) or outlives five minutes (its process group is killed) counts once under
 `section-check`: the gate fails, as for `git`, and the rule tells the agent that nothing in the
 roadmap is to change for it. A PR review does not start at such a head: the round ends `setup-failed`

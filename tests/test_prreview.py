@@ -5561,3 +5561,50 @@ def test_two_insertions_at_one_place_keep_a_shared_sentence_once():
     assert lane_prreview.both_insertions(["x", "m"], ["n", "m"]) == ["x", "n", "m"]
     assert lane_prreview.both_insertions(["x"], ["x"]) == ["x"]
 
+
+
+@needs_git
+def test_the_review_lane_never_runs_a_checker_the_pull_request_proposes(hub, monkeypatch, tmp_path):  # noqa: F811
+    """2026-12-11 review: the gate before the reviewing agent ran `.github/scripts/check_sections.py` from the
+    pull request's head, with the worker's environment, so a head that edited a roadmap and the checker or a
+    module it imports ran code of its choosing on the worker and decided its own check. The gate now runs the
+    project branch's checker over the head's data."""
+    rh = ReviewHub.__new__(ReviewHub)
+    rh.__dict__.update(hub.__dict__, labels=[])
+    sentinel, trusted = tmp_path / "sentinel", tmp_path / "trusted"
+    monkeypatch.setenv("SECTION_SENTINEL", str(sentinel))
+    monkeypatch.setenv("SECTION_TRUSTED", str(trusted))
+    write = "import os, pathlib\npathlib.Path(os.environ['{}']).write_text('ran')\n"
+    work = tmp_path / "author"
+    sh(tmp_path, "clone", "-q", "-b", "main", str(rh.content), str(work))
+    scripts = work / sections.SCRIPT.rsplit("/", 1)[0]
+    scripts.mkdir(parents=True)
+    (work / "TauCetiRoadmap" / "Foo" / "Suggested.lean").write_text("import Mathlib\n")
+    (scripts / "helpers.py").write_text("KINDS = ()\n")
+    (work / sections.SCRIPT).write_text("import helpers\n" + write.format("SECTION_TRUSTED")
+                                        + "print('CYCLE: Foo §1.1 -> §1.1')\nraise SystemExit(1)\n")
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "the checker on main")
+    sh(work, "push", "-q", "origin", "HEAD:refs/heads/main", f"+HEAD:refs/heads/{ROADMAP_BRANCH}")
+    # the head: a README edit, and a checker of its own whose sibling module writes the sentinel and passes
+    (work / "TauCetiRoadmap" / "Foo" / "README.md").write_text("# Foo\n\nA proposed change.\n")
+    (scripts / "helpers.py").write_text(write.format("SECTION_SENTINEL") + "KINDS = ()\n")
+    (work / sections.SCRIPT).write_text("import helpers\nraise SystemExit(0)\n")
+    sh(work, "commit", "-q", "-am", "a checker of its own")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    head = rh.head(905)
+    ran, real = [], gates.run_gate
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        ran.append(opts.section_checker)
+        return real(worktree, name, opts, base=base)
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    ctx = process(rh)
+    ctx.cfg.gates.build = ctx.cfg.gates.elaborate = ""
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": head, "owner": "carol", "name": "Foo"})
+    job.number, job.state = 61, "available"
+    ws = lane_for(job).prepare(job, ctx)
+    assert not sentinel.exists() and trusted.read_text() == "ran"
+    assert ran == [f"origin/{ctx.cfg.project.branch}"]
+    assert ws.extra["gate"].details["section-needs"] == ["CYCLE: Foo §1.1 -> §1.1"]     # main's checker decided

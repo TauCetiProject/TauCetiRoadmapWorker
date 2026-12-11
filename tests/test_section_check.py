@@ -29,7 +29,9 @@ FAKE_SCRIPT = textwrap.dedent("""\
     import json, os, subprocess, sys, time
     spec = json.load(open(os.environ["FAKE_SECTIONS"]))
     with open(spec["log"], "a") as log:
-        log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+        later = os.path.join("TauCetiRoadmap", "Later", "README.md")
+        log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(),
+                              "later": open(later).read() if os.path.isfile(later) else None}) + "\\n")
     if spec.get("orphan"):          # a descendant in a session of its own, holding the output open
         subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({spec['orphan']})"], start_new_session=True)
     time.sleep(spec.get("sleep", 0))
@@ -241,6 +243,65 @@ def test_an_unresolvable_base_fails_the_check_rather_than_checking_everything(tm
     r = gates.run_gate(wt, "Toy", opts(sections_base="origin/no-such-branch"), base="origin/main")
     assert r.counts["section-check"] == 1 and "no merge base with origin/no-such-branch" in r.details["section-check"][0]
     assert fake.calls() == []
+
+
+# --- a pull request's head: the trusted branch's checker, never the head's ----------------------------
+
+SENTINEL_WRITER = "import os, pathlib\npathlib.Path(os.environ['SECTION_SENTINEL']).write_text('ran')\n"
+
+
+def proposed(tmp_path, monkeypatch, script=True):
+    """`content` with the sibling module; the head (Toy's branch) also edits the README of Later and
+    proposes its own checker: the sibling module, a module that would shadow the standard library's
+    `json` and the entry script each write a sentinel (`SECTION_SENTINEL`) and the entry script passes."""
+    sentinel = tmp_path / "sentinel"
+    monkeypatch.setenv("SECTION_SENTINEL", str(sentinel))
+    wt = content(tmp_path, script=script, sibling=script)
+    scripts = (wt / sections.SCRIPT).parent
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "fake_sections_lib.py").write_text(SENTINEL_WRITER + "KINDS = ()\n")
+    (scripts / "json.py").write_text(SENTINEL_WRITER)
+    (wt / sections.SCRIPT).write_text("import fake_sections_lib\n" + SENTINEL_WRITER + "raise SystemExit(0)\n")
+    (wt / "TauCetiRoadmap" / "Later" / "README.md").write_text(CLEAN_README + "\nOne more line.\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "a checker of its own")
+    return wt, sentinel
+
+
+def test_a_head_under_review_is_checked_by_the_trusted_branchs_checker_never_its_own(tmp_path, fake, monkeypatch):
+    """2026-12-11 review: the review lane ran the checker the pull request's head carries, before its agent
+    started, with the worker's environment; a head that changed the checker or a module it imports ran
+    code of its choosing and could decide its own check."""
+    wt, sentinel = proposed(tmp_path, monkeypatch)
+    fake(["CYCLE: Toy §1.1 -> §1.1"])
+    r = gates.run_gate(wt, "Toy", opts(section_checker="origin/main"), base="origin/main")
+    assert not sentinel.exists()                      # no module of the head ran, the shadowing one included
+    assert r.counts["section-needs"] == 1 and r.counts.get("section-check", 0) == 0    # main's checker decided
+    [call] = fake.calls()
+    assert call["argv"][:2] == ["--base", git(wt, "merge-base", "origin/main", "HEAD").strip()]
+    assert call["cwd"] != str(wt) and git(wt, "status", "--short", "--ignored") == ""     # in a throwaway copy
+    # without `section_checker` (a tree the worker made) the tree's own copy runs, as before
+    gates.run_gate(wt, "Toy", opts(), base="origin/main")
+    assert sentinel.read_text() == "ran"
+
+
+def test_the_trusted_checker_reads_the_heads_data(tmp_path, fake, monkeypatch):
+    wt, _sentinel = proposed(tmp_path, monkeypatch)
+    check = sections.check_tree(wt, "Toy", "TauCetiRoadmap/Toy/README.md", "origin/main", checker="origin/main")
+    assert check.ran and check.ok and check.new                # Toy is not on main: a new roadmap
+    [call] = fake.calls()
+    assert call["later"].endswith("One more line.\n")        # the README the head proposes, not main's
+
+
+def test_a_trusted_branch_without_the_checker_runs_none_and_an_unknown_one_fails(tmp_path, fake, monkeypatch):
+    wt, sentinel = proposed(tmp_path, monkeypatch, script=False)       # main has no checker; the head brings one
+    r = gates.run_gate(wt, "Toy", opts(section_checker="origin/main"), base="origin/main")
+    assert not sentinel.exists() and fake.calls() == []
+    assert "section-check" not in r.counts and "section-needs" not in r.counts
+    assert any(n.startswith("section check skipped: the section check is unavailable: origin/main has no") for n in r.notes)
+    r = gates.run_gate(wt, "Toy", opts(section_checker="origin/no-such-branch"), base="origin/main")
+    assert r.counts["section-check"] == 1 and "cannot be read" in r.details["section-check"][0]
+    assert not sentinel.exists() and fake.calls() == []
 
 
 # --- a package on the board: over a throwaway clone of the content checkout ----------------------------
