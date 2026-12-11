@@ -1084,7 +1084,7 @@ read as an instruction.
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
 | gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
-| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
+| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
 headline theorems the finished roadmap will prove, stated now against the pinned Mathlib and Tau
@@ -1449,7 +1449,7 @@ under `carry_minor`), whoever answered the other folders and whether or not the 
 since. A check that does not accept ends an acceptance carried to the head
 (`carry_accept`, like `carry_unchanged`): the label comes off at the next sync even when the
 reviewing worker could not take it off. A check waiting at a head whose folders an
-earlier head settles is not superseded: what it checks is the text. These rounds come after the others of a run, at most `text_per_run` of `per_run`,
+earlier head settles is not superseded: what it checks is the text. These rounds come after the others of a run, at most `text_per_run` of `per_run` (with `label_waits_for_checks`, at least one a run, beyond `per_run` when the others took it all),
 least deep in the dependency graph first (`intake.dependency_depths`): a pull request that waits for
 nothing (without the `dependency_label`, or, when that is empty, whose description names no open pull
 request), then those that wait only for such, and so on; then `awaiting-review` before the rest,
@@ -1495,14 +1495,14 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
-| `label_waits_for_checks` | `true` | `label` is on only when nothing of the pull request is still to be reviewed: off an accepted pull request, with the approval label, while a review round of it is under way or one of its folders is due such a check of the text; not for a head a human approved, `operator_prs`, or `text_per_run` or `per_run` 0 ("The label waits for the reviews still to come", below); `false`: the label follows the acceptance alone |
+| `label_waits_for_checks` | `true` | `label` is on only when nothing of the pull request is still to be reviewed: off an accepted pull request, with the approval label, while a review round of it is under way or one of its folders is due such a check of the text, and `board sync` alone puts it on; the checks get at least one place a run; not for a head a human approved, `operator_prs`, or `text_per_run` or `per_run` 0. Pause the checks for one run before switching it off ("The label waits for the reviews still to come", below); `false`: the label follows the acceptance alone |
 | `pre_passes` | `0` | passes before the final review of a pull request the pool repairs (below); `0`: none |
 | `pre_agent`, `pre_model` | `"claude"`, `""` | the family and the model the passes run on; `pre_model` is required with `pre_passes` |
 | `authors` | `[]` | only these authors' pull requests (empty: everyone's) |
 | `skip_authors` | `[]` | never these authors' pull requests |
 | `operator_prs` | `[]` | pull request numbers whose review rounds an operator files by hand (a serial chain over a many-folder pull request); `board sync` files none for them |
 | `handed_over_prs` | `[]` | pull request numbers an operator handed to the maintainers without the acceptance label (they merge it on their own reading): the approval label is on them until an approving review stands, `board sync` takes `awaiting-author` off them and files no gate round for them (the approval label, below) |
-| `aggregate_prs` | `[]` | aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no review round, no overlap fact, no merge-order link, no layout request), and carries `label` exactly when every roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts; while a member's review is being finished the aggregate's label is left as it is. While the aggregate is accepted, the intake keeps on it a housekeeping note that records the git tree of each folder (`tauceti-roadmap-aggregate`): a folder that no other open pull request carries stays accepted while it holds recorded files, so the members can be closed once the aggregate is accepted. Only records by the pool, the maintainers and the listed comment reviewers count. A folder that changes after its member is closed is covered again only through a pull request of its own (reopen the member, or open a new one). The index of open roadmap pull requests keeps the aggregates apart (`aggregates`, never in `prs`), with their heads in its mirror, so that a roadmap whose member was closed in the aggregate's favour is still found: `roadmaps list` lists each aggregate after the pull requests, with the roadmaps it alone carries marked `(only here)`, and `roadmaps grep`, `show` (`--pr` the aggregate's number too) and `resolve` read such a roadmap at the aggregate's head, labelled `#N (aggregate)`. A brief says so when the index has an aggregate, so that a reviewer reads such a supplier there instead of reporting it as existing nowhere; merge order, dependency checks, overlap facts and labels still leave aggregates out |
+| `aggregate_prs` | `[]` | aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no review round, no overlap fact, no merge-order link, no layout request), and carries `label` exactly when every roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts (with `label_waits_for_checks`, a member whose own label waits for its reviews to come does not count); while a member's review is being finished the aggregate's label is left as it is. While the aggregate is accepted, the intake keeps on it a housekeeping note that records the git tree of each folder (`tauceti-roadmap-aggregate`): a folder that no other open pull request carries stays accepted while it holds recorded files, so the members can be closed once the aggregate is accepted. Only records by the pool, the maintainers and the listed comment reviewers count. A folder that changes after its member is closed is covered again only through a pull request of its own (reopen the member, or open a new one). The index of open roadmap pull requests keeps the aggregates apart (`aggregates`, never in `prs`), with their heads in its mirror, so that a roadmap whose member was closed in the aggregate's favour is still found: `roadmaps list` lists each aggregate after the pull requests, with the roadmaps it alone carries marked `(only here)`, and `roadmaps grep`, `show` (`--pr` the aggregate's number too) and `resolve` read such a roadmap at the aggregate's head, labelled `#N (aggregate)`. A brief says so when the index has an aggregate, so that a reviewer reads such a supplier there instead of reporting it as existing nowhere; merge order, dependency checks, overlap facts and labels still leave aggregates out |
 | `late_authors` | `[]` | authors whose pull requests' reviews a worker takes only after every other job it could take |
 | `late_except` | `[]` | pull request numbers of those authors that keep their ordinary place (the ones other roadmaps wait for) |
 | `parent_roadmaps` | `[]` | roadmap folders that carry sub-roadmaps below them yet are roadmaps in their own right: their README stays under review instead of being read as a family index |
@@ -1734,7 +1734,8 @@ folders leaves every one of those folders with the git tree it had, so what a re
 for byte what was accepted. `board sync` compares the tree of each roadmap folder at the new head
 with its tree at the earlier heads that could have been accepted (the last three at which every
 folder has a finished review, the heads P3-only repairs left under `carry_minor`, and on a labelled
-pull request the heads its carried records name under `carry_accept`): one GraphQL query per pull
+pull request (with `label_waits_for_checks`, also an unlabelled one whose folders' latest reviews all
+settle them) the heads its carried records name under `carry_accept`): one GraphQL query per pull
 request whose head has no accepting review of its own. When all trees agree with an earlier head
 that was accepted, the label stays (`ai-found-no-errors kept (the roadmap folders at <sha7> are those of
 <sha7>, whose acceptance stands: the head only moved, no review filed)`), or is put back when an
@@ -1933,18 +1934,19 @@ worker's (`not_worker`).
 
 The label means: for every roadmap folder of the pull request, the latest AI review of the current
 head accepted it, and (with `label_waits_for_checks`, below) nothing of the pull request is still to
-be reviewed. The worker adds it when its review accepts the head the pull request still has and
-the latest reviews of the other folders at that head (their verdicts on the board's main) accept too;
-otherwise its summary says `labelled later: N folders not yet accepted`. It removes the label when its
-review blocks. `board sync` applies the same rule: it adds the label when the last folder's verdict
-lands, and removes it from a pull request one of whose folders no accepted review of the current
-head covers (the head moved, a later review of that head blocks, a folder is not reviewed yet, the
-pull request is a chore, or the label was added by hand); it leaves the label alone while a review
-of the current head is being finished (with `label_waits_for_checks` it takes one that is on off).
-Verdicts are read only for a pull request whose every folder
-has a finished review of its head, the most recent first, stopping at the first that does not
-accept. A human still approves and merges; the AI never does, and the awaiting-author and
-awaiting-review labels are left to the gate lane and `board sync`.
+be reviewed. Without that setting the worker adds it when its review accepts the head the pull request
+still has and the latest reviews of the other folders at that head (their verdicts on the board's main)
+accept too; otherwise its summary says `labelled later: N folders not yet accepted`. With it, where `board
+sync` holds labels back (below), the worker adds none: its summary says `labelled later: board sync adds
+ai-found-no-errors once no round of #N is under way or due`. It removes the label when its review blocks.
+`board sync` applies the same rule: it adds the label when the last folder's verdict lands, and removes
+it from a pull request one of whose folders no accepted review of the current head covers (the head
+moved, a later review of that head blocks, a folder is not reviewed yet, the pull request is a chore, or
+the label was added by hand); it leaves the label alone while a review of the current head is being
+finished (with `label_waits_for_checks` it takes one that is on off). Verdicts are read only for a pull
+request whose every folder has a finished review of its head, the most recent first, stopping at the
+first that does not accept. A human still approves and merges; the AI never does, and the awaiting-author
+and awaiting-review labels are left to the gate lane and `board sync`.
 
 **The label waits for the reviews still to come** (`[prreview] label_waits_for_checks`, on by default).
 A pull request of many roadmap folders carried the label and the approval label at its head, a
@@ -1955,30 +1957,68 @@ the head, `carry_accept`, `carry_minor`, `carry_unchanged`, `carry_unchanged_fol
 section tags) does not get it, and loses it, while a review round of it is under way (available,
 claimed or submitted, of whatever head; one of the current head being finished too) or one of its
 roadmap folders is due a check of its title and description (the third case above, by the same test:
-`intake.checks_due`). The approval label goes with it (`#N: <approval label> removed
-(ai-found-no-errors is off)`). The log says what the label waits for, once: `#N: ai-found-no-errors
-removed (waits: 3 roadmap folder(s) await a check of the title and description; 1 round under way)`
-when it comes off, and, on a pull request that did not carry it, `#N: ai-found-no-errors waits (...)`
-while nothing of the wait is on the board yet (no round of it under way, no check of its current head's
-text filed); nothing while the label is off for this and the rounds come in. When the last check
-accepts, the label goes on in that run or the next, with no further round: a check is an incremental
-review of the head, and an acceptance carried to the head holds meanwhile (with the setting,
-`carry_accept` counts a carried record whether or not the label is on, so that the checks are filed and
-no review of the carried head is). A check of the text that accepts leaves the label to `board sync`
-(its summary says `labelled later: board sync adds ai-found-no-errors once no round of #N is under way
-or due`): the checks of the other folders may still be to come.
+`intake.checks_due`). `board sync` alone puts the label on: a review lane that accepts leaves it to the
+sync, which knows whether another folder's check is still due (a lane that labelled would have the next
+sync take the label off again while its own job is still submitted, and both labels would be on
+meanwhile). The approval label goes with the acceptance label when `[prreview] approval_label` names it
+(`#N: <approval label> removed (ai-found-no-errors is off)`); one given on the command line alone
+(`--approval-label`) waits for the next `dependency-labels` run. The checks of the text get at least
+one place a run: when the other rounds have taken all of `per_run`, one check is filed beyond it, so that
+the checks a label waits for are not put off for as long as other pull requests keep `per_run` full.
+
+The log says what the label waits for when that changes, as for the other label lines: `#N:
+ai-found-no-errors removed (waits: 3 roadmap folder(s) await a check of the title and description; 1
+round under way)` in the run that takes it off, and, on a pull request that did not carry it,
+`#N: ai-found-no-errors waits (...)` right after the first check of the wait that a run files for it
+(nothing of the wait on the board before: no round of it under way, no check of its current head's
+text). A run that files nothing for it says nothing (its checks wait for room, a gate round is open,
+the head moved), nor does one while its rounds come in. When the last check accepts, the label goes on
+in that run or the next, with no further round: a check is an incremental review of the head. An
+acceptance carried to the head holds meanwhile: with the setting, `carry_accept` counts a carried record
+on an unlabelled pull request too while the latest finished review of every folder settles it (it
+accepted, or found P3 points only and had its repair), so its checks are filed and the wait files no
+review of the carried head. A record that claims an acceptance past a later review that did not accept
+counts on a labelled pull request only, as before. (A run that falls while a review of the head is
+being finished decides nothing for the pull request, and may file a review of a folder the carried
+repairs changed; that is so with the setting off too.)
 
 The label waits only on the pull requests a check of the text is filed for, so that it never waits
 for a check that will not come: a head a human has approved is labelled as before (no round is filed
 for it, and the human has decided), and so is a pull request of `operator_prs` (the operator files its
-rounds); with `text_per_run` or `per_run` 0 nothing changes; a chore, a pull request whose folders
-changed in their section tags only, and an author `authors` or `skip_authors` leave out get no check
-either. An open gate round of the pull request only puts its checks off to a later run. A pull request
-whose title and description could not be read keeps its label as it is for that run (`#N:
-ai-found-no-errors not checked (its title and description could not be read)`), unless a round of it is
-under way. The checks of a waiting pull request are filed in the order above; a pull request with a
-check due never carries the label, so no labelled one is served before it. `false`: the label follows
-the acceptance alone, as before.
+rounds); with `text_per_run` or `per_run` 0 the label waits for nothing; a chore, a pull request whose
+folders changed in their section tags only, and an author `authors` or `skip_authors` leave out get no
+check either. An open gate round of the pull request puts its checks off, and the label with them, until
+it closes. A round under way that no worker takes (an operator's round, one whose only eligible worker
+is excluded) holds the label off for as long, and says nothing after the run that took the label off. A
+pull request whose title and description could not be read keeps its label as it is for that run, on
+or off (`#N: ai-found-no-errors not checked (its title and description could not be read)`, the one
+line for it), unless a round of it is under way. The checks of a waiting pull request are filed in the
+order above; a pull request with a check due does not carry the label (unless the write that would take
+it off was refused), so no labelled one is served before it. An aggregate whose folders a waiting
+member holds does not carry the label either (`#N: ai-found-no-errors removed (aggregate: Bar: #M holds
+these files and waits for its reviews to come)`), whether that member's round is to be filed, available
+or being finished. `false`: the label follows the acceptance alone, as before, and the lane labels.
+
+Switching it on, off, and pausing it:
+
+- The first run with the setting on (and after any edit of a title, summary block or prose, a tool
+  rewriting summary blocks on many pull requests included) takes both labels off every labelled pull
+  request with a folder due, at once, and files its checks a few at a time (`text_per_run` a run, the
+  next ones of a pull request once its earlier ones are over). Read the log's `N roadmap folder(s) of
+  accepted pull requests wait for a check of their text` beforehand: that backlog loses its labels.
+- Run the review workers on the same build as the host that runs `board sync`: an older lane labels
+  every accepting review, and the newer sync takes the label off again while that review's job is
+  submitted.
+- Pausing the checks (`text_per_run = 0`, or `per_run = 0`), or listing a pull request in `operator_prs`,
+  ends its wait: at the next run its label comes back on the acceptance it had, a carried one included,
+  and nothing is reviewed again.
+- Switching the setting off, or installing a build without it, is not safe by itself: a carried
+  acceptance (`carry_accept`) then counts only while the label is on, so a pull request whose label the
+  wait took off loses that acceptance and has its carried head reviewed again. Nothing on GitHub or the
+  board records why a label went off, and an older build would not read such a record. So first set
+  `text_per_run = 0` and let one `board sync` run (the labels that waited come back, the log saying `#N:
+  ai-found-no-errors added (...)`), then switch the setting off or install the other build, then set
+  `text_per_run` back.
 
 **A review that points out errors takes the label off** (the owner's rule of 2026-11-21: a pull request
 that says the AI found no errors loses that label when a new review points out errors, until it is
@@ -2028,9 +2068,9 @@ for `awaiting-author`) and the AI reviews accept the current head again, at the 
   `carry_minor`; a carried record, `carry_accept`). With `carry_accept` a carried record counts on a
   pull request such a review may have taken the label off as on a labelled one (the worker keeps
   nothing between runs; it reads "may have" as "a review that points out errors, answered or not, is
-  on the pull request, the board's own AI reviews aside"; with `label_waits_for_checks`, on any pull
-  request whose label that setting may hold back, labelled or not), so the acceptance of the repaired
-  head comes back with the reply.
+  on the pull request, the board's own AI reviews aside"; with `label_waits_for_checks`, also on any
+  pull request whose folders' latest finished reviews all settle them, labelled or not, an approved head
+  and `operator_prs` included), so the acceptance of the repaired head comes back with the reply.
 
 The review step reads the reviews, issue comments and inline comments of the open roadmap pull
 requests for this in batches (`prbatch.PullReader`, GraphQL), the first time in a run that a pull
@@ -2856,7 +2896,8 @@ for a `reviewing` comment), `board sync` to mirror live leases and release expir
 `board stale` to spare a claim whose lease is live; without access they see no leases (the claim is
 still made on the issue, and `board stale` falls back to the issue's inactivity). And the roadmap
 repository: `board sync` flips its pull requests' labels (the awaiting ones, and `ai-found-no-errors`, on
-exactly while accepted AI reviews cover every roadmap folder of the head) and keeps held ones as drafts only with a token that can write there, so a maintainer's own runs (or a token with that access) cover those;
+exactly while accepted AI reviews cover every roadmap folder of the head and, with `label_waits_for_checks`,
+nothing of the pull request is still to be reviewed) and keeps held ones as drafts only with a token that can write there, so a maintainer's own runs (or a token with that access) cover those;
 the workflow notes what it skipped. Team membership for `[board] target_filers` comes from
 `board/filers.json`, which every run with a maintainer's token keeps current.
 

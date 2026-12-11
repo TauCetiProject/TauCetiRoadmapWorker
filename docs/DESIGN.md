@@ -165,8 +165,8 @@ checkout, submits a PR to the board, and the intake advances the state.
     several folders, a sentence under it says so) and records the verdict on the board. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
-    under way and no check of its title and description is due (the lane adds it when the last folder
-    accepts, a check of the text excepted, `board sync` otherwise;
+    under way and no check of its title and description is due (with that setting `board sync` alone adds
+    it; without, the lane adds it when the last folder accepts, `board sync` otherwise;
     a head that only moved, with every roadmap folder's git tree that of an accepted head, counts as
     that head: a rebase or a merge of the base branch costs neither the label nor a review; and on a
     pull request with several folders, a folder whose latest review settled the files it still holds
