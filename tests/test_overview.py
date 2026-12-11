@@ -9,11 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import intake, layout, overview
+from tauceti_roadmap_worker import intake, layout, overview, sectiontags
 
 from .fakes import FakeBoard, example_config
 from .test_layout import FOO, pulls
 from .test_prreview import H1, H2, REPO, ContentGH, created, node, review_job, sync, verdict_file
+from .test_sectiontags import tagged
 
 H3 = "3" * 40
 
@@ -165,6 +166,26 @@ def test_the_opening_is_held_to_the_form_the_brief_asks():
     tex = overview.opening_problems("**Summary.** The subcomplexes Ω^{≥i} of H_{m} and \\mathbb Z.", old)
     assert len(tex) == 1 and tex[0].startswith("it has TeX-only syntax outside code font (H_{m}, \\mathbb, Ω^{≥i})")
     assert overview.opening_problems("**Summary.** The subcomplexes `Ω^{≥i}` of `H_{m}`, and K_n.", old) == []
+
+
+def test_the_opening_keeps_the_anchors_of_its_section_tags():
+    old = overview.layout.split_opening(OLD)[1] + ' **0.1 A unit.**<a id="3bcdfg"></a>'
+    assert overview.opening_problems(OPENING + ' **0.1 A unit.**<a id="3bcdfg"></a>', old) == []
+    for new in (OPENING, OPENING + ' **0.1 A unit.**<a id="3bcdfg"></a> and <a id="4cdfgh"></a>'):
+        assert overview.opening_problems(new, old) == [
+            'it adds or drops the anchor of a section tag (`<a id="..."></a>`): keep each as it is']
+
+
+def test_a_tagged_readme_keeps_its_anchors_through_an_overview_pass():
+    text = tagged(OLD)
+    new = overview.build(overview.fix_directions(layout.reorder(text))[0], OPENING, True)
+    assert sorted(sectiontags.tags(new)) == sorted(sectiontags.tags(text)) and layout.rewrite_problems(text, new) == []
+    assert sectiontags.strip_tags(new) == overview.build(overview.fix_directions(layout.reorder(OLD))[0], OPENING, True)
+    # A guide folded into the opening may not take an anchor with it, nor may any change drop or add one.
+    guide = text.replace("## How to read the build\n\n", '## How to read the build\n\n**0.1 Reading.**<a id="3bcdfg"></a> ')
+    folded = overview.build(overview.fix_directions(layout.reorder(guide))[0], OPENING, True)
+    assert "the section tags changed" in " ".join(layout.rewrite_problems(guide, folded))
+    assert any("section tags changed" in p for p in layout.rewrite_problems(text, new.replace('<a id="72222b"></a>', "")))
 
 
 # --- the agent's proposal -------------------------------------------------------------------------------------

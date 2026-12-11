@@ -25,6 +25,7 @@ def _tree(tmp_path):
     _lean(root, "TauCetiRoadmap/LocalFieldsPartII/Suggested.lean", "import Mathlib\n")
     _lean(root, "TauCetiRoadmap/Family/Index.lean", "import Mathlib\nimport TauCetiRoadmap.Family.Member.Suggested\n")
     _lean(root, "TauCetiRoadmap/Family/Member/Suggested.lean", "import Mathlib\n")
+    _lean(root, "TauCetiRoadmap/Meta/Suggested.lean", "import Mathlib\npublic meta import TauCetiRoadmap.LocalFieldsPartII.X\n")
     return root
 
 
@@ -34,7 +35,8 @@ def test_consumers_are_the_importers_outside_the_folder(tmp_path):
         "TauCetiRoadmap.ClassFieldTheory.Suggested", "TauCetiRoadmap.MassFormula.Suggested"]
     # the roadmap's own second file, a commented-out import and a roadmap with a longer name are not consumers
     assert gates.consumer_modules(root, "TauCetiRoadmap", "Unrelated") == []
-    assert gates.consumer_modules(root, "TauCetiRoadmap", "LocalFieldsPartII") == ["TauCetiRoadmap.Unrelated.Suggested"]
+    assert gates.consumer_modules(root, "TauCetiRoadmap", "LocalFieldsPartII") == [
+        "TauCetiRoadmap.Meta.Suggested", "TauCetiRoadmap.Unrelated.Suggested"]       # (a `public meta import` too)
 
 
 def test_nested_roadmap_consumers_include_the_family_index(tmp_path):

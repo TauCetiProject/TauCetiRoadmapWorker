@@ -142,15 +142,25 @@ class FakeBoard:
         self.threads.setdefault(number, []).append({"id": 10_000 + len(self.posted), "body": body,
                                                     "user": {"login": "board-bot"}, "author_association": "MEMBER"})
 
-    def set_state(self, job, state: str, comment: str = "", expect: str = "") -> bool:
+    def set_state(self, job, state: str, comment: str = "", expect: str = "", labels=()) -> bool:
         if expect and job.state != expect:
             return False
         self.states.append((job.id, state))
         job.state = state
+        job.labels = [*job.labels, *(label for label in labels if label not in job.labels)]
         return True
 
     def current_state(self, job) -> str:
         return job.state
+
+    def issue(self, number: int) -> dict:
+        """The issue of the job numbered `number` as the job stands (its state label from its state)."""
+        job = next((j for j in self.jobs if j.number == number), None)
+        if job is None:
+            raise GHError(f"GET issues/{number}: HTTP 404")
+        labels = [label for label in job.labels if not label.startswith("state:")] + [f"state:{job.state}"]
+        return {"number": number, "state": "closed" if job.closed else "open",
+                "labels": [{"name": label} for label in labels]}
 
     def update_spec(self, job) -> None:
         self.specs.append((job.id, job.spec()))
@@ -164,7 +174,8 @@ class FakeBoard:
     def close(self, job, comment: str, label: str) -> None:
         self.comment(job.number, comment)
         self.add_label(job, label)
-        job.labels = [*job.labels, label]
+        job.labels = [*job.labels, *([label] if label not in job.labels else [])]
+        job.closed = True
         self.closed = [*getattr(self, "closed", []), job.id]
 
     def reopen(self, job, as_, comment: str) -> None:
@@ -292,6 +303,7 @@ def job_issue(number: int, job_id: str, *states: str, namespace: str = "roadmap-
 class FakeClaims:
     """A claims namespace: every acquire succeeds; `live` keys read as live leases of another worker,
     `leases` as the lease records given."""
+    held_unread = False
 
     def __init__(self, live: tuple[str, ...] = (), leases: dict | None = None, owner: str = "alice/w1",
                  repo: str = "TauCetiProject/tauceti-roadmap-claims"):
@@ -308,7 +320,7 @@ class FakeClaims:
     def reachable(self) -> bool:
         return getattr(self, "readable", True)
 
-    def acquire(self, key: str, ttl: int = claims.JOB_TTL, extra: dict | None = None) -> int:
+    def acquire(self, key: str, ttl: int = claims.JOB_TTL, extra: dict | None = None, longest: int = 0) -> int:
         self.acquired.append(key)
         return claims.ACQUIRED
 

@@ -112,6 +112,10 @@ class GH:
     # CLI from the configuration; None writes unthrottled (tests, dry runs, hosted runs without a state dir).
     throttle = None
     timeout: int = 120
+    # A listing read whole (`gh api --paginate`) is one process however many pages it follows, so the time
+    # of one request does not fit it: the board's listing of every job passed 150 pages and two minutes,
+    # and each run skipped every step that begins with that listing (2026-12-04). It gets a limit of its own.
+    listing_timeout: int = 900
     read_delays: tuple = READ_DELAYS
     sleep: object = time.sleep
     halt_confirm: tuple = HALT_CONFIRM
@@ -171,7 +175,8 @@ class GH:
             self.calls += 1
             try:
                 result = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True,
-                                        timeout=self.timeout, env=env)
+                                        timeout=self.listing_timeout if "--paginate" in args else self.timeout,
+                                        env=env)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 raise GHError(f"gh {' '.join(args[:3])}: {exc}") from exc
             if result.returncode == 0:
@@ -310,25 +315,29 @@ class GH:
         return out.get("data") or {}
 
     def write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
-        """POST/PATCH/PUT/DELETE a REST path with a JSON payload; prints instead in dry-run mode."""
+        """POST/PATCH/PUT/DELETE a REST path with a JSON payload; prints instead in dry-run mode. The fence
+        is asked again after the wait for a write slot: a lease lost meanwhile makes no write."""
         check_fence(self)
         if self.dry_run:
             print(f"[dry-run] {method} {path} {json.dumps(payload or {})[:300]}")
             return None
         if self.throttle is not None:
             self.throttle.wait()
+            check_fence(self)
         out = self._run(["api", "-X", method, path, "--input", "-"], stdin=json.dumps(payload or {}))
         return json.loads(out) if out.strip() else None
 
     def cli_write(self, *args: str) -> str:
         """A `gh` subcommand that writes (for the few operations REST lacks, such as marking a pull
-        request ready or back to draft); printed instead in dry-run mode."""
+        request ready or back to draft); printed instead in dry-run mode. The fence is asked again after
+        the wait for a write slot, as in `write`."""
         check_fence(self)
         if self.dry_run:
             print("[dry-run] gh " + " ".join(args))
             return ""
         if self.throttle is not None:
             self.throttle.wait()
+            check_fence(self)
         return self._run(list(args))
 
     def rate_limit(self, repo: str) -> dict:

@@ -851,6 +851,12 @@ class Fetcher:
                     _, txt, _ = self.keep(data, sources.sniff(data), s.get("fetched_from", ""), sha)
                 out.append(self.readable(sid, label, txt))
                 continue
+            if not file and txt.is_file() and not sources.unreadable(txt):
+                # The bytes were evicted from the cache (they take most of its space, and what was downloaded can
+                # be downloaded again); the extraction of exactly these bytes is still here, and it is what a job
+                # reads. No request: a fresh download need not be byte-identical, and would then be refused.
+                out.append(self.readable(sid, label, txt))
+                continue
             try:
                 if file:
                     data = file.read_bytes()

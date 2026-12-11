@@ -15,6 +15,8 @@ manual_jobs.py, with the same job-id scheme `KIND-NAME~roundN`:
     ERRATA-Name            the mistakes in the roadmap's published sources, read at the locators it cites
     PRREVIEW-Name~k        the k-th AI review of a roadmap folder named Name (its last path component) in an
                            open roadmap pull request (any author)
+    REPORT-Name~k          the k-th roadmap report against the roadmap folder named Name, harvested from the
+                           library by `board sync` (reports.py), triaged by the report lane
 
 Every job issue carries `<namespace label>`, `kind:<kind>` and `state:<state>` labels and a
 machine-readable spec in an HTML comment. The pure functions here (ids, specs, successors,
@@ -25,27 +27,31 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+from .config import STAMP
 from .gh import GH, GHError, GHHalt, GHRateLimited, check_fence
 
-KINDS = ("target", "design", "package", "review", "fix", "port", "redteam", "gate", "errata", "prreview")
+KINDS = ("target", "design", "package", "review", "fix", "port", "redteam", "gate", "errata", "prreview", "report")
 PREFIX = {"target": "TARGET", "design": "DESIGN", "package": "PKG", "review": "REV", "fix": "FIX",
-          "port": "PORT", "redteam": "RT", "gate": "GATE", "errata": "ERRATA", "prreview": "PRREVIEW"}
+          "port": "PORT", "redteam": "RT", "gate": "GATE", "errata": "ERRATA", "prreview": "PRREVIEW",
+          "report": "REPORT"}
 KIND_OF = {v: k for k, v in PREFIX.items()}
 SUBJECTS = {"REV": ("DESIGN", "PKG"), "FIX": ("DESIGN", "PKG", "RT")}
 STATES = ("available", "claimed", "submitted", "done", "blocked", "needs-references")
 # Which work a worker takes first: humans waiting on a PR, then work in flight, then new work.
 KIND_PRIORITY = {"gate": 0, "fix": 1, "prreview": 2, "redteam": 3, "review": 4, "port": 5, "package": 6, "design": 7,
-                 "target": 8, "errata": 9}
+                 "target": 8, "errata": 9, "report": 10}
 TITLE = {"target": "Target", "design": "Design", "package": "Package", "review": "Review", "fix": "Fix",
-         "port": "Port", "redteam": "Red team", "gate": "Gate", "errata": "Errata", "prreview": "PR review"}
+         "port": "Port", "redteam": "Red team", "gate": "Gate", "errata": "Errata", "prreview": "PR review",
+         "report": "Report"}
 
 NAME_RE = r"[A-Z][A-Za-z0-9]*"
 JOB_ID_RE = re.compile(
-    rf"^(?P<prefix>TARGET|DESIGN|PKG|REV|FIX|PORT|RT|GATE|ERRATA|PRREVIEW)-(?:(?P<subject>DESIGN|PKG|RT)-)?"
+    rf"^(?P<prefix>TARGET|DESIGN|PKG|REV|FIX|PORT|RT|GATE|ERRATA|PRREVIEW|REPORT)-(?:(?P<subject>DESIGN|PKG|RT)-)?"
     rf"(?P<name>{NAME_RE})(?:~(?P<round>[1-9]\d*)(?P<pass>[a-z])?)?$")
 DUPLICATE_LABEL = "duplicate"     # a job issue closed as the twin of an older one: no longer a job
 SUPERSEDED_LABEL = "superseded"   # a job closed as done because what it would work on is gone (a moved head)
@@ -95,7 +101,7 @@ def parse_job_id(text: str) -> JobId:
     return JobId(prefix, m["name"], int(m["round"] or 1), subject, pass_)
 
 
-EXPLICIT_ROUNDS = ("RT", "GATE", "PRREVIEW")
+EXPLICIT_ROUNDS = ("RT", "GATE", "PRREVIEW", "REPORT")
 
 
 def format_job_id(jid: JobId) -> str:
@@ -347,7 +353,8 @@ def title_for(job: Job) -> str:
     text = f"[{what}] {job.name}"
     if j.pass_:
         text += f" (round {j.round}, pass {j.pass_})"
-    elif j.round > 1 or job.kind in ("redteam", "gate", "prreview") or (job.kind == "fix" and j.subject == "RT"):
+    elif (j.round > 1 or job.kind in ("redteam", "gate", "prreview", "report")
+          or (job.kind == "fix" and j.subject == "RT")):
         text += f" (round {j.round})"
     return text
 
@@ -389,6 +396,7 @@ class Outcome:
     round_complete: bool = False  # redteam: every pass of this round is done
     report: str = ""         # review on a board pull request: its comments (else read from the board's main)
     head: str = ""           # review on a board pull request: the head reviewed (where the round's repair report is)
+    supplier_gaps: str = ""  # an accepting review or settling fix: "add" when the package was accepted under it
 
 
 def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_rounds: int = 2,
@@ -403,10 +411,16 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
     under `[board] settle_minor`) releases what the accepted design or package releases. Red-team
     pass jobs name
     the agent (`requires_agent`) and, when `[redteam] passes` pins one, the model
-    (`requires_model`) of their pass; they are independent of every author of the package."""
+    (`requires_model`) of their pass; they are independent of every author of the package.
+
+    The mode stamp of an acceptance under `[roadmap] supplier_gaps = "add"` (`outcome.supplier_gaps`)
+    goes into the inputs of the jobs it releases (`config.STAMP`), and from each of them into the next:
+    the red-team passes, their fixes, the port and the red team that follows a port carry the mode the
+    package was accepted in. A fix rewrites the package's files, never a job, so it cannot change it."""
     j = parse_job_id(job.id)
     name = j.name
     models = tuple(redteam_models) + ("",) * (len(redteam_agents) - len(redteam_models))
+    carried = {STAMP: "add"} if job.inputs.get(STAMP) == "add" else {}       # the mode this job was held to
 
     def redteam_round(round_: int, after: list[str], independent_of: list[str], inputs: dict) -> list[Job]:
         return [new_job(rt, after=after, independent_of=independent_of, requires_agent=agent, requires_model=model,
@@ -422,13 +436,14 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
     def accepted_package() -> list[Job]:
         """What an accepted package releases: its red team on its board pull request, else its port."""
         board_pr = outcome.pr or job.inputs.get("board_pr")
+        accepted = {STAMP: "add"} if outcome.supplier_gaps == "add" else {}
         if redteam_rounds < 1 or not board_pr:
             # No red team configured, or a review from before the board pull requests (no PR to red-team on).
-            return [new_job(make_id("port", name), after=[job.id])]
+            return [new_job(make_id("port", name), after=[job.id], inputs=dict(accepted))]
         authors = authors_of_round("PKG", name, j.round)
         return redteam_round(1, [job.id], authors,
                              {"board_pr": board_pr, "operator": outcome.operator or job.inputs.get("operator", ""),
-                              "authors": authors})
+                              "authors": authors, **accepted})
 
     art = artefact_of(job.id)
     if (j.prefix, art) == ("FIX", "PKG") and outcome.verdict == "accepted":
@@ -460,7 +475,7 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
             return []
         if not resume and any(a.startswith("FIX-RT-") for a in job.after):
             return []
-        inputs = {"pr": outcome.pr, "operator": outcome.operator}
+        inputs = {"pr": outcome.pr, "operator": outcome.operator, **carried}
         repair = job.inputs.get("repair", "") if resume > 1 else ""
         if repair:
             inputs.update(previous=list(job.inputs.get("previous", [])), repair=repair)
@@ -475,11 +490,11 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
             return [new_job(make_id("fix", name, j.round, "RT"), after=passes,
                             requires_operator=job.inputs.get("operator", ""),
                             inputs={"pr": job.inputs.get("pr"), "operator": job.inputs.get("operator", ""),
-                                    "reviews": passes})]
+                                    "reviews": passes, **carried})]
         return [new_job(make_id("fix", name, j.round, "RT"), after=passes,
                         requires_operator=job.inputs.get("operator", ""),
                         inputs={"board_pr": job.inputs.get("board_pr"), "operator": job.inputs.get("operator", ""),
-                                "reviews": passes, "authors": job.inputs.get("authors", [])})]
+                                "reviews": passes, "authors": job.inputs.get("authors", []), **carried})]
     if job.kind == "fix" and j.subject == "RT":
         if not job.inputs.get("board_pr") and job.inputs.get("pr"):
             # A red team that began on a roadmap pull request, before the board pull requests.
@@ -487,13 +502,14 @@ def successors(job: Job, outcome: Outcome, *, max_rounds: int = 3, redteam_round
                 return []
             return redteam_round(j.round + 1, [job.id], [make_id("port", name), job.id],
                                  {"pr": job.inputs.get("pr"), "operator": job.inputs.get("operator", ""),
-                                  "previous": job.inputs.get("reviews", []), "repair": job.id})
+                                  "previous": job.inputs.get("reviews", []), "repair": job.id, **carried})
         if j.round >= redteam_rounds:
-            return [new_job(make_id("port", name), after=[job.id])]
+            return [new_job(make_id("port", name), after=[job.id], inputs=dict(carried))]
         authors = list(job.inputs.get("authors", []))
         return redteam_round(j.round + 1, [job.id], authors + [job.id],
                              {"board_pr": job.inputs.get("board_pr"), "operator": job.inputs.get("operator", ""),
-                              "previous": job.inputs.get("reviews", []), "repair": job.id, "authors": authors})
+                              "previous": job.inputs.get("reviews", []), "repair": job.id, "authors": authors,
+                              **carried})
     return []
 
 
@@ -630,11 +646,67 @@ def manifest_path(packages_dir: str, name: str) -> str:
     return f"{package_dir(packages_dir, name)}/sources.toml"
 
 
-def allowed_paths(job: Job, packages_dir: str, order_file: str = "") -> set[str]:
+class Deliverables(set):
+    """A set of paths that also holds every path matching one of its `patterns` (the supplier additions
+    a package carries, whose folders are the suppliers'); a union keeps the patterns of both."""
+
+    def __init__(self, items=(), patterns=()):
+        super().__init__(items)
+        self.patterns = tuple(patterns)
+
+    def __contains__(self, path) -> bool:
+        return set.__contains__(self, path) or any(rx.fullmatch(str(path)) for rx in self.patterns)
+
+    def __or__(self, other):
+        return Deliverables(set(self) | set(other), self.patterns + tuple(getattr(other, "patterns", ())))
+
+    __ror__ = __or__
+
+    def union(self, *others):
+        out = Deliverables(self, self.patterns)
+        for other in others:
+            out = out | other
+        return out
+
+
+def union_paths(sets) -> set[str]:
+    """The union of `allowed_paths` results, keeping the patterns any of them has."""
+    out: set[str] = Deliverables()
+    for s in sets:
+        out = out | s
+    return out if getattr(out, "patterns", ()) else set(out)
+
+
+def writes_package(job: Job) -> bool:
+    """Whether the job writes the package folder itself: the package, its fixes, and a red-team fix on its
+    board pull request (the jobs that may carry supplier additions)."""
+    art = artefact_of(job.id)
+    board_fix = not art and bool(job.inputs.get("board_pr"))
+    return job.kind == "package" or (job.kind == "fix" and (art == "PKG" or board_fix))
+
+
+def addition_paths(packages_dir: str, name: str) -> tuple[str, re.Pattern]:
+    """The record file of a package's supplier additions, and the pattern of the units it adds
+    (`<package>/additions/<slug>.md`, and their declarations, `<slug>.lean`)."""
+    p = package_dir(packages_dir, name)
+    return f"{p}/additions.json", re.compile(rf"{re.escape(p)}/additions/[A-Za-z0-9][\w.-]*\.(?:md|lean)")
+
+
+def allowed_paths(job: Job, packages_dir: str, order_file: str = "", additions: bool = False) -> set[str]:
     """The files a job's submission pull request may add or change on the board's packages tree.
     The sources manifest belongs to every job that works on the roadmap's sources: the target's
     triage, the design, the package, their fixes, and reviews (which record what they fetched to
-    check a locator; the review lane keeps the author's entries intact)."""
+    check a locator; the review lane keeps the author's entries intact). With `additions` (`[roadmap]
+    supplier_gaps = "add"`), a job that writes the package may also write its supplier additions
+    (`addition_paths`)."""
+    found = _allowed_paths(job, packages_dir, order_file)
+    if additions and writes_package(job):
+        record, pattern = addition_paths(packages_dir, job.name)
+        return Deliverables(found | {record}, (pattern,))
+    return found
+
+
+def _allowed_paths(job: Job, packages_dir: str, order_file: str = "") -> set[str]:
     p = package_dir(packages_dir, job.name)
     report = {f"{p}/reports/{job.id}.md"}
     if order_file and (job.kind in ("port", "gate") or (job.kind == "fix" and parse_job_id(job.id).subject == "RT")):
@@ -961,6 +1033,7 @@ def camel_name(text: str) -> str:
 # --- I/O ------------------------------------------------------------------------------------------
 
 SINCE_MARGIN = 300      # seconds an incremental read looks back past the newest change it has seen
+REREAD = 60             # seconds: an issue this run created that a listing does not show yet is read at most this often
 
 
 def since_before(stamp: str, margin: int = SINCE_MARGIN) -> str:
@@ -994,6 +1067,8 @@ class Board:
         self.cfg = cfg
         self.gh = gh or GH()
         self.writer = writer or self.gh
+        if self.writer is not self.gh and getattr(self.writer, "fence", None) is None:
+            self.writer.fence = lambda: check_fence(self.gh)    # (asked again after its own wait for a slot)
         self.refused = 0                    # writes the second identity was refused, made as the operator instead
         self.repo = cfg.repositories.board_repo()
         self.ns = cfg.board.namespace_label
@@ -1001,6 +1076,12 @@ class Board:
         self.reused: dict[str, int] = {}    # job id -> the issue the live board already had at creation
         self.incremental = False            # a batch run (`board intake`, `board sync`) sets it: see `_issues`
         self._seen: dict[int, dict] | None = None    # issue number -> issue, once an incremental run has read them all
+        self._seen_since = ""                        # the newest `updated_at` a listing of the namespace gave
+        self._kinds: dict[tuple[str, str], dict[int, dict]] = {}  # (kind, state) -> number -> issue (`_kind_issues`)
+        self._kind_since: dict[tuple[str, str], str] = {}         # ... -> the newest `updated_at` a listing of it gave
+        self._created: dict[int, tuple[float, dict]] = {}  # issue number -> (`clock` at its last read, the issue
+        #                                                    then): the issues this run created (`_unlisted`)
+        self.clock = time.monotonic
 
     def _write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
         """One of the board's own writes to a job issue: under `writer` when the host has one, else (and
@@ -1056,28 +1137,99 @@ class Board:
         the ETag cache saves nothing: an intake that read the whole listing after every job it
         concluded advanced one pull request every three minutes, and its time limit cut it off with
         most of them unread. With `incremental` set, the first call reads the whole listing and each
-        later one only the issues updated since the newest `updated_at` already seen (GitHub's
-        clock, never this machine's), less a margin for a listing that lags, and merges them in.
-        A long-lived worker leaves it unset: it reads the board rarely, and would hold every issue
-        in memory between reads."""
+        later one only the issues updated since the newest `updated_at` a listing returned (GitHub's
+        clock, never this machine's), less a margin for a listing that lags, and merges them in. An
+        issue this run creates is held at once (`create`) and does not move that point: it is newer
+        than changes the listing has not read yet, and a creation can wait long for a write slot
+        (`throttle`). While no listing has returned an issue, every call reads the whole listing, and
+        it holds each issue the run created that it does not show yet, those created before the
+        first call included (`_unlisted`). A long-lived worker leaves it unset: it reads the board
+        rarely, and would hold every issue in memory between reads."""
         path = f"repos/{self.repo}/issues?labels={self.ns}&state=all&per_page=100"
         if not self.incremental:
             return self.gh.api(path, paginate=True) or []
-        since = since_before(max((i.get("updated_at") or "" for i in (self._seen or {}).values()), default=""))
+        since = since_before(self._seen_since)
         if self._seen is None or not since:
-            self._seen = {int(i["number"]): i for i in self.gh.api(path, paginate=True) or []}
+            listed = self.gh.api(path, paginate=True) or []
+            held = self._seen if self._seen is not None else self._creations({self.ns}, "all")
+            self._seen = self._unlisted(held, {int(i["number"]): i for i in listed}, {self.ns}, "all")
         else:
-            for issue in self.gh.api(f"{path}&since={since}", paginate=True) or []:
+            listed = self.gh.api(f"{path}&since={since}", paginate=True) or []
+            for issue in listed:
                 self._seen[int(issue["number"])] = issue
+        self._seen_since = max([self._seen_since, *(i.get("updated_at") or "" for i in listed)])
         return [self._seen[n] for n in sorted(self._seen, reverse=True)]
+
+    def _creations(self, labels: set[str], issue_state: str) -> dict[int, dict]:
+        """The issues this run created that carry `labels` and are in `issue_state`, as last read."""
+        return {number: issue for number, (_at, issue) in self._created.items()
+                if labels <= {label["name"] for label in issue.get("labels", [])}
+                and issue_state in ("all", issue.get("state"))}
+
+    def _unlisted(self, held: dict[int, dict], listed: dict[int, dict], labels: set[str],
+                  issue_state: str) -> dict[int, dict]:
+        """`listed`, a whole listing, with each issue `held` that it does not return: one this run created
+        that the listing does not show yet (no listing of it has returned an issue so far). Such an issue
+        is kept, as last read, while it carries `labels` and is in `issue_state`. It is read again by its
+        number at most once a listing, and only once `REREAD` seconds have passed since its last read (its
+        creation counts as one); a read that fails keeps it as last read. So a whole listing that lags
+        drops no issue this run made, and its reads grow with the creations it hides, not with their
+        square. Leaving a read for later hides no change longer than the lag does: a listing that does not
+        show an issue lags behind that issue's creation, and the issue as last read is no older than that."""
+        now = self.clock()
+        for number in sorted(set(held) - set(listed)):
+            at, issue = self._created.get(number, (None, held[number]))
+            if at is None or now - at >= REREAD:
+                try:
+                    issue = self.issue(number)
+                except GHError:
+                    pass
+                if number in self._created:
+                    self._created[number] = (now, issue)
+            if labels <= {label["name"] for label in issue.get("labels", [])} and issue_state in (
+                    "all", issue.get("state")):
+                listed[number] = issue
+        return listed
 
     def _kind_issues(self, kind: str, issue_state: str = "all") -> list[dict]:
         """The namespace's issues that carry `kind:<kind>`: from the issues an incremental run holds
-        (brought up to date first), otherwise one listing by that label."""
+        (brought up to date first), otherwise one listing by that label. An incremental run that holds no
+        whole listing of the namespace reads that listing by label once, and then only the issues of the
+        kind updated since, as `_issues` does (open and closed alike, so that an issue closed since leaves
+        a listing of the open ones): a step that reads one kind again and again (the pull-request reviews,
+        once per run that asked for a turn) reads it whole once. The `since` of a listing held counts from
+        the newest change a listing of it returned (`_kind_since`), never from an issue this run created
+        and holds at once (`create`): that issue is newer than changes the listing has not read yet. While
+        no listing of it has returned an issue, each call reads it whole and holds each issue of the kind the
+        run created that the listing does not show yet, those created before its first call included
+        (`_unlisted`).
+        Every `board` command sets `incremental` (`cli.board_cmd`). An issue whose kind or namespace label is
+        taken off during the run is not returned by a listing filtered by that label, and stays held until
+        the run ends."""
         if self._seen is not None and issue_state == "all":
             return [i for i in self._issues() if f"kind:{kind}" in {label["name"] for label in i.get("labels", [])}]
-        return self.gh.api(f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state={issue_state}&per_page=100",
-                           paginate=True) or []
+        path = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state={issue_state}&per_page=100"
+        if not self.incremental:
+            return self.gh.api(path, paginate=True) or []
+        held = self._kinds.get((kind, issue_state))
+        since = since_before(self._kind_since.get((kind, issue_state), ""))
+        if held is None or not since:
+            listed = self.gh.api(path, paginate=True) or []
+            labels = {self.ns, f"kind:{kind}"}
+            held = self._kinds[(kind, issue_state)] = self._unlisted(
+                held if held is not None else self._creations(labels, issue_state),
+                {int(i["number"]): i for i in listed}, labels, issue_state)
+        else:
+            changed = f"repos/{self.repo}/issues?labels={self.ns},kind:{kind}&state=all&per_page=100&since={since}"
+            listed = self.gh.api(changed, paginate=True) or []
+            for issue in listed:
+                if issue_state in ("all", issue.get("state")):
+                    held[int(issue["number"])] = issue
+                else:
+                    held.pop(int(issue["number"]), None)
+        newest = max((i.get("updated_at") or "" for i in listed), default="")
+        self._kind_since[(kind, issue_state)] = max(newest, self._kind_since.get((kind, issue_state), ""))
+        return [held[n] for n in sorted(held, reverse=True)]
 
     def all_jobs(self) -> list[Job]:
         return [j for j in (self._job_from_issue(i) for i in self._issues() if not i.get("pull_request")) if j]
@@ -1125,9 +1277,18 @@ class Board:
         number = int(created["number"]) if created else 0
         if number:
             self.made[title_key(payload["title"])] = job.number = number
+            if created.get("updated_at"):
+                self._created[number] = (self.clock(), created)     # (for the listings read whole later)
             if self._seen is not None and created.get("updated_at"):
                 self._seen[number] = created     # held at once: the next listing may not show it yet
+            for (kind, issue_state), held in self._kinds.items():
+                if kind == job.kind and created.get("updated_at") and issue_state in ("all", created.get("state")):
+                    held[number] = created       # (likewise in a listing by kind held)
         return number
+
+    def issue(self, number: int) -> dict:
+        """The issue as GitHub holds it now, read by its number (a listing may lag a change)."""
+        return self.gh.api(f"repos/{self.repo}/issues/{number}") or {}
 
     def current_state(self, job: Job) -> str:
         """The job's state as its issue carries it now: a listing read earlier in the run may lag a
@@ -1152,7 +1313,8 @@ class Board:
                 groups.setdefault(title_key(job.title), []).append(job)
         return [sorted(g, key=lambda j: j.number) for g in groups.values() if len(g) > 1]
 
-    def set_state(self, job: Job, state: str, comment: str = "", expect: str = "") -> bool:
+    def set_state(self, job: Job, state: str, comment: str = "", expect: str = "",
+                  labels: tuple[str, ...] = ()) -> bool:
         """Make `state:<state>` the issue's only state label, whatever it carried before. The new
         label goes on first, so a failure part-way never leaves a job without a state (and out of
         every listing). Then every other `state:` label is removed: those on the issue now, as the
@@ -1160,16 +1322,17 @@ class Board:
         (another worker, `board sync` or a human may have added one since). A removal that fails
         leaves two labels, which `board sync` repairs. With `expect`, the move is conditional: the
         issue's labels are read again just before the write, and nothing is written unless
-        `state:<expect>` is the only state label they carry. Returns whether the state was written."""
+        `state:<expect>` is the only state label they carry. `labels`: added in the same write as the
+        state (`intake.supersede`'s `superseded`). Returns whether the state was written."""
         if state not in STATES:
             raise ValueError(state)
         if expect:
-            labels = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
-            if state_labels(labels) != [expect]:
+            carried = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
+            if state_labels(carried) != [expect]:
                 return False
         new = f"state:{state}"
         current = label_names(self._write("POST", f"repos/{self.repo}/issues/{job.number}/labels",
-                                            {"labels": [new]}))
+                                            {"labels": [new, *labels]}))
         if current is None:
             try:
                 current = label_names(self.gh.api(f"repos/{self.repo}/issues/{job.number}/labels")) or []
@@ -1181,7 +1344,7 @@ class Board:
                     self._write("DELETE", f"repos/{self.repo}/issues/{job.number}/labels/{quote(label, safe=':')}")
                 except GHError:
                     pass
-        job.labels = [label for label in (current or job.labels) if not label.startswith("state:")] + [new]
+        job.labels = [label for label in (current or [*job.labels, *labels]) if not label.startswith("state:")] + [new]
         if comment:
             self.comment(job.number, comment)
         job.state = state
@@ -1250,6 +1413,7 @@ class Board:
         except GHError:
             pass
         self._write("PATCH", f"repos/{self.repo}/issues/{job.number}", {"state": "closed"})
+        job.closed = True
 
     def reopen(self, job: Job, as_: Job, comment: str) -> None:
         """A job the board closed as `superseded` runs after all: its issue is open again and

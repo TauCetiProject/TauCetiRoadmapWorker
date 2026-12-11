@@ -91,7 +91,7 @@ dispatch = true
 dispatch_workflow = "board.yml"
 human_first = true
 priority = ["GATE", "PORT", "FIX-RT", "PRREVIEW", "RT", "FIX-PKG", "REV-PKG", "PKG", "FIX-DESIGN", "REV-DESIGN",
-            "DESIGN", "TARGET", "ERRATA"]
+            "DESIGN", "TARGET", "REPORT", "ERRATA"]
 # `board sync` reads the open roadmap pull requests (each with its reviews, issue comments and inline
 # comments) and the verdicts of finished pull-request reviews by GraphQL, this many pull requests per
 # query, from GraphQL's own hourly budget rather than four REST requests per pull request. A pull
@@ -117,6 +117,20 @@ pr_label = "roadmap-worker"
 open_as_draft = true
 # Roadmaps already on main that open pull requests extend: suppliers for everyone, never consumers.
 main_extended = []
+# What a roadmap does with a statement its supplier (a roadmap of the repository) does not state:
+# "contract" declares a supplier gap (`gap:<slug>`, a `What <Supplier> must provide` line), which the
+# intake announces and a review may accept conditionally; "add" leaves no gap: the same pull request
+# adds the statement to the supplier as a new section at the end of one of its layers or groups, purely
+# additively (the next id there, or one past ids the supplier's README mentions; any lines inside the
+# supplier's own lists, its suppliers, a layer's Dependencies, its downstream consumers and its
+# references, which the review reads and its brief quotes; no old line changed but by growing at its end
+# inside those lists, a heading never; no gap and no HTML comment in what it adds, and no code fence or raw
+# HTML block left open over old text; no other file of the supplier's folder changed), or states it in
+# the roadmap itself when it is special to it. Under "add" the gate counts every gap a pull request
+# introduces (`gaps`), takes a supplier addition outside the folder as no outside-folder hit and builds
+# the supplier's file, and no review accepts conditionally. Switch only when every worker runs a build
+# with these rules (its start line in rounds.log names its build). See docs/OPERATORS.md.
+supplier_gaps = "contract"
 
 [gates]
 # Targeted build of one roadmap module, run in the port worktree. {module} expands to
@@ -130,8 +144,9 @@ elaborate = "lake env lean {file}"
 # Suggested.lean states the roadmap's headline theorems and does not develop: at most this many
 # lines (there is no minimum).
 max_lean_lines = 5000
-# Reject `import Mathlib.<submodule>`: the Mathlib import is the single line `import Mathlib`.
-forbid_mathlib_subimports = true
+# (`forbid_mathlib_subimports` is accepted and not read: Suggested.lean imports the Mathlib modules it
+# needs, `import Mathlib.<Module>`, rather than all of Mathlib, and the Tau Ceti modules it uses; a bare
+# `import Mathlib` is a note about form, never a failure.)
 # Project-specific regular expressions that must not match README.md or Suggested.lean (for
 # example anchors of results the project has decided no roadmap may target). Empty by default.
 forbidden_patterns = []
@@ -242,12 +257,13 @@ comment_reviewers = []
 # by any author, nested roadmaps (TauCetiRoadmap/<Family>/<Name>/) included; changes under Completed/
 # and progress reports (PROGRESS.md, STATUS.md, metadata) are not reviewed. When enabled, `board sync`
 # files a PRREVIEW-<Leaf>~k job for each roadmap folder and pull-request head not reviewed yet (at
-# most `per_run` jobs per run, oldest pull request first, every folder of one pull request before the
-# next; none while a review of that folder or a gate round of that pull request is open); a review
-# worker posts its verdict as a comment on the pull request and records it on the board. A pull
-# request carries `label` exactly while an AI review of its current head accepts every one of its
-# roadmap folders. A human still approves and merges. The operators' tokens need write access to the
-# content repository for the comment and the label.
+# most `per_run` jobs per run, the pull requests whose rounds are due first, the most recently pushed
+# first, every folder of one pull request before the next; none while a review of that folder or a
+# gate round of that pull request is open); a review worker posts its verdict as a comment on the
+# pull request and records it on the board. A pull request carries `label` exactly while an AI review
+# of its current head accepts every one of its roadmap folders (with `label_waits_for_checks`, below, and
+# nothing of it is still to be reviewed). A human still approves and merges. The
+# operators' tokens need write access to the content repository for the comment and the label.
 enabled = false
 label = "ai-found-no-errors"
 # The label `roadmaps dependency-labels` keeps when it is given no `--label`: on an open roadmap pull
@@ -267,10 +283,20 @@ per_run = 3
 # read (they changed since, or the review predates the check of the text against the change: its
 # verdict records no digest of the text) gets one incremental check round of that text against its
 # folder's change: at most `text_per_run` of the `per_run` jobs a
-# run, after the other rounds, pull requests that wait for nothing first (no `dependency_label`, else
+# run (with `label_waits_for_checks`, at least one beyond `per_run` when the other rounds took it all),
+# after the other rounds, pull requests that wait for nothing first (no `dependency_label`, else
 # no open pull request their description names), then by how deep the open pull requests they wait for
 # go, `awaiting-review` before the rest, non-drafts before drafts, oldest first. 0: none.
 text_per_run = 10
+# `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request does
+# not get it, and loses it with `approval_label`, while a review round of it is under way or one of its
+# roadmap folders is due such a check of the text. Only a `board sync` run that can write the content
+# repository's labels puts it on (no review lane does): where no such run exists, set it false. Not for a
+# head a human has approved, `operator_prs`, or `text_per_run` or `per_run` 0. Before setting it false, or
+# installing a build without it: set `text_per_run = 0` for the labelling host's sync and keep it so until
+# a run of it prints no `... wait for their review rounds: ...` line and no `not added` line
+# (docs/OPERATORS.md). false: the label follows the acceptance alone, and a review lane labels as before.
+label_waits_for_checks = true
 # Passes before the final review: the first rounds of a roadmap folder of a pull request the pool repairs run
 # on `pre_model` (family `pre_agent`), each ending with its repair, and never decide the label. When a pass
 # leaves the head where it was, or after `pre_passes` of them, the final review follows on the lane's review
@@ -303,6 +329,12 @@ small_change_lines = 150
 # every other file of the folder unchanged; the `layout` command) holds the same files as before: the
 # acceptance of the earlier head carries, however many lines moved. On by default.
 # carry_layout = true
+# Section tags understood: a folder whose whole change against the merge base is anchors of section tags
+# added to its README's units is not reviewed (when no round of the present head names it and the pull
+# request changes nothing outside its folders); with carry_layout an acceptance carries across such a
+# change; and the overlap report takes such a head as no revision. Each costs reads: a README per such
+# folder and a merge base per head, cached by commit. Off by default: none of the three runs.
+# tags_only = true
 # Authors whose pull requests' reviews are taken after every other job, and their exceptions.
 # late_authors = []
 # late_except = []
@@ -331,6 +363,34 @@ repair_merges_base = true
 # finding and accepts no head with one; every push gate (and `tauceti-roadmap gate`) runs the scan as
 # it runs the other Lean scans. false = the count stays 0.
 statement_hygiene = true
+
+[reports]
+# Roadmap reports (OPERATORS.md, "Roadmap reports"): with this on, `board sync` searches the commits of the
+# library's main (where pull requests merged on GitHub and on Forgejo land, each with its description) for
+# a `tauceti-roadmap-report:v1` marker and files a REPORT job for each report the board does not have yet.
+# A person answers each job and closes it.
+enabled = false
+# The library on GitHub (empty: `[repositories] library`).
+library = ""
+# Commits of main made this many days back (by committer date) are read again on every run. A merge-queue
+# commit is dated when the queue made it, a little before it lands; three days cover that.
+lookback_days = 3
+# REPORT jobs filed per run; the rest are filed by later runs.
+per_run = 5
+# The label of the library's collecting issues (empty: none). A worker whose round opened no pull request
+# comments its report (the same `### Roadmap report` section and marker) on the open issue carrying it;
+# only people with triage rights can label an issue. `board sync` reads the comments updated within
+# `lookback_days` of every issue with the label (at most 5: one, or two or three while a full issue is
+# rotated out), from these author associations only; such a job says it is unreviewed.
+collecting_label = ""
+collecting_associations = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]
+# The library's Forgejo instance (https base URL; empty: not read) and its repository there (empty: the
+# same OWNER/NAME). Its issues carrying `collecting_label` are read the same way, without a token. Forgejo
+# reports no author association: every account's comment counts, which relies on the instance's
+# registration being closed (re-check that); list logins here to count only theirs.
+forgejo = ""
+forgejo_repository = ""
+forgejo_logins = []
 
 [sources]
 # Hosts that are refused outright (pirate mirrors). The sandbox proxy refuses them as well, through
@@ -417,6 +477,8 @@ claude_hook = true
 # How the gate lane tells a review from a reply on the content repository's pull requests.
 # A comment counts as a review when it comes from someone else, or when one of these markers
 # appears in its first 60 characters. A reply must never name a marker in its first 40 characters.
+# A comment of the author's side that opens with an attribution line (`*🤖 Written by Claude*`,
+# `Drafted with ...`, `Posted for ... by ...`) is read from the text after that line.
 review_markers = ["ChatGPT", "GPT-", "Astra", "🤖", ":robot:", "AI-assisted", "Deep re-review", "Deep review"]
 # Logins whose APPROVED review at the current head clears both labels (the human merger).
 approvers = []

@@ -244,8 +244,9 @@ def for_job(ctx: Context, job: Job, paused: dict[str, dt.datetime] | None = None
     leaves a job that needs another model; one pinned with `--agent` only lets the lane pick it. A
     family in `paused` (a usage limit, until when) is left until then."""
     cfg = ctx.cfg
-    if no_review(cfg, job):       # the operator's own choice, before anything the job names
-        return None, "this host takes no review of this author's pull requests"
+    refused = no_review_reason(cfg, job)       # the operator's own choice, before anything the job names
+    if refused:
+        return None, refused
     agent = ctx.agent if ctx.agent_fixed else (job.requires_agent or cfg.lane_agent(job.kind)[0])
     if job.requires_agent and job.requires_agent != agent:
         return None, f"needs agent {job.requires_agent}"
@@ -271,20 +272,30 @@ def for_job(ctx: Context, job: Job, paused: dict[str, dt.datetime] | None = None
     return dataclasses.replace(ctx, agent=agent, model=model), ""
 
 
-def no_review(cfg, job: Job) -> bool:
-    """Whether a job is a review of a pull request by one of this host's `[worker] no_review_authors` that
-    its `no_review_except` does not name: no worker of the host takes it."""
+def no_review_reason(cfg, job: Job) -> str:
+    """Why no worker of this host takes a job, or '': it is a review of a pull request that the host's
+    `[worker] no_review_prs` names, or of one by one of its `no_review_authors` that its
+    `no_review_except` does not name."""
     own = getattr(cfg, "worker", None)
-    authors = {str(a).lower() for a in getattr(own, "no_review_authors", None) or []}
-    if job.kind != "prreview" or not authors:
-        return False
+    if job.kind != "prreview":
+        return ""
     try:
         number = int(job.inputs.get("pr") or 0)
     except (TypeError, ValueError):
         number = 0
-    if number in {int(n) for n in getattr(own, "no_review_except", None) or []}:
-        return False
-    return str(job.inputs.get("owner") or "").lower() in authors
+    if number and number in {int(n) for n in getattr(own, "no_review_prs", None) or []}:
+        return "this host takes no review of this pull request"
+    authors = {str(a).lower() for a in getattr(own, "no_review_authors", None) or []}
+    if not authors or number in {int(n) for n in getattr(own, "no_review_except", None) or []}:
+        return ""
+    if str(job.inputs.get("owner") or "").lower() in authors:
+        return "this host takes no review of this author's pull requests"
+    return ""
+
+
+def no_review(cfg, job: Job) -> bool:
+    """Whether no worker of this host takes a job (see `no_review_reason`)."""
+    return bool(no_review_reason(cfg, job))
 
 
 def author_model(cfg, job: Job) -> str:
@@ -499,9 +510,10 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
             continue
         key = claims.job_key(ctx.cfg.project.name, job.id)
         ttl = ctx.cfg.claims.job_ttl_seconds
-        status = ctx.claims.acquire(key, ttl) if ctx.claims and not ctx.dry_run else claims.ERROR
+        status = take_job_lease(ctx.claims, key, ttl) if ctx.claims and not ctx.dry_run else claims.ERROR
         if status == claims.HELD:
-            log(f"skip {job.id}: another worker holds it")
+            log(f"skip {job.id}: " + ("its lease could not be read" if ctx.claims.held_unread
+                                      else "another worker holds it"))
             continue
         if status == claims.ERROR and ctx.claims and not ctx.dry_run:
             log(f"{job.id}: the lease could not be registered; proceeding unclaimed (fail-open)"
@@ -509,6 +521,21 @@ def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", ord
         return run_job(ctx, job, lane, key, log, held=status == claims.ACQUIRED)
     return LaneResult("", "idle", "no eligible job" + (f" ({waiting} left to the workers that have them first)"
                                                        if waiting else ""))
+
+
+def take_job_lease(lock: claims.Claims, key: str, ttl: int) -> int:
+    """This worker's acquisition of a job's lease (`claims.Claims.acquire`). A lease of the job that cannot
+    be read is held until the host has seen it unread for longer than the longest lease a holder of a job
+    key takes (`job_bound`), counted from the host's first sight of it, which outlives a restart
+    (`claims.Claims._sights`). The heartbeat of a run that goes on unclaimed waits as long (`run_job`)."""
+    return lock.acquire(key, ttl, longest=job_bound(ttl))
+
+
+def job_bound(ttl: int) -> int:
+    """The longest lease a holder of a job key takes: a worker's (`ttl`) or a `reviewing` comment's
+    (`boardpr.COMMENT_CLAIM_TTL`)."""
+    from .boardpr import COMMENT_CLAIM_TTL
+    return max(ttl, COMMENT_CLAIM_TTL)
 
 
 class NotAvailable(Exception):
@@ -545,7 +572,8 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
         log(f"start {job.id} ({lane.__class__.__name__}, {ctx.agent} {ctx.model})")
         prune_job_dirs(ctx, log, keep=(job.id,))
         ttl, every = ctx.cfg.claims.job_ttl_seconds, ctx.cfg.claims.renew_seconds
-        with claims.Heartbeat(None if ctx.dry_run else ctx.claims, key, ttl, every, held=held, gh=ctx.gh, log=log):
+        with claims.Heartbeat(None if ctx.dry_run else ctx.claims, key, ttl, every, held=held, gh=ctx.gh, log=log,
+                              longest=job_bound(ttl)):
             result = lane.run(job, ctx)
         result.agent = result.agent or ctx.agent
     except NotAvailable as exc:

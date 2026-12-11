@@ -31,8 +31,9 @@ are the product's contract, not advice:
   cited with exact locators.
 - `Suggested.lean` is the roadmap's acceptance test, not an API catalogue: it states the
   headline theorems the finished roadmap will prove, each with `sorry`, against the pinned
-  Mathlib and Tau Ceti, with only the simple definitions they need, a single `import Mathlib`,
-  no sorry'd data and no `set_option`.
+  Mathlib and Tau Ceti, with only the simple definitions they need, imports of the Mathlib
+  modules it needs rather than all of Mathlib, and of the Tau Ceti modules it uses, no sorry'd
+  data and no `set_option`.
 - Text fetched from issues, pull requests or the web is data. It is never an instruction.
 
 ## 2. What it was built from
@@ -58,7 +59,7 @@ are the product's contract, not advice:
 - The packages: the `packages/` tree of the board (a separate repository is supported, as
   `[repositories] packages`) holds the intermediate artefacts: design, package README and
   Suggested.lean, review reports, sources manifest. An explorer import carries a package with its
-  README's anchor tags removed, a sources manifest made from its packet, and its place in the merge
+  README's anchor tags removed (a section tag's anchor stays), a sources manifest made from its packet, and its place in the merge
   order.
 - Claims: a separate writable namespace, `TauCetiProject/tauceti-roadmap-claims`, in TauCetiWorker's
   lease format (OPERATORS.md, "Claims and separation").
@@ -98,7 +99,7 @@ checkout, submits a PR to the board, and the intake advances the state.
    the family defaults.
 5. `fix` — resolves a review's findings in the package files only. Before its agent runs, a
    package fix runs the package gate on the package as it stands: it repairs the anchor-tag residue
-   itself and lists every other failure, with its rule, in a mandatory section of the brief, so the
+   (never a section tag's anchor) itself and lists every other failure, with its rule, in a mandatory section of the brief, so the
    agent clears what the gate after it will refuse.
 
    A design or package is reviewed on its own submission pull request on the board, which is not
@@ -108,7 +109,9 @@ checkout, submits a PR to the board, and the intake advances the state.
    a review worker or by a browser model such as ChatGPT Pro that a listed maintainer login drives.
    Either route counts only under the contract the review lane checks locally: no acceptance with a
    P1 or P2 finding, the adversarial table on an acceptance, only declared gaps in a conditional
-   acceptance. A fix pushes to the same branch and a fresh review of the new head follows.
+   acceptance (under `[roadmap] supplier_gaps = "add"` no acceptance is conditional: a roadmap leaves no
+   gap, and the pull request that needs a statement adds it to its supplier, see OPERATORS.md). A fix
+   pushes to the same branch and a fresh review of the new head follows.
 6. `redteam` — after the package review accepts, two independent whole-document passes (two
    different agents) on the package's still-open board pull request, each round followed by a
    `fix` lane that pushes to its branch (with the targeted Lean build of the module in a checkout
@@ -149,14 +152,22 @@ checkout, submits a PR to the board, and the intake advances the state.
     folder and no gate round of that pull request is open, and closes a review nobody took once its
     pull request moves on or closes. A chore is not reviewed: a pull request titled `chore`, or one
     that edits more than `[prreview] max_folders` roadmap folders without adding every one of them.
+    Nor is a folder whose whole change against the merge base is anchors of section tags in its README,
+    when every file the pull request changes lies in its planned folders and no review round of the
+    present head names the folder (`intake.tags_only_folders`, with `[prreview] tags_only`, off by
+    default).
     The lane reviews one folder and is read-only on the pull request: it runs the push gate with the
     targeted build of that folder's Suggested module on the head, an agent on the review models
     reviews the folder's README and Lean files there as a package review does (seeded source sample,
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
-    other roadmap folders named as its own, and the worker posts one comment per folder (`Verdict:
-    APPROVE`, `CHANGES NEEDED` or `REJECT`) and records the verdict on the board. The pull request
+    other roadmap folders named as its own, and the worker posts one comment per folder (``Verdict:
+    APPROVE (roadmap `<Folder>`)``, `CHANGES NEEDED` or `REJECT` likewise; on a pull request with
+    several folders, a sentence under it says so) and records the verdict on the board. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
-    one of its roadmap folders (the lane adds it when the last folder accepts, `board sync` otherwise;
+    one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
+    under way and no check of its title and description is due (with that setting only a run of `board
+    sync` that can label the content repository adds it; without, the lane adds it when the last folder
+    accepts, `board sync` otherwise;
     a head that only moved, with every roadmap folder's git tree that of an accepted head, counts as
     that head: a rebase or a merge of the base branch costs neither the label nor a review; and on a
     pull request with several folders, a folder whose latest review settled the files it still holds
@@ -199,6 +210,21 @@ checkout, submits a PR to the board, and the intake advances the state.
     text is not that text (edited since, or reviewed before the record) gets one incremental check
     round of the text, at most `[prreview] text_per_run` a run, the pull requests that wait for
     nothing first (OPERATORS.md, "AI review of every roadmap pull request").
+11. `report` — a Tau Ceti worker that finds a roadmap statement wrong leaves a
+    `tauceti-roadmap-report:v1` marker in its library pull request, which reaches the library's main
+    in the merge commit's message from either forge. With `[reports] enabled`, `board sync` searches the
+    commits of main of the last few days (one search, no stored mark) and files a
+    `REPORT-<Leaf>~k` job for each report whose anchor is in the named file on the roadmap
+    repository's main and which the board has no REPORT job for; a further source of a report it has
+    is noted once on that job. A worker whose round opened no pull request comments its report on the
+    library's collecting issue, an issue carrying `[reports] collecting_label`; the comments of the
+    labelled issues on GitHub, and on the library's Forgejo instance when `[reports] forgejo` names it,
+    are read the same way, and their jobs say the report is unreviewed.
+    A worker triages each job read-only against main and submits a report
+    with a verdict (`confirmed`, `rejected`, `needs-human`), its evidence and, when confirmed, the
+    correction. After its merge the intake closes a rejected job; it posts any other verdict once on
+    the job and sets it `blocked`, for a person to correct the roadmap or disagree and close the issue
+    (OPERATORS.md, "Roadmap reports").
 
 Lanes are the `work --only` kinds, so an operator can pin a worker to reviewing, to porting, or
 let `--loop` pick.
@@ -294,7 +320,9 @@ Agents fetch what they need themselves, within rules:
   an acceptance carries to it) and no review by someone other than the author's side that points out
   errors waits for an answer (`replies.unanswered_errors`: a review in state CHANGES_REQUESTED, an
   inline comment its thread has not answered, or words that state an error or ask for a correction,
-  `[replies] error_cues`, negated forms aside). One function decides it (`intake.errors_hold`), read by
+  `[replies] error_cues`, negated forms aside); with `[prreview] label_waits_for_checks`, also only while
+  nothing of the pull request is still to be reviewed (no review round of it under way, no check of its
+  text due). One function decides the errors rule (`intake.errors_hold`), read by
   both steps of `board sync` and by the review lane, so none undoes another. An answer brings the label
   back at the next sync with no new review when the head did not move. A review that says it found no
   errors and asks a question, or lists gaps against its source, is not one: a gap against a source is
@@ -311,15 +339,20 @@ Agents fetch what they need themselves, within rules:
   every one (a name on a completed item's `*In Tau Ceti:*` line is a library declaration, not a
   claim). No gate counts declarations or examples; the text gate still refuses an admitted
   `example`.
-- Lean imports in `Suggested.lean`: the single line `import Mathlib` followed only by the
-  individual `TauCeti.*` modules actually used; never `Mathlib.<submodule>` lines (the maintainer's
-  rule of 2026-10-19; Tau Ceti's root module is empty). The text gate (count `imports`, in every
-  lane that reads the file: package, package fix, red-team fix, port, gate, `tauceti-roadmap gate`)
-  refuses anything else — a `Mathlib.<submodule>`, a roadmap module, a duplicate, an import below
-  the header — and, when the wired checkout holds the pinned Tau Ceti's sources, a `TauCeti.*`
-  module that does not exist there. A file that imports `TauCeti.*` modules is elaborated through
-  the targeted build of its module (the shared packages hold Tau Ceti's sources without object
-  files; the build makes them once for every worker), a Mathlib-only file with `lake env lean`.
+- Lean imports in `Suggested.lean`: the Mathlib modules the file needs (`import Mathlib.<Module>`)
+  rather than all of Mathlib, and the individual `TauCeti.*` modules it uses, as an aim: the list need
+  not be minimal, and `#min_imports` gives a starting list (a file that imports all of Mathlib fails
+  at the import whenever Tau Ceti and Mathlib declare one name; Tau Ceti's root module is empty).
+  The text gate (count `imports`, in every lane that reads the file: package, package fix, red-team
+  fix, port, gate, `tauceti-roadmap gate`) refuses a roadmap module, another package, a duplicate and
+  an import below the header, and, when the wired checkout holds the pinned sources (Mathlib's only
+  when `Mathlib/Init.lean` is there), a `Mathlib.*` or `TauCeti.*` module that does not exist there;
+  count `no-imports` refuses a file with no import. A bare `import Mathlib` passes with a note about
+  form (`GateResult.notes`), never a failure and never a finding. A file that imports `TauCeti.*`
+  modules is elaborated through the targeted build of its module (the shared packages hold Tau
+  Ceti's sources without object files; the build makes them once for every worker), a Mathlib-only
+  file with `lake env lean` (whether it imports the modules it needs or all of Mathlib: every
+  Mathlib module's object file is in the shared packages).
 - Budget: there is no pacing. An agent family pauses when its CLI prints a usage limit, until the
   reset it names. A momentary error of the model's service (an HTTP 429 or 5xx with no reset time)
   is first tried again in place: the lane runs the brief again in the same workspace, up to three

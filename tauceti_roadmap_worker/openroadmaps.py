@@ -37,10 +37,12 @@ import os
 import re
 import subprocess
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from . import gitops
+from . import gitops, sectiontags
+from .gh import GHError
 
 
 def git(cwd, *args: str, check: bool = True) -> str:
@@ -55,15 +57,25 @@ FILES = ("README.md", "Suggested.lean")
 # must not stop every fetch.
 MISSING_HEAD = re.compile(r"couldn't find remote ref refs/pull/(\d+)/head")
 
+NODE = """number title isDraft headRefOid reviewDecision author { login }
+              labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+              commits(last: 1) { nodes { commit { oid committedDate } } }
+              files(first: 100) { totalCount nodes { path changeType } }"""
 QUERY = """query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { number title isDraft headRefOid reviewDecision author { login } labels(first: 50) { nodes { name } }
-              files(first: 100) { totalCount nodes { path changeType } } }
+      nodes { """ + NODE + """ }
     }
   }
 }"""
+
+
+def by_number(numbers) -> str:
+    """One GraphQL query for the pull requests `numbers`, each with the fields of the listing (`QUERY`)
+    and its state (`inventory`'s `numbers`)."""
+    fields = " ".join(f"p{int(n)}: pullRequest(number: {int(n)}) {{ state {NODE} }}" for n in numbers)
+    return f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
 
 
 def home(state: Path) -> Path:
@@ -143,27 +155,66 @@ def changed_files(gh, repo: str, pr: dict) -> list[dict]:
     return out
 
 
+def label_names(gh, repo: str, pr: dict) -> list[str]:
+    """Every label of a listed pull request: the listing's first page, and, when it has more, all of them
+    from the REST listing of its labels (`issues/N/labels`, every page; rare). When that read fails the
+    first page stands: a review label among those left out is then found added by the pull request's own
+    read under the reviews lock, which gives every label, and the pull request is left to the next run
+    (`intake.sync_pr_reviews`)."""
+    labels = pr.get("labels") or {}
+    names = [x.get("name", "") for x in labels.get("nodes") or [] if isinstance(x, dict)]
+    if not (labels.get("pageInfo") or {}).get("hasNextPage"):
+        return names
+    try:
+        every = gh.api(f"repos/{repo}/issues/{pr['number']}/labels?per_page=100", paginate=True) or []
+    except GHError:
+        return names
+    return [x.get("name", "") for x in every if isinstance(x, dict)]
+
+
+def head_date(pr: dict) -> str:
+    """The committer date of a listed pull request's head commit (ISO 8601 in UTC, as GitHub gives it),
+    which a push of a new commit, a rebase or a merge of the base branch sets: when the head was made.
+    '' when the listing does not give it for that head."""
+    nodes = [n for n in ((pr.get("commits") or {}).get("nodes") or []) if isinstance(n, dict)]
+    commit = (nodes[-1].get("commit") or {}) if nodes else {}
+    return str(commit.get("committedDate") or "") if commit.get("oid") == pr.get("headRefOid") else ""
+
+
 def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip=(),
-              aggregates: list[dict] | None = None) -> list[dict]:
+              aggregates: list[dict] | None = None, numbers=None) -> list[dict]:
     """The repository's open pull requests that touch a roadmap folder: number, title, author, head,
-    draft, labels, the roadmap folders they touch (`roadmap_folders`), and every changed file with
-    how it changes (`changed_files`). With `any_file`, also those whose only changes under `dirs` are
-    other files (an extra Lean file of a roadmap).
+    the date of the head commit (`pushed`, `head_date`), draft, labels, the roadmap folders they touch
+    (`roadmap_folders`), and every changed file with how it changes (`changed_files`). With `any_file`,
+    also those whose only changes under `dirs` are other files (an extra Lean file of a roadmap).
     `skip`: pull request numbers that are left out (`[prreview] aggregate_prs`: an aggregate
     carries folders its members are reviewed in, and is nobody's roadmap pull request). When the list
     `aggregates` is given, the entry of each of them that touches a roadmap folder is appended to it
     instead (the same entry, with `aggregate: True`), so that what it carries can be found and read.
 
-    One GraphQL request per 50 open pull requests, each with its labels and first 100 changed files.
+    One GraphQL request per 50 open pull requests, each with its labels, its last commit and first 100
+    changed files.
     The change of a file is a field of the file nodes the request lists anyway, so it costs nothing:
     GitHub prices a request by the nodes its connections may return, not by their fields (about one
     point of the 5,000 an hour per page). A pull request with more than 100 changed files costs one
-    REST read more."""
+    REST read more, and one with more than 50 labels another (`label_names`: its labels are all read).
+
+    `numbers`: those pull requests alone, read by number (`by_number`, one request per 50), the open
+    ones among them as the listing would give them."""
     owner, name = repo.split("/", 1)
     out, after, skipped = [], None, {int(n) for n in skip}
+    wanted = sorted({int(n) for n in numbers}) if numbers is not None else None
     while True:
-        data = gh.graphql(QUERY, owner=owner, name=name, after=after)
-        page = ((data.get("repository") or {}).get("pullRequests") or {})
+        if wanted is not None:
+            nodes = []
+            for i in range(0, len(wanted), 50):
+                found = gh.graphql(by_number(wanted[i:i + 50]), owner=owner, name=name).get("repository") or {}
+                nodes += [found[f"p{n}"] for n in wanted[i:i + 50]
+                          if isinstance(found.get(f"p{n}"), dict) and found[f"p{n}"].get("state") == "OPEN"]
+            page = {"nodes": nodes}
+        else:
+            data = gh.graphql(QUERY, owner=owner, name=name, after=after)
+            page = ((data.get("repository") or {}).get("pullRequests") or {})
         for pr in page.get("nodes") or []:
             aggregate = pr.get("number") in skipped
             if aggregate and aggregates is None:
@@ -174,11 +225,11 @@ def inventory(gh, repo: str, dirs: tuple[str, ...], any_file: bool = False, skip
             under = any_file and any(p.startswith(d.rstrip("/") + "/") for p in paths for d in dirs)
             if folders or under:
                 entry = {"pr": pr["number"], "title": pr.get("title", ""), "head": pr.get("headRefOid", ""),
+                         "pushed": head_date(pr),
                          "author": (pr.get("author") or {}).get("login", ""), "draft": bool(pr.get("isDraft")),
                          # a human has approved it: the board files nothing that could push to it
                          "approved": pr.get("reviewDecision") == "APPROVED",
-                         "labels": [x.get("name", "") for x in ((pr.get("labels") or {}).get("nodes") or [])
-                                    if isinstance(x, dict)],
+                         "labels": label_names(gh, repo, pr),
                          "roadmaps": list(folders), "folders": folders, "files": files}
                 if aggregate:
                     aggregates.append({**entry, "aggregate": True})
@@ -269,6 +320,7 @@ def refresh(gh, cfg, *, force: bool = False, now: dt.datetime | None = None, any
     with _lock(state):
         current = load(state)
         if not force and current.get("repo") == repo and age(current, now) < max_age:
+            current["tags_only"] = bool(cfg.prreview.tags_only)
             return current
         # GitHub first: nothing is cloned when it cannot be read
         aggregates: list[dict] = []
@@ -308,7 +360,9 @@ def refresh(gh, cfg, *, force: bool = False, now: dt.datetime | None = None, any
         index = {"at": (now or dt.datetime.now(dt.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"), "repo": repo, "branch": branch,
                  "main": git(mirror(state), "rev-parse", _main_ref(branch)).strip(), "dirs": list(dirs),
                  "main_roadmaps": sorted(on_main), "main_folders": on_main, "prs": prs,
-                 "unfetched": sorted(unfetched)}
+                 "unfetched": sorted(unfetched),
+                 # `[prreview] tags_only` as it was when the index was built (`overlaps._changes` reads it)
+                 "tags_only": bool(cfg.prreview.tags_only)}
         if aggregates:
             index["aggregates"] = aggregates
         tmp = index_path(state).with_suffix(".tmp")
@@ -427,6 +481,9 @@ MIN_NAME = 8      # shorter CamelCase words before a section sign are source key
 NOT_ROADMAPS = {"TauCeti", "TauCetiRoadmap", "Mathlib", "GitHub", "LeanSearch", "MathOverflow", "ArXiv", "Loogle"}
 CITE_TAIL = (r",?\s+(?:§§?\s?(?P<sec>[0-9A-Za-z](?:[\w.]*[0-9A-Za-z])?)|Layers?\s+(?P<layer>\d+)"
              r"|(?P<pre>[A-Z]{1,3}\d+(?:\.[0-9A-Za-z]+)+))")
+# What every match of CITE_TAIL contains (a section sign, "Layer", or an id such as A1.2): a line without it
+# cites no id, and need not be searched with a `cite_pattern` of hundreds of names.
+CITE_HINT = re.compile(r"§|Layer|[A-Z]\d+\.[0-9A-Za-z]")
 LEAN_NAME = re.compile(r"`(@?[A-Za-z_][\w'!?₀-₉]*(?:\.[A-Za-z_][\w'!?₀-₉]*)+)`")
 TOKEN = re.compile(r"[A-Za-z_][\w'!?₀-₉ₐ-ₜ]*")
 ADDITIVE = (("add", "mul"), ("Add", "Mul"), ("zero", "one"), ("Zero", "One"), ("neg", "inv"), ("Neg", "Inv"),
@@ -469,6 +526,24 @@ def present(text: str, token: str, layer: bool = False) -> bool:
 FOREIGN = re.compile(CAMEL + r",?\s*$")      # text ending in a roadmap name: what follows is its id
 
 
+@lru_cache(maxsize=2048)
+def _id_pattern(token: str, layer: bool) -> re.Pattern:
+    """An id where `defined` looks for it: after "Layer" for a layer, else not inside another id."""
+    return re.compile((r"\bLayers?\s+" + re.escape(token) + r"(?!\d)") if layer else
+                      (r"(?<![\w.])" + re.escape(token) + r"(?![\w])"))
+
+
+def _lines_with(text: str, needle: str):
+    """(start, end) of each line of `text` that contains `needle`, in order. One README is asked about every
+    id its citations name, and a line without the id cannot define it: the text is searched, not split."""
+    i = text.find(needle)
+    while i >= 0:
+        start, end = text.rfind("\n", 0, i) + 1, text.find("\n", i)
+        end = len(text) if end < 0 else end
+        yield start, end
+        i = text.find(needle, end + 1)
+
+
 def defined(text: str, token: str, layer: bool = False) -> bool:
     """The id is defined in the roadmap, not only mentioned: it occurs in a heading or a bold label (a
     bullet's too), anywhere in it (`### 1.3 Theta`, `### 1.1 Spinors (G1.1)`, `- **B1.2**`, `## Layer
@@ -476,9 +551,9 @@ def defined(text: str, token: str, layer: bool = False) -> bool:
     it is item N of the numbered list under its parent id. Stricter than `present`, which another
     roadmap's equal number cited in the text satisfies: two versions of one README are compared by
     this."""
-    tok = re.compile((r"\bLayers?\s+" + re.escape(token) + r"(?!\d)") if layer else
-                     (r"(?<![\w.])" + re.escape(token) + r"(?![\w])"))
-    for line in text.split("\n"):
+    tok = _id_pattern(token, layer)
+    for start, end in _lines_with(text, token):
+        line = text[start:end]
         if not line.lstrip().startswith(("#", "**", "- **", "* **")):
             continue
         if any(not FOREIGN.search(line[:m.start()].rstrip("§ ")) for m in tok.finditer(line)):
@@ -487,19 +562,26 @@ def defined(text: str, token: str, layer: bool = False) -> bool:
     return not layer and bool(parent and last.isdigit()) and _enumerated(text, parent, int(last))
 
 
+NUMBERED = re.compile(r"\s*\d+\.\s")
+
+
 def _enumerated(text: str, parent: str, n: int) -> bool:
     """Whether the section headed by `parent` (a heading or bold label naming it) has at least n
     numbered items before the next heading."""
-    lines = text.split("\n")
     tok = re.compile(r"(?<![\w.])§?\s?" + re.escape(parent) + r"(?![\w])")
-    for i, line in enumerate(lines):
+    for start, end in _lines_with(text, parent):
+        line = text[start:end]
         if line.lstrip().startswith(("#", "**")) and tok.search(line):
-            items = 0
-            for following in lines[i + 1:]:
+            items, at = 0, end + 1
+            while at <= len(text):                  # the lines after it
+                stop = text.find("\n", at)
+                stop = len(text) if stop < 0 else stop
+                following = text[at:stop]
                 if following.startswith("#"):
                     break
-                if re.match(r"\s*\d+\.\s", following):
+                if NUMBERED.match(following):
                     items += 1
+                at = stop + 1
             if items >= n:
                 return True
     return False
@@ -507,7 +589,9 @@ def _enumerated(text: str, parent: str, n: int) -> bool:
 
 def citation_problems(state: Path, index: dict, readme: str, own: str = "") -> list[str]:
     """`<line>: <citation>: <why>` for each cross-roadmap citation of `readme` found nowhere (a roadmap
-    only an aggregate carries is found, at the aggregate's head)."""
+    only an aggregate carries is found, at the aggregate's head). `readme` and the cited texts are read
+    without their section tags (`sectiontags.strip_tags`): the line numbers are the file's."""
+    readme = sectiontags.strip_tags(readme or "")
     known = _carried(index) | {n for p in index.get("aggregates", []) for n in p["roadmaps"]}
     cite = cite_pattern(known)
     unknown = re.compile(r"(?<![\w./])(" + CAMEL + r")" + CITE_TAIL)
@@ -529,7 +613,8 @@ def citation_problems(state: Path, index: dict, readme: str, own: str = "") -> l
                 continue
             seen.add((name, token))
             if name not in texts:
-                texts[name] = [(label, read(state, index, ref, name)) for label, ref in sources_for(index, name)]
+                texts[name] = [(label, sectiontags.strip_tags(read(state, index, ref, name) or ""))
+                               for label, ref in sources_for(index, name)]
             where = texts[name]
             if any(present(text, token, layer=layer) for _label, text in where):
                 continue

@@ -40,10 +40,12 @@ import base64
 import datetime as dt
 import json
 import re
+import time
 import tomllib
 
 from . import board, claims, depgraph, explorer, prompts, prreviews, sources
 from .board import Job, Outcome
+from .config import STAMP, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
 from .gh import GHError, check_fence
 
 NEEDS_REVIEW = "needs-review"
@@ -54,6 +56,14 @@ COMMENT_CLAIM_TTL = 4 * 3600   # a `reviewing` comment holds the review this lon
 
 def now() -> dt.datetime:
     return dt.datetime.now(dt.UTC)
+
+
+def written(comment: dict) -> float | None:
+    """When a comment was written (its `created_at`, epoch seconds), or None when it does not say."""
+    try:
+        return dt.datetime.fromisoformat(str(comment.get("created_at") or "")).timestamp()
+    except ValueError:
+        return None
 
 
 def repo(ctx) -> str:
@@ -97,6 +107,9 @@ def brief(ctx, job: Job, pr: dict) -> str:
     design = j.subject == "DESIGN" or job.kind == "design"
     names = ("design/README.md", "design/plan.json", "sources.toml") if design else \
         ("README.md", "Suggested.lean", "metadata.toml", "sources.toml")
+    mode = "contract" if design else web_mode(ctx, job, pkg, head)
+    if mode == "add":
+        names += web_addition_files(ctx, pkg, head)
     files = "\n".join(f"- {raw(ctx, head, f'{pkg}/{n}')}" for n in names)
     head_line = (prreviews.redteam_head(j.round, j.pass_ or "a", "<agent>", head) if job.kind == "redteam"
                  else prreviews.review_head("<agent>", head))
@@ -108,8 +121,66 @@ def brief(ctx, job: Job, pr: dict) -> str:
               "CONTENT_REPO": cfg.repositories.content, "ACTIVE_DIR": cfg.roadmap.active_dir,
               "COMPLETED_DIR": cfg.roadmap.completed_dir, "MAX_LEAN_LINES": str(cfg.gates.max_lean_lines),
               "KIND": "red-team pass" if job.kind == "redteam" else "review", "GAPS": web_gaps(ctx, pkg, head),
-              "SIGN": web_signing(ctx, job)}
-    return prompts.render("review-web", values) + f"\n<!-- {BRIEF_MARK} {json.dumps({'job': job.id})} -->\n"
+              "SIGN": web_signing(ctx, job), "PACKAGE": pkg}
+    if design:
+        mode = gap_mode(cfg)
+    return (prompts.render("review-web", values, mode=mode)
+            + f"\n<!-- {BRIEF_MARK} {json.dumps({'job': job.id, **stamp(mode)})} -->\n")
+
+
+def web_mode(ctx, job: Job, pkg: str, head: str) -> str:
+    """The `[roadmap] supplier_gaps` mode a comment review of a package follows: the configuration's, except
+    that a red-team pass follows the mode the package was accepted in, which its acceptance stamped on the
+    jobs it released (`config.held_mode` of the pass's inputs, `lanes.base.accepted_mode`)."""
+    if job.kind == "redteam":
+        return held_mode(ctx.cfg, job.inputs)
+    return gap_mode(ctx.cfg)
+
+
+def comment_mode(ctx, comments: list[dict], comment: dict, parsed) -> str:
+    """The mode a review comment was written in: the stamp of its worker's marker, else that of the brief
+    pinned on the pull request (`brief_mode`)."""
+    return stamped(parsed.worker) if parsed.worker else brief_mode(ctx, comments, comment)
+
+
+def acceptance_mode(ctx, reviews) -> str:
+    """The mode an acceptance by the comment reviews `reviews` is made in: "add" when the configuration is
+    "add" and every accepting review was written in it (`Parsed.mode`); "contract" otherwise, so that a
+    review written from a brief under "contract" accepts the package under "contract"."""
+    return "add" if adds_to_suppliers(ctx.cfg) and reviews and all(p.mode == "add" for _c, p in reviews) \
+        else "contract"
+
+
+def brief_mode(ctx, comments: list[dict], review: dict) -> str:
+    """The mode of the brief a comment review without a worker's marker was written from: the stamp of the
+    brief pinned on the pull request (`BRIEF_MARK`), "contract" when it has none or was rewritten after the
+    review was posted (the review read an earlier text)."""
+    for c in comments:
+        body = c.get("body") or ""
+        if BRIEF_MARK in body and (c.get("user") or {}).get("login") in (ctx.cfg.board.bot_logins + [ctx.operator]):
+            m = re.search(re.escape(BRIEF_MARK) + r" (\{.*?\}) -->", body)
+            try:
+                data = json.loads(m.group(1)) if m else {}
+            except ValueError:
+                data = {}
+            posted, rewritten = str(review.get("created_at") or ""), str(c.get("updated_at") or "")
+            return "contract" if posted and rewritten and rewritten > posted else stamped(data)
+    return "contract"
+
+
+def web_addition_files(ctx, pkg: str, head: str) -> tuple[str, ...]:
+    """Under `[roadmap] supplier_gaps = "add"`: the package's record of its supplier additions and the units it
+    adds to other roadmaps (`additions/<slug>.md`), for the brief's list of files; none without a record."""
+    from . import additions
+    try:
+        data = json.loads(ctx.gh.raw_file(repo(ctx), f"{pkg}/{additions.RECORDS}", head))
+    except (GHError, ValueError):
+        return ()
+    items = data.get("additions") if isinstance(data, dict) else None
+    own = pkg.rsplit("/", 1)[-1]
+    slugs = [str(r.get("slug")) for r in items or [] if isinstance(r, dict) and r.get("slug") and r.get("supplier")
+             and str(r.get("supplier")).rsplit("/", 1)[-1] != own and additions.SLUG.fullmatch(str(r.get("slug")))]
+    return (additions.RECORDS, *(f"{additions.FOLDER}/{slug}.md" for slug in slugs))
 
 
 def web_signing(ctx, job: Job) -> str:
@@ -132,6 +203,54 @@ def web_gaps(ctx, pkg: str, head: str) -> str:
     except (GHError, ValueError):
         return "none declared (no readable design/plan.json at this head)"
     return gaps_listing(plan if isinstance(plan, dict) else {})
+
+
+def web_citing_units(ctx, job: Job, head: str) -> list | None:
+    """Under `[roadmap] supplier_gaps = "add"`: the sections of the package at `head` that it adds or changes
+    against the roadmap on the content repository's main (all of them for a new roadmap) and whose
+    `*Needs:*` cites another roadmap (`additions.citing_units`), for the contract of a comment review of a
+    package; none for a design, or when the package's README cannot be read; None when the roadmaps on main
+    cannot be listed (`main_names`): which names are roadmaps is then not known, and the next scan decides."""
+    from . import additions
+    if board.parse_job_id(job.id).subject == "DESIGN" or job.kind == "design":
+        return []
+    pkg = board.package_dir(ctx.cfg.board.packages_dir, job.name)
+    try:
+        new = ctx.gh.raw_file(repo(ctx), f"{pkg}/README.md", head)
+    except GHError:
+        return []
+    try:
+        old = ctx.gh.raw_file(ctx.cfg.repositories.content, f"{ctx.cfg.roadmap.active_dir}/{job.name}/README.md",
+                              ctx.cfg.project.branch)
+    except GHError:
+        old = None
+    names = main_names(ctx)
+    if names is None:
+        return None
+    return additions.citing_units(old, new, job.name, names)
+
+
+MAIN_NAMES_SECONDS = 3600         # how long the board keeps its list of the roadmaps on the content repository's main
+
+
+def main_names(ctx) -> set[str] | None:
+    """The roadmaps on the content repository's main (`intake.main_roadmaps`: one tree read), kept on the
+    context for `MAIN_NAMES_SECONDS`, for the table of supplier citations a comment review owes (a name that
+    is none, a source's label, owes no row); None when it cannot be read (a comment review that would owe the
+    table is then left to the next scan, never judged on a guess)."""
+    kept = getattr(ctx, "main_names_kept", None)
+    if kept and time.monotonic() - kept[0] < MAIN_NAMES_SECONDS:
+        return kept[1]
+    from .intake import main_roadmaps
+    try:
+        names = main_roadmaps(ctx) or None
+    except GHError:
+        return None
+    try:
+        ctx.main_names_kept = (time.monotonic(), names)
+    except AttributeError:
+        pass
+    return names
 
 
 def declared_gaps(ctx, name: str, head: str) -> set[str] | None:
@@ -237,17 +356,30 @@ def independent(ctx, login: str, parsed: prreviews.Parsed, job: Job, jobs: list[
     return all(claims.independent(mode, reviewer, claims.authorship(r)) for rs in records.values() for r in rs)
 
 
-def claim(ctx, job: Job, login: str, agent: str, shared) -> str:
+def claim(ctx, job: Job, login: str, agent: str, shared, asked: float | None = None) -> str | None:
     """A `reviewing` comment from a listed login takes an available review job (a lease under that
-    login, held as long as an author record)."""
+    login, held as long as an author record). None when the job's lease could not be read: the comment
+    is tried again at the next scan, and takes the job once the host has seen that lease unread for longer
+    than the longest lease a holder of a job takes (`claims.Claims.acquire`, which keeps the first sight
+    for every call). `asked`: when the comment was written (epoch seconds; None: not known). A comment
+    older than the claim it would take lives (`COMMENT_CLAIM_TTL`) that waited for such a lease (the host
+    keeps a first sight of it) claims nothing: a line says so, and the comment is handled."""
     if job.state != "available":
         return ""
     if shared:
         holder = claims.Claims(repo=shared.repo, gitdir=shared.gitdir, owner=f"{login}/comment", operator=login,
-                               project=shared.project, dry_run=shared.dry_run)
-        if holder.acquire(claims.job_key(ctx.cfg.project.name, job.id), COMMENT_CLAIM_TTL,
-                          extra={"agent": agent or "browser"}) == claims.HELD:
-            return ""
+                               project=shared.project, dry_run=shared.dry_run, clock=getattr(shared, "clock", None),
+                               steady=getattr(shared, "steady", None), boot=getattr(shared, "boot", None),
+                               unread=getattr(shared, "unread", {}))
+        key = claims.job_key(ctx.cfg.project.name, job.id)
+        late = (f"{job.id}: claim by {login} not taken: it waited for a lease that could not be read longer than "
+                f"a comment's claim lives ({COMMENT_CLAIM_TTL // 3600} h)"
+                if asked is not None and now().timestamp() - asked > COMMENT_CLAIM_TTL else "")
+        if late and holder.sighted(key):
+            return late
+        if holder.acquire(key, COMMENT_CLAIM_TTL, extra={"agent": agent or "browser"},
+                          longest=max(COMMENT_CLAIM_TTL, ctx.cfg.claims.job_ttl_seconds)) == claims.HELD:
+            return (late or None) if holder.held_unread else ""
     ctx.board.set_state(job, "claimed", f"Claimed for `{job.id}` by `{login}` ({agent or 'browser'}), by a comment on "
                                         f"#{job.inputs.get('board_pr')}.")
     return f"{job.id} claimed by {login}"
@@ -284,7 +416,10 @@ def reviews_for(ctx, job: Job, comments: list[dict], head: str, jobs: list[Job],
             continue        # it answered an earlier round
         if parsed.kind == "claim":
             if cid not in handled and (login in ctx.cfg.review.comment_reviewers):
-                done = claim(ctx, job, login, parsed.agent, shared)
+                done = claim(ctx, job, login, parsed.agent, shared, written(c))
+                if done is None:
+                    out.append(f"{job.id}: claim by {login} waits (its lease could not be read); tried again")
+                    continue
                 if done:
                     out.append(done)
                 handled.add(cid)
@@ -306,7 +441,14 @@ def reviews_for(ctx, job: Job, comments: list[dict], head: str, jobs: list[Job],
             declared = declared_gaps(ctx, job.name, head) if parsed.conditional else set()
             if declared is None:
                 continue
-            problems = prreviews.contract_problems(parsed, job, declared)
+            # A review written from a brief rendered under "contract" (no mode stamp) is held to "contract".
+            mode = parsed.mode = comment_mode(ctx, comments, c, parsed)
+            adding = adds_to_suppliers(ctx.cfg) and mode == "add"
+            cites = web_citing_units(ctx, job, head) if adding else []
+            if cites is None:
+                continue                        # the roadmaps on main could not be listed: the next scan decides
+            problems = prreviews.contract_problems(parsed, job, declared, adding=adding, cites=cites,
+                                                   body=c.get("body") or "")
             if problems:
                 refused = f"Not counted for `{job.id}`: `{login}`'s {parsed.kind}: " + "; ".join(problems) + "."
         if refused:
@@ -348,9 +490,11 @@ def merge_problems(ctx, number: int, pr: dict, jobs: list[Job]) -> list[str]:
     sub = board.decode_submission(pr.get("body") or "") or {}
     od = board.order_file(ctx.cfg)
     writers = authors_of(number, sub.get("job", ""), jobs)
-    allowed = set().union(*(board.allowed_paths(j, ctx.cfg.board.packages_dir, od) for j in writers), set())
+    adding = adds_to_suppliers(ctx.cfg)
+    allowed = board.union_paths(board.allowed_paths(j, ctx.cfg.board.packages_dir, od, adding) for j in writers)
     if not allowed:
-        allowed = {f for j in jobs_of(number, jobs) for f in board.allowed_paths(j, ctx.cfg.board.packages_dir, od)}
+        allowed = board.union_paths(board.allowed_paths(j, ctx.cfg.board.packages_dir, od, adding)
+                                    for j in jobs_of(number, jobs))
     allowed |= imported_files(ctx, pr)
     # A pull request that carries a package (no job of the design stage wrote it) changes plan.json in its gaps only.
     gaps_only = bool(writers) and all(board.gaps_only(j) for j in writers)
@@ -528,15 +672,18 @@ def after_verdict(ctx, job: Job, verdict: str, reviews, number: int, pr: dict, j
     who = ", ".join(f"`{(c.get('user') or {}).get('login', '?')}` ({p.agent})" for c, p in reviews)
     job.inputs.pop("merge_pending", None)
     finish_job(ctx, job, f"Intake: {verdict} on #{number} by {who}.")
+    accepts_package = job.kind == "review" and verdict == "accepted" and j.subject != "DESIGN"
+    mode = acceptance_mode(ctx, reviews) if accepts_package else "contract"
     outcome = Outcome(verdict=verdict, pr=number if open_pr else 0, operator=pr["user"]["login"],
-                      report=report_text(reviews), head=pr["head"]["sha"])
+                      report=report_text(reviews), head=pr["head"]["sha"],
+                      supplier_gaps="add" if mode == "add" else "")
     if job.kind == "review" and verdict == "accepted" and j.subject == "DESIGN":
         from .intake import announce_gaps
         design = next((x for x in jobs if x.id == board.make_id("design", job.name)), None)
         if design:
             announce_gaps(ctx, design, jobs)
     elif job.kind == "review" and verdict == "accepted":
-        job.inputs["accepted_review"] = verdict_record(job, reviews, "accepted")   # written when the PR merges
+        job.inputs["accepted_review"] = verdict_record(job, reviews, "accepted", mode)   # written when the PR merges
         ctx.board.update_spec(job)
         from .intake import announce_package_gaps
         package = next((x for x in jobs if x.id == board.make_id("package", job.name)), job)
@@ -544,7 +691,9 @@ def after_verdict(ctx, job: Job, verdict: str, reviews, number: int, pr: dict, j
     return f"#{number}: {job.id} {verdict}; " + advance_on(ctx, job, outcome, jobs, number, pr)
 
 
-def verdict_record(job: Job, reviews, status: str) -> dict:
+def verdict_record(job: Job, reviews, status: str, mode: str = "contract") -> dict:
+    """The verdict file of a review concluded by comment reviews, with the mode stamp of an acceptance made
+    under "add" (`mode`, `acceptance_mode`)."""
     record = {"status": status, "reviewer": f"independent-review-{job.id}", "date": now().date().isoformat(),
               "findings": sum(len(p.findings) for _c, p in reviews), "blocking": sum(p.blocking for _c, p in reviews),
               "notes": "comment review on the board pull request by " + ", ".join(
@@ -552,7 +701,7 @@ def verdict_record(job: Job, reviews, status: str) -> dict:
     conditional = sorted({g for _c, p in reviews for g in p.conditional})
     if conditional and status == "accepted":
         record["conditional_gaps"] = conditional
-    return record
+    return {**record, **stamp(mode)}
 
 
 def conclude_pass(ctx, job: Job, reviews, number: int, pr: dict, jobs: list[Job], yes: bool) -> str:
@@ -734,16 +883,19 @@ def settled_words(settled: dict) -> dict:
             "what": "design" if board.parse_job_id(settled["review"]).subject == "DESIGN" else "package"}
 
 
-def settled_record(review: Job, settled: dict) -> dict:
+def settled_record(review: Job, settled: dict, mode: str = "contract") -> dict:
     """The accepting verdict record of a review that ended with its repair (`minor_settled`): no
-    finding stands, and `settled` says which repair ended it, between which heads."""
+    finding stands, and `settled` says which repair ended it, between which heads; with the mode stamp of
+    an acceptance made under "add" (`mode`: the configuration's, which the repair ran in)."""
     return {"status": "accepted", "reviewer": f"independent-review-{review.id}", "date": now().date().isoformat(),
-            "findings": 0, "blocking": 0, "settled": dict(settled), "notes": MINOR_RECORD.format(**settled_words(settled))}
+            "findings": 0, "blocking": 0, "settled": dict(settled),
+            "notes": MINOR_RECORD.format(**settled_words(settled)), **stamp(mode)}
 
 
-def settled_outcome(settled: dict | None, number: int, pr: dict) -> Outcome:
-    """What a pushed fix tells `board.successors`: an acceptance when it settled its review."""
-    return Outcome(verdict="accepted", pr=number, operator=pr["user"]["login"]) if settled else Outcome()
+def settled_outcome(settled: dict | None, number: int, pr: dict, mode: str = "contract") -> Outcome:
+    """What a pushed fix tells `board.successors`: an acceptance when it settled its review, made in `mode`."""
+    return (Outcome(verdict="accepted", pr=number, operator=pr["user"]["login"],
+                    supplier_gaps="add" if mode == "add" else "") if settled else Outcome())
 
 
 def accept_settled(ctx, settled: dict, number: int, jobs: list[Job]) -> None:
@@ -754,7 +906,7 @@ def accept_settled(ctx, settled: dict, number: int, jobs: list[Job]) -> None:
     review = next((j for j in jobs if j.id == settled["review"]), None)
     if review is None or review.inputs.get("accepted_review"):
         return
-    review.inputs["accepted_review"] = settled_record(review, settled)
+    review.inputs["accepted_review"] = settled_record(review, settled, gap_mode(ctx.cfg))
     ctx.board.update_spec(review)
     from .intake import announce_package_gaps
     package = next((x for x in jobs if x.id == board.make_id("package", review.name)), review)
@@ -806,7 +958,7 @@ def settle_untaken(ctx, job: Job, number: int, pr: dict, jobs: list[Job], yes: b
     if not settled:
         return ""
     nxt = board.inherit_origin(fix, board.successors(
-        fix, settled_outcome(settled, number, pr), max_rounds=ctx.cfg.board.max_rounds,
+        fix, settled_outcome(settled, number, pr, gap_mode(ctx.cfg)), max_rounds=ctx.cfg.board.max_rounds,
         redteam_rounds=ctx.cfg.redteam.rounds, redteam_agents=tuple(p.agent for p in ctx.cfg.redteam.passes),
         redteam_models=tuple(p.model for p in ctx.cfg.redteam.passes)))
     if not nxt or any(x.kind != "redteam" for x in nxt):
@@ -849,7 +1001,7 @@ def fix_pushed(ctx, fix: Job, number: int, pr: dict, jobs: list[Job], yes: bool,
     if settled and board.parse_job_id(fix.id).subject == "DESIGN":
         return design_settled(ctx, fix, settled, number, pr, jobs, comments)
     nxt = board.inherit_origin(fix, board.successors(
-        fix, settled_outcome(settled, number, pr), max_rounds=ctx.cfg.board.max_rounds,
+        fix, settled_outcome(settled, number, pr, gap_mode(ctx.cfg)), max_rounds=ctx.cfg.board.max_rounds,
         redteam_rounds=ctx.cfg.redteam.rounds, redteam_agents=tuple(p.agent for p in ctx.cfg.redteam.passes),
         redteam_models=tuple(p.model for p in ctx.cfg.redteam.passes)))
     if settled:
@@ -951,6 +1103,7 @@ def accepted_reviews(ctx, job: Job, comments: list[dict], shared, ids: list[int]
         parsed = prreviews.parse(c.get("body") or "")
         if not parsed or parsed.kind != "review":
             continue
+        parsed.mode = comment_mode(ctx, comments, c, parsed)
         if ids is not None:
             if int(c.get("id") or 0) in ids:
                 found.append((c, parsed))
@@ -970,8 +1123,8 @@ def owned_changes(ctx, number: int, old: str, new: str, jobs: list[Job], sub_job
     except GHError:
         return None
     od = board.order_file(ctx.cfg)
-    owned = set().union(*(board.allowed_paths(j, ctx.cfg.board.packages_dir, od)
-                          for j in authors_of(number, sub_job, jobs)), set()) | imported_files(ctx, pr or {})
+    owned = board.union_paths(board.allowed_paths(j, ctx.cfg.board.packages_dir, od, adds_to_suppliers(ctx.cfg))
+                              for j in authors_of(number, sub_job, jobs)) | imported_files(ctx, pr or {})
     return sorted(f["filename"] for f in compared.get("files", [])
                   if f.get("filename") in owned and not f["filename"].endswith("/sources.toml"))
 
@@ -1051,7 +1204,9 @@ def merged_by_hand(ctx, open_numbers: set[int], jobs: list[Job], shared, yes: bo
                     finish_job(ctx, author, f"Intake: #{number} was merged on GitHub.")
             pkg = board.package_dir(ctx.cfg.board.packages_dir, job.name)
             verdict = f"{pkg}/design/review.json" if board.parse_job_id(job.id).subject == "DESIGN" else f"{pkg}/review.json"
-            put_file(ctx, verdict, json.dumps({"review": verdict_record(job, reviews, "accepted")}, indent=1) + "\n",
+            mode = acceptance_mode(ctx, reviews) if board.parse_job_id(job.id).subject != "DESIGN" else "contract"
+            record = verdict_record(job, reviews, "accepted", mode)
+            put_file(ctx, verdict, json.dumps({"review": record}, indent=1) + "\n",
                      f"Board: verdict of #{number}")
             if board.parse_job_id(job.id).subject != "DESIGN":
                 job.inputs.pop("board_pr", None)     # no open pull request to red-team: the port and its red team follow
@@ -1146,6 +1301,8 @@ def new_port(name: str, first: Job, round_: int) -> Job:
     inputs = {"redteam_round": round_}
     if round_ > 1:
         inputs.update(previous=list(first.inputs.get("previous", [])), repair=first.inputs.get("repair", ""))
+    if first.inputs.get(STAMP) == "add":
+        inputs[STAMP] = "add"          # the mode the package was accepted in (`board.successors`)
     [port] = board.inherit_origin(first, [board.new_job(board.make_id("port", name), after=list(first.after),
                                                          inputs=inputs)])
     return port

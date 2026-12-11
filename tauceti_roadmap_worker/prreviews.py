@@ -23,10 +23,12 @@ and `## Not verifiable` sections.
 The AI review of a roadmap pull request on the content repository (`render_pr_review`) has the
 posted layout (`render_posted`): first line `🤖 AI review (<agent>, <model>) of <sha40>` (an incremental
 re-review adds ` (incremental re-review since <sha7>)`), its verdict `APPROVE`, `CHANGES NEEDED` or
-`REJECT`, the head and folder reviewed, a `**Summary.**`, the findings (F01…), small corrections
-(C01…) and format notes (N01…) apart, the questions, one collapsed block of what was checked, and
-its own marker (`tauceti-roadmap-prreview`). Only findings decide a verdict; nothing reads a small
-correction or a format note as one. Comments posted before this layout are read too (`read_posted`).
+`REJECT` with the roadmap it is about (`pr_verdict_line`; on a pull request with several roadmap
+folders, a sentence under it says so), the head and folder reviewed, a `**Summary.**`, the findings
+(F01…), small corrections (C01…) and format notes (N01…) apart, the questions, one collapsed block of
+what was checked, and its own marker (`tauceti-roadmap-prreview`). Only findings decide a verdict;
+nothing reads a small correction or a format note as one. Comments posted before this layout are read
+too (`read_posted`).
 A comment whose first line is `reviewing` (optionally `reviewing (<agent>)`) claims the open review.
 Only the shapes are read; everything else in a comment is data. This module is the pure part:
 parsing, the contract a review or pass is held to whichever route it came by (`contract_problems`),
@@ -40,7 +42,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import claims, gates
-from .board import Job
+from .board import NAME_RE, Job
 
 MARK = "tauceti-roadmap-review"
 MARK_RE = re.compile(r"<!--\s*" + MARK + r"\s*(\{.*?\})\s*-->", re.DOTALL)
@@ -77,6 +79,7 @@ class Parsed:
     worker: dict = field(default_factory=dict)                      # the posting worker's marker, if any
     conditional: list[str] = field(default_factory=list)            # gaps an acceptance is conditional on
     evidence: int = 0                                               # rows of its adversarial tables
+    mode: str = "contract"          # the `[roadmap] supplier_gaps` mode it was written in, once the board read it
 
     @property
     def blocking(self) -> int:
@@ -228,7 +231,8 @@ EVIDENCE = ("the report has no adversarial table with computed values: an accept
             "on each side, result, change), one row per statement, with the values")
 
 
-def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None) -> list[str]:
+def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None, *, adding: bool = False,
+                      cites: list | None = None, body: str = "") -> list[str]:
     """Why a review or red-team pass does not count for `job` ([] when it does): the contract the
     review and red-team lanes hold a worker's report to, which the board applies to every comment,
     whichever route it came by, and a lane to the comment it is about to post.
@@ -242,7 +246,11 @@ def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None
     (`claims.family`), and one that requires a model, a pass whose worker marker names that model.
     A comment without a marker is trusted only from a listed login or the board's bot
     (`boardpr.trusted`): the name it signs with (`chatgpt`, `claude`, ...) is that login's
-    attestation of the family that ran, and its model is not checked."""
+    attestation of the family that ran, and its model is not checked.
+
+    `adding` (`[roadmap] supplier_gaps = "add"`): no acceptance is conditional on gaps, and when `cites`
+    lists the changed sections that cite another roadmap (`additions.citing_units`), the comment `body`
+    carries the table of supplier citations, with a row for each citation (`additions.table_problems`)."""
     problems = []
     unrated = [f for f, severity in parsed.findings if not severity]
     if unrated:
@@ -255,9 +263,15 @@ def contract_problems(parsed: Parsed, job: Job, declared: set[str] | None = None
         problems.append(EVIDENCE)
     elif not parsed.evidence and parsed.kind == "redteam" and not parsed.findings:
         problems.append(EVIDENCE.replace("an acceptance", "a pass with no finding"))
-    if parsed.verdict == "accepted" and declared is not None and set(parsed.conditional) - declared:
+    if adding and parsed.conditional:
+        problems.append("it is conditional on gaps, and no acceptance is (a roadmap leaves no gap: a statement a "
+                        "supplier lacks is added to the supplier, or it is a finding)")
+    elif parsed.verdict == "accepted" and declared is not None and set(parsed.conditional) - declared:
         problems.append("it is conditional on gaps the plan at this head does not declare: "
                         + ", ".join(f"`{g}`" for g in sorted(set(parsed.conditional) - declared)))
+    if adding and cites and parsed.kind in ("review", "redteam"):
+        from .additions import table_problems
+        problems += table_problems(body, cites)
     if parsed.kind == "redteam" and job.requires_agent:
         agent, model = parsed.provenance
         if claims.family(agent) != claims.family(job.requires_agent):
@@ -462,10 +476,18 @@ def errata_head(agent: str, sha: str) -> str:
 
 # --- the AI review of a roadmap pull request ---------------------------------------------------------
 
-# The verdict line of a pull-request review: an acceptance reads `Verdict: APPROVE`, which the gate
-# lane's reading of the timeline (`replies.APPROVE_VERDICT`) never takes for a review to answer; the
-# others read as a review that asks for changes.
+# The verdict line of a pull-request review (`pr_verdict_line`): an acceptance reads `Verdict: APPROVE
+# (roadmap `<Folder>`)`, which the gate lane's reading of the timeline (`replies.APPROVE_VERDICT`) never
+# takes for a review to answer; the others read as a review that asks for changes. Comments posted
+# before the line named its roadmap read `Verdict: APPROVE` alone, and every reader takes both.
 PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "rejected": "REJECT"}
+# The sentence under the verdict line of a review of one roadmap folder of several.
+PR_COVERS = ("This review covers one of the {n} roadmaps this pull request changes; the pull request is accepted "
+             "when each of them is.")
+PR_COVERS_LEAD = "This review covers one of the "
+# The sentence on the folders of the pull request that changed in their section tags only and are not reviewed.
+PR_TAGS_ONLY = "The pull request also changes {folders} in {their} section tags only, which need{s} no review."
+PR_TAGS_ONLY_LEAD = "The pull request also changes "
 PR_STATUS_LINES = {
     "accepted": ("The AI review accepts this head: the pull request is ready for a human's final approval. The AI "
                  "does not approve or merge; a human does."),
@@ -484,6 +506,14 @@ def pr_review_head(agent: str, model: str, sha: str, since: str = "") -> str:
                                                                   if since else "")
 
 
+def pr_verdict_line(status: str, roadmap: str = "") -> str:
+    """The verdict line of a pull-request review of the roadmap folder `roadmap` (relative to the active
+    directory, `RepresentationTheory/CompactGroups` for a nested one): `Verdict: APPROVE (roadmap
+    `<roadmap>`)`, `CHANGES NEEDED` or `REJECT` likewise; the verdict alone when no folder is given."""
+    verdict = PR_VERDICTS.get(status, PR_VERDICTS["needs_changes"])
+    return f"Verdict: {verdict}" + (f" (roadmap `{roadmap}`)" if roadmap else "")
+
+
 # An acceptance of one roadmap folder of a pull request that adds or changes several.
 PR_ACCEPTED_ONE_OF = ("The AI review accepts this roadmap folder at this head. The pull request also adds or changes "
                       "{others} other roadmap folder{s}, each reviewed on its own: it is ready for a human's final "
@@ -492,10 +522,13 @@ PR_ACCEPTED_ONE_OF = ("The AI review accepts this roadmap folder at this head. T
 
 def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed: str,
                      validation: str = "", conditional: list[str] | None = None, *, folder: str = "",
-                     others: int = 0, pass_note: str = "") -> str:
+                     others: int = 0, pass_note: str = "", roadmap: str = "", tags_only=()) -> str:
     """A pull-request review's comment, in the posted layout (`render_posted`): `head`
-    (`pr_review_head`), the verdict line (and the gaps an acceptance is conditional on), the head
-    reviewed (`Reviewed head: <sha>`), the roadmap folder (`folder`), `pass_note` for a pass before the
+    (`pr_review_head`), the verdict line naming the roadmap folder `roadmap` (`pr_verdict_line`), with
+    `others` other roadmap folders of the pull request the sentence that the review covers one of them
+    (`PR_COVERS`), the folders `tags_only` that changed in their section tags only and are no part of the
+    acceptance (`PR_TAGS_ONLY`), and the gaps an acceptance is conditional on; the head reviewed (`Reviewed head:
+    <sha>`), the roadmap folder (`folder`), `pass_note` for a pass before the
     final review, then the report's `**Summary.**` (composed by `posted_summary` when the report has
     none: with `others` other roadmap folders an acceptance covers this one only), its findings
     (renumbered F01, …), small corrections (C01, …), format notes (N01, …), questions for the author,
@@ -506,7 +539,13 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
     `Source independence:` and `Research link:` stay in the report and are not posted."""
     p = posted_from_report(report)
     p.head = head
-    p.verdict_line = f"Verdict: {PR_VERDICTS.get(status, PR_VERDICTS['needs_changes'])}"
+    p.verdict_line = pr_verdict_line(status, roadmap)
+    p.covers = PR_COVERS.format(n=others + 1) if others else ""
+    if tags_only:
+        names = ", ".join(f"`{f}/`" for f in tags_only)
+        one = len(list(tags_only)) == 1
+        p.covers = " ".join(x for x in (p.covers, PR_TAGS_ONLY.format(folders=names, their="its" if one else "their",
+                                                                        s="s" if one else "")) if x)
     if status == "accepted" and conditional:
         p.conditional_line = "Conditional on the announced gaps: " + ", ".join(f"`{g}`" for g in conditional)
     p.reviewed = f"Reviewed head: {reviewed}"
@@ -521,6 +560,23 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
 def prreview_marker(body: str) -> dict:
     """The marker of a pull-request review comment ({job, head, verdict, agent, model, worker, mode}), or {}."""
     return worker_marker(body, PRREVIEW_MARK_RE)
+
+
+PRREVIEW_JOB = re.compile(r"^PRREVIEW-(" + NAME_RE + r")(?:(?:~|_r)\d+)?$")
+FOLDER_LINE = re.compile(r"^Roadmap folder:\s*`([^`\n]+)`", re.MULTILINE)
+
+
+def review_folder(body: str) -> str:
+    """The roadmap folder a pull-request review comment of the board is about, by the name the board's
+    job ids give it (its last path component): the name in its marker's job (`PRREVIEW-<Name>~k`, or
+    `PRREVIEW-<Name>_rk` as a git ref writes it), else the last component of its `Roadmap folder:`
+    line; '' for a comment without the marker, or with neither."""
+    if not PRREVIEW_MARK_RE.search(body or ""):
+        return ""
+    if m := PRREVIEW_JOB.match(str(prreview_marker(body).get("job") or "")):
+        return m.group(1)
+    line = FOLDER_LINE.search(body)
+    return line.group(1).strip(" /").rsplit("/", 1)[-1] if line else ""
 
 
 # --- the posted layout of a pull-request review, and the reading of both its forms -------------------
@@ -577,6 +633,7 @@ class Posted:
     sha: str = ""
     since: str = ""
     verdict_line: str = ""
+    covers: str = ""                                            # the sentence under it, one roadmap of several
     conditional_line: str = ""
     reviewed: str = ""                                          # the `Reviewed head:` line
     folder: str = ""                                            # the `Roadmap folder:` line
@@ -678,6 +735,7 @@ def read_posted(body: str) -> Posted | None:
         text = "\n".join(para)
         if re.match(r"^\W*verdict\W", lead, re.IGNORECASE) and not p.verdict_line:
             p.verdict_line = para[0]
+            p.covers = next((x for x in para[1:] if x.startswith((PR_COVERS_LEAD, PR_TAGS_ONLY_LEAD))), "")
             p.conditional_line = next((x for x in para[1:] if x.startswith("Conditional on")), "")
         elif lead.startswith("Reviewed head:") and not p.reviewed:
             p.reviewed = para[0]
@@ -789,7 +847,7 @@ def posted_details(p: Posted) -> str:
 
 def render_posted(p: Posted, pin: str = "") -> str:
     """The comment of `p` in the posted layout, with the text-version pin `pin` when given (`pin_marker`)."""
-    out = [p.head, "", p.verdict_line] + ([p.conditional_line] if p.conditional_line else []) + [""]
+    out = [p.head, "", p.verdict_line] + [x for x in (p.covers, p.conditional_line) if x] + [""]
     out += [x for line in (p.reviewed, p.folder, p.pass_note) if line for x in (line, "")]
     out += [p.summary or posted_summary(p), ""]
     for heading, remarks in ((FINDINGS_HEADING, p.findings), (CORRECTIONS_HEADING, p.corrections),
@@ -954,8 +1012,13 @@ def posted_from_report(report: str) -> Posted:
 
 # --- plain language: what a posted remark may not contain -------------------------------------------------
 
-def _rule_ids() -> re.Pattern:
-    keys = [k for k in gates.RULE_KINDS if k != "set_option"]
+# Checks a pull request is held to only under `[roadmap] supplier_gaps = "add"`: under "contract" their labels are
+# words a review may use (the design's "`gaps`" list).
+ADD_MODE_RULES = ("gaps",)
+
+
+def _rule_ids(adding: bool = False) -> re.Pattern:
+    keys = [k for k in gates.RULE_KINDS if k != "set_option" and (adding or k not in ADD_MODE_RULES)]
     hyphenated = [k for k in keys if "-" in k] + ["prnum", "depcheck"]
     return re.compile(r"`(?:" + "|".join(map(re.escape, keys)) + r")`"
                       r"|(?<![\w-])(?:" + "|".join(map(re.escape, hyphenated)) + r")(?![\w-])"
@@ -970,12 +1033,13 @@ PRIVATE_FILE = re.compile(
 JOB_ID = re.compile(r"\b(?:PRREVIEW|GATE|REV|RT|FIX|PORT|PKG|DESIGN|TARGET|ERRATA)-[A-Z][\w~-]*")
 
 
-def plain_language_problems(report: str) -> list[str]:
+def plain_language_problems(report: str, adding: bool = False) -> list[str]:
     """What a pull-request review's report would post that names a check's label (`prnum`,
     `readme-ids-missing`, "gate: residue"), a file or folder of the worker (its check report, a
     scratch file, the brief, the job folder), a job id or a local path: each a problem asking for the
     sentence instead. Only what is posted is read (`posted_from_report`); the verified-sound evidence
-    stays in the report and may name what it likes."""
+    stays in the report and may name what it likes. The label `gaps` counts only with `adding` (a review
+    held to `[roadmap] supplier_gaps = "add"`, the mode in which that check runs)."""
     p = posted_from_report(report)
     parts = [("the summary", p.summary)]
     report_ids = report_finding_ids(report)
@@ -983,7 +1047,7 @@ def plain_language_problems(report: str) -> list[str]:
               for k, f in enumerate(p.findings)]
     parts += [(r.id, "\n".join([r.title, *r.body])) for r in (*p.corrections, *p.notes)]
     parts += [(f"`## {h}`", text) for h, text in p.sections] + [("the line on checks set aside", x) for x in p.loose]
-    rule_id, out = _rule_ids(), []
+    rule_id, out = _rule_ids(adding), []
     for label, text in parts:
         for pattern, what in ((rule_id, "the label of an automatic check"),
                               (PRIVATE_FILE, "a file or folder of the worker, or a local path"), (JOB_ID, "a job id")):

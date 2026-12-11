@@ -9,8 +9,9 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import gates
+from .. import additions, gates
 from ..board import Job
+from ..config import gap_mode
 from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
                    open_cycle_inputs, repair_order_file, scan_problems, sibling_readmes)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
@@ -19,15 +20,18 @@ from .design import manifest_problems
 PACKAGE_FILES = ("README.md", "Suggested.lean", "metadata.toml", "sources.toml")
 
 
-def package_scan(ctx: Context, ws: Workspace, name: str, pkg: Path) -> list[str]:
+def package_scan(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str = "") -> list[str]:
     """Every text gate on a package folder (no git, no build), plus the sources manifest."""
-    return package_gate(ctx, ws, name, pkg)[0]
+    return package_gate(ctx, ws, name, pkg, mode)[0]
 
 
-def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path) -> tuple[list[str], gates.GateResult | None]:
+def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
+                 mode: str = "") -> tuple[list[str], gates.GateResult | None]:
     """`package_scan`'s problems, and the text gates' result behind them (every hit; None when the
     README or Suggested.lean is missing, so nothing could be scanned). A missing metadata.toml or
-    sources.toml is a problem of its own; the text gates still run."""
+    sources.toml is a problem of its own; the text gates still run. `mode`: the `[roadmap] supplier_gaps`
+    mode the lane holds the package to ('' : the configuration's); under "contract" every gap the README
+    names is declared in the plan (`gap_reference_problems`)."""
     missing = [f for f in PACKAGE_FILES if not (pkg / f).is_file()]
     if "README.md" in missing or "Suggested.lean" in missing:
         return [f"missing {', '.join(missing)}"], None
@@ -42,12 +46,15 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path) -> tuple[lis
     opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                          siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir),
                                          tauceti=gates.tauceti_sources(ws.content), merged=merged_for(ctx, ws),
+                                         mathlib=gates.mathlib_sources(ws.content),
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
     problems = [f"missing {', '.join(missing)}"] if missing else []
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
         problems += manifest_problems(ctx, pkg / "sources.toml")
+    if (mode or gap_mode(ctx.cfg)) == "add":      # a gap is refused outright (`addition_problems`), declared or not
+        return problems, result
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
 
 
@@ -67,6 +74,40 @@ def gap_reference_problems(readme: str, plan_path: Path) -> list[str]:
             "`needs`, `supplier` and `section`)" for slug in sorted(named - declared)]
 
 
+def addition_problems(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str = "") -> list[str]:
+    """Under `[roadmap] supplier_gaps = "add"` (or `mode`, the lane's): the package leaves no gap, realises
+    every `gaps` entry of the accepted plan as a supplier addition or a section of its own, and each addition
+    it records applies as one to the supplier on main (`additions.package_problems`)."""
+    if (mode or gap_mode(ctx.cfg)) != "add":
+        return []
+    try:
+        plan = json.loads((pkg / "design" / "plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        plan = None
+    return additions.package_problems(pkg, name, plan if isinstance(plan, dict) else None,
+                                      ws.content / ctx.cfg.roadmap.active_dir)
+
+
+def addition_elaboration_problems(ctx: Context, ws: Workspace, pkg: Path, name: str = "", mode: str = "") -> list[str]:
+    """Each supplier `Suggested.lean` the package's additions change (`additions.apply_package`, against the
+    supplier on main), elaborated as the package's own is (`elaboration_problems`), from a copy in the
+    workspace's scratch folder."""
+    if (mode or gap_mode(ctx.cfg)) != "add" or not (pkg / additions.RECORDS).is_file():
+        return []
+    carried, problems = additions.apply_package(pkg, name or pkg.name, ws.content / ctx.cfg.roadmap.active_dir)
+    if problems:
+        return []                  # the package check reports them
+    out = []
+    for c in carried.values():
+        if c.lean is None or c.lean == c.old_lean:
+            continue
+        copy = ws.scratch / additions.FOLDER / c.folder / "Suggested.lean"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text(c.lean, encoding="utf-8")
+        out += [f"{c.supplier} (supplier addition): {p}" for p in elaboration_problems(ctx, ws, copy, name=c.folder)]
+    return out
+
+
 NOT_ELABORATED = "Suggested.lean: not elaborated — "
 ELABORATE_NOTE = "Elaborate Suggested.lean: "
 NO_BUILD_FOR_TAUCETI = ("the `TauCeti.*` imports need the targeted build (`[gates] build`), which is not configured; "
@@ -79,12 +120,13 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
                          name: str = "") -> list[str]:
     """Elaborate Suggested.lean in the content checkout, wired to the machine's shared Lake packages by
     the lane's prepare step (or in `where`, a worktree wired the same way). A file that imports only
-    Mathlib is elaborated with `[gates] elaborate` (`lake env lean`, fast: Mathlib's object files are
-    in the shared packages). A file that imports `TauCeti.*` modules goes through the targeted build
-    of its module (`[gates] build`): the shared packages hold Tau Ceti's sources without object
-    files, and the build makes them, once per machine, for every worker. When the elaboration cannot
-    run — no command configured by the operator is the one silent case — the problem says why, so
-    it reaches the report and the repair pass instead of being skipped. The way taken is a note:
+    Mathlib, all of it or the modules it needs, is elaborated with `[gates] elaborate` (`lake env lean`,
+    fast: the object file of every Mathlib module is in the shared packages). A file that imports
+    `TauCeti.*` modules goes through the targeted build of its module (`[gates] build`): the shared
+    packages hold Tau Ceti's sources without object files, and the build makes them, once per
+    machine, for every worker. When the elaboration cannot run — no command configured by the
+    operator is the one silent case — the problem says why, so it reaches the report and the repair
+    pass instead of being skipped. The way taken is a note:
     `Elaborate Suggested.lean: lake env lean …` or `… targeted build … (built N Tau Ceti modules, M s)`."""
     cfg = ctx.cfg
     if not cfg.gates.elaborate:
@@ -98,7 +140,7 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
         try:
             text = lean.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            text = "import Mathlib\n"        # a missing file is the package scan's finding, not an import's
+            text = ""        # a missing file is the package scan's finding: no import to build for
         modules = gates.tauceti_imports(text)
         if modules and cfg.gates.build:
             raw, how = targeted_build(ctx, ws, lean, where, name or lean.parent.name)
@@ -109,7 +151,8 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
                 raw = raw + [NO_BUILD_FOR_TAUCETI]
         problems = [NOT_ELABORATED + p.removeprefix("build did not run: ") if p.startswith("build did not run: ")
                     else "Suggested.lean: elaboration exited" + p.removeprefix("build exited") if p.startswith("build exited")
-                    else p for p in gates.explain_build_problems(text, raw, gates.tauceti_sources(where))]
+                    else p for p in gates.explain_build_problems(text, raw, gates.tauceti_sources(where),
+                                                                 gates.mathlib_sources(where))]
     notes = ws.extra.setdefault("notes", [])          # the round log shows what happened; a problem shows itself
     if how:
         notes[:] = [n for n in notes if not n.startswith(ELABORATE_NOTE)] + [ELABORATE_NOTE + how]
@@ -183,7 +226,7 @@ def targeted_build(ctx: Context, ws: Workspace, lean: Path, where: Path, name: s
     path for the build's duration, under the pin's lock (one build into the shared packages at a
     time), the disk guard and a timeout. Returns (problems, how it went)."""
     cfg = ctx.cfg
-    command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name}.Suggested")
+    command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name.replace('/', '.')}.Suggested")
     free = free_gb(ctx.state)
     if free is not None and free < MIN_FREE_GB_BUILD:
         return [NOT_ELABORATED + f"only {free:.0f} GB free on the state directory's disk; the targeted build that a "
@@ -240,9 +283,12 @@ class PackageLane(Lane):
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         problems = super().check(job, ctx, ws)
         pkg = ws.package(ctx.cfg, job.name)
-        problems += package_scan(ctx, ws, job.name, pkg)
+        problems += package_scan(ctx, ws, job.name, pkg)       # the package is in the configuration's mode
+        problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
+        if not problems:
+            problems += addition_elaboration_problems(ctx, ws, pkg, job.name, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += padding_problems(ctx, ws, pkg / "Suggested.lean")
         return problems

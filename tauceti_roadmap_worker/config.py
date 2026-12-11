@@ -27,13 +27,15 @@ from . import paths
 
 AGENTS = ("codex", "claude")
 # Job stages, closest to delivery first: what `[board] priority` orders. A review of a roadmap pull
-# request comes after the repairs of pull requests in flight (gate rounds, red-team fixes); the errata
-# of a roadmap's sources deliver nothing to its pull request: they come last.
+# request comes after the repairs of pull requests in flight (gate rounds, red-team fixes); the triage of a
+# roadmap report reads a roadmap on main; the errata of a roadmap's sources deliver nothing to its pull
+# request: they come last.
 STAGE_ORDER = ("GATE", "PORT", "FIX-RT", "PRREVIEW", "RT", "FIX-PKG", "REV-PKG", "PKG", "FIX-DESIGN", "REV-DESIGN",
-               "DESIGN", "TARGET", "ERRATA")
+               "DESIGN", "TARGET", "REPORT", "ERRATA")
 # A lane with no `[agents.lanes.<kind>]` table of its own runs on the models of this one: the errata of
-# a roadmap's sources, and the reviews of roadmap pull requests, run on the review models.
-LANE_FALLBACK = {"errata": "review", "prreview": "review"}
+# a roadmap's sources, the reviews of roadmap pull requests and the triage of roadmap reports run on the
+# review models.
+LANE_FALLBACK = {"errata": "review", "prreview": "review", "report": "review"}
 SANDBOX_PROFILES = ("off", "proxy", "netjail")
 # What an operator's overlay (`--overlay`, `$TAUCETI_ROADMAP_OVERLAY`) may set over the project file:
 # settings of the host or the operator, never the board's rules. None: every key of the table.
@@ -128,6 +130,48 @@ class Roadmap:
     # member's reply counts as the author's reply, and the repair is pushed onto the pull request's
     # own branch. Pull requests of authors outside the pool stay with their author.
     pool: list[str] = field(default_factory=list)
+    # What a roadmap does with a statement its supplier does not state. "contract": it declares a supplier
+    # gap (`gap:<slug>`, a `What <Supplier> must provide` line) that the intake announces and a review
+    # may accept conditionally. "add": it leaves no gap; the same pull request adds the statement to the
+    # supplier as a new section at the end of one of its layers (`additions.supplier_addition`), or
+    # states it in the roadmap itself, and every gate, brief and review holds to that.
+    supplier_gaps: str = "contract"
+
+
+SUPPLIER_GAP_MODES = ("contract", "add")
+
+
+def adds_to_suppliers(cfg) -> bool:
+    """Whether the configuration has a roadmap add what its suppliers lack (`[roadmap] supplier_gaps =
+    "add"`); False for any configuration without the key (a test's stand-in included)."""
+    return getattr(getattr(cfg, "roadmap", None), "supplier_gaps", "contract") == "add"
+
+
+def gap_mode(cfg) -> str:
+    """`[roadmap] supplier_gaps`, "contract" when the configuration has no such key."""
+    return "add" if adds_to_suppliers(cfg) else "contract"
+
+
+# The mode stamp: the key a review's marker, a pinned brief's marker, a verdict record and a port's pull-request
+# marker carry, with the value "add", when they were made under `[roadmap] supplier_gaps = "add"`. A record
+# without it was made under "contract", and is read under "contract" after the switch too.
+STAMP = "supplier_gaps"
+
+
+def stamp(mode: str) -> dict:
+    """The mode stamp a marker or record made in `mode` carries: none under "contract"."""
+    return {STAMP: "add"} if mode == "add" else {}
+
+
+def stamped(record) -> str:
+    """The mode a marker or record was made in: "add" when it carries the stamp, else "contract"."""
+    return "add" if isinstance(record, dict) and record.get(STAMP) == "add" else "contract"
+
+
+def held_mode(cfg, record) -> str:
+    """The mode what `record` stamps (a job's inputs, a port marker) is held to: its stamp under "add",
+    "contract" under "contract" whatever it carries."""
+    return "add" if adds_to_suppliers(cfg) and stamped(record) == "add" else "contract"
 
 
 @dataclass
@@ -135,6 +179,8 @@ class Gates:
     build: str = "lake build {module}"
     elaborate: str = "lake env lean {file}"
     max_lean_lines: int = 5000
+    # Not read: `Suggested.lean` imports the Mathlib modules it needs (`gates.scan_lean_imports`), so
+    # `import Mathlib.<Module>` is the correct form. Accepted so that a configuration that sets it loads.
     forbid_mathlib_subimports: bool = True
     forbidden_patterns: list[str] = field(default_factory=list)
     dropped_names_file: str = ""
@@ -289,7 +335,8 @@ class PRReview:
     # The AI review of every open roadmap pull request of the content repository, whoever opened it:
     # `board sync` files a PRREVIEW job for each roadmap folder a head adds or edits that no review
     # covers yet, and a pull request whose every roadmap folder an AI review of its current head
-    # accepts carries `label`. A human still approves and merges.
+    # accepts carries `label` (with `label_waits_for_checks`, once nothing of it is still to be reviewed).
+    # A human still approves and merges.
     enabled: bool = False
     label: str = "ai-found-no-errors"
     # The label `roadmaps dependency-labels` keeps (when it is given no `--label`): on an open roadmap
@@ -302,11 +349,28 @@ class PRReview:
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
-    per_run: int = 3                 # new jobs filed per `board sync` run, oldest pull request first
+    per_run: int = 3                 # new jobs filed per `board sync` run, in the order of `intake.pass_order`;
+    #                                  a step done for a run that asked for one pull request counts for that run
     # Of those, at most this many check rounds of an accepted head's title and description, when the
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
     text_per_run: int = 10
+    # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request
+    # does not get it, and loses it with `approval_label`, while a review round of it is under way (available,
+    # claimed or submitted) or one of its roadmap folders is due such a check of the text, which a run files
+    # for it now or later. Only a `board sync` run that can write the content repository's labels puts it on
+    # (no review lane does: with this on, a board where no sync run can label gets no label; set it false
+    # there). A run that cannot take a waiting label off files no check for that pull request. The wait does
+    # not apply to a head a human has approved, a pull request of `operator_prs`, or with `text_per_run` or
+    # `per_run` 0 (no check is ever filed). A pull request whose text could not be read keeps its label as it
+    # is for that run, on or off. The checks of the text get at least one place a run, beyond `per_run` when
+    # the other rounds took it all. A carried record (`carry_accept`) also counts on an unlabelled pull request
+    # while every folder's latest review settles it (also where the wait does not apply), so that an
+    # acceptance the wait took the label from comes back when the checks accept, or when they are paused.
+    # Before switching this off, or installing a build without it: set `text_per_run = 0` for the labelling
+    # host's sync and keep it so until a run of it prints no `... wait for their review rounds: ...` line and
+    # no `not added` line (docs/OPERATORS.md). Off: the label follows the acceptance alone, and a lane labels.
+    label_waits_for_checks: bool = True
     # Passes before the final review (0: none; with any, `pre_model` names their model, of the family
     # `pre_agent`). The first rounds of a roadmap folder of a pull request the pool repairs run on that
     # model, each ending with its repair, and never accept or settle the folder. When one leaves the
@@ -319,10 +383,14 @@ class PRReview:
     authors: list[str] = field(default_factory=list)        # only these authors' pull requests (empty: all)
     skip_authors: list[str] = field(default_factory=list)   # never these authors' pull requests
     operator_prs: list[int] = field(default_factory=list)   # pull requests whose review rounds an operator files; `board sync` files none for them
+    # Pull requests an operator handed to the maintainers without the acceptance label: the approval label is
+    # on them until an approving review stands, and the label of a review awaiting its author is off them.
+    handed_over_prs: list[int] = field(default_factory=list)
     # Aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests
     # (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no
     # review round, no overlap fact, no merge-order link, no layout request). It carries `label` exactly when every
-    # roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts.
+    # roadmap folder it adds holds, at its head, the files a member holds at a head the AI review accepts (and
+    # whose label does not wait for its reviews to come, `label_waits_for_checks`).
     aggregate_prs: list[int] = field(default_factory=list)
     # Title prefixes the project fixes (a series the maintainers find by its title, e.g. "Template update: "): a
     # pull request whose title begins with one keeps its title through every review and repair.
@@ -380,7 +448,8 @@ class PRReview:
     # carries the acceptance of H0 (a head an AI review accepted) to H1 when, between the two, the roadmap
     # folders changed by at most `small_change_lines` lines and nothing outside them changed: the label stays
     # and no review of H1 is filed. For the small repairs an accepting review lists (its P3 findings), applied
-    # without a re-review at the maintainer's decision.
+    # without a re-review at the maintainer's decision. With `label_waits_for_checks`, on an unlabelled pull
+    # request too while the latest review of every folder settles it (the label may be off for the wait).
     carry_accept: bool = False
     # A review whose every finding is P3 ends with its repair: once the repair is pushed and answered (or
     # answered without a change) and changed at most `small_change_lines` lines of the folder, the review's
@@ -410,6 +479,16 @@ class PRReview:
     # settlement of the earlier head stands, no review is filed, and the pull request gets one
     # housekeeping note saying that only the order of the sections changed.
     carry_layout: bool = True
+    # Section tags understood (`sectiontags`: anchors `<a id="7k2qxm"></a>` on the units of a README).
+    # On, three rules apply: a roadmap folder whose whole change against the merge base is anchors added to
+    # its README's units (or moved with them, none removed) is not reviewed, when no review round of the
+    # present head names it and every file of the pull request lies in a folder of its plan
+    # (`intake.tags_only_folders`: a README read per such folder, and a merge base per head, both cached by
+    # commit); with `carry_layout`, an acceptance carries across such a change (kind "tags"); and
+    # `overlaps` takes a head whose README changed so as no revision. Off: none of them runs and none of
+    # their reads is made; a README that carries tags is still read without them by every parser, its
+    # anchors are no residue, and the writers keep them.
+    tags_only: bool = False
     # A layout request (`layout --ask`: a comment asking an author outside the pool to bring the READMEs
     # of a pull request into the README layout) keeps `label` off the pull request while a README at its
     # head lacks one of these kinds of what was asked: "overview" (the opening begins `**Summary.**`),
@@ -433,6 +512,28 @@ class PRReview:
     # conclusion, no duplicate statement. Each hit names its severity and repair, and a review reports
     # it as a finding; every push gate runs it, as it runs the other Lean scans.
     statement_hygiene: bool = True
+
+
+@dataclass
+class Reports:
+    # Roadmap reports: the markers Tau Ceti workers leave in the library's pull requests when a roadmap
+    # statement is wrong, read from the commits that merged them into its main (either forge). With `enabled`,
+    # `board sync` files a REPORT job per new report (`reports.py`).
+    enabled: bool = False
+    library: str = ""                 # the library on GitHub (empty: `[repositories] library`)
+    lookback_days: int = 3            # commits of main made this many days back are read, every run
+    per_run: int = 5                  # REPORT jobs filed per run; the rest by later runs
+    # The label of the library's collecting issues (empty: none), where a worker whose round opened no pull
+    # request comments its report, and the author associations whose comments there count.
+    collecting_label: str = ""
+    # The library's Forgejo instance (its https base URL; empty: not read) and repository there (empty: the
+    # same OWNER/NAME), whose issues with `collecting_label` are read too. Forgejo has no author association:
+    # every account's comment counts (the instance's registration is closed), or only these logins when listed.
+    forgejo: str = ""
+    forgejo_repository: str = ""
+    forgejo_logins: list[str] = field(default_factory=list)
+    collecting_associations: list[str] = field(default_factory=lambda: ["OWNER", "MEMBER", "COLLABORATOR",
+                                                                        "CONTRIBUTOR"])
 
 
 @dataclass
@@ -471,6 +572,9 @@ class Worker:
     # review, whatever agent or model the job names.
     no_review_authors: list[str] = field(default_factory=list)
     no_review_except: list[int] = field(default_factory=list)
+    # Pull requests this host's workers do not review, whoever wrote them (their operator has read them, or
+    # their maintainer asked for no automated review): no worker of the host takes a review of one.
+    no_review_prs: list[int] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
     # A human reads them first. They count with `[replies] ignore_logins` (`ignored_logins`).
@@ -505,6 +609,7 @@ class Config:
     claims: Claims = field(default_factory=Claims)
     review: Review = field(default_factory=Review)
     prreview: PRReview = field(default_factory=PRReview)
+    reports: Reports = field(default_factory=Reports)
     path: str = ""
     warnings: list[str] = field(default_factory=list)
     overlay_path: str = ""
@@ -673,7 +778,7 @@ def validate(cfg: Config) -> None:
         problems.append("prreview.fixed_title_prefixes must list non-empty title prefixes")
     if any(not isinstance(x, str) or not re.fullmatch(r"\w[\w' -]*", x.strip()) for x in cfg.replies.error_cues):
         problems.append("replies.error_cues must list words or phrases")
-    for key in ("operator_prs", "late_except", "aggregate_prs"):
+    for key in ("operator_prs", "handed_over_prs", "late_except", "aggregate_prs"):
         if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in getattr(cfg.prreview, key)):
             problems.append(f"prreview.{key} must list pull request numbers")
     login = r"[A-Za-z0-9][A-Za-z0-9-]*"
@@ -685,6 +790,8 @@ def validate(cfg: Config) -> None:
         problems.append("worker.no_review_authors must list GitHub logins")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_except):
         problems.append("worker.no_review_except must list pull request numbers")
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_prs):
+        problems.append("worker.no_review_prs must list pull request numbers")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.late_except):
         problems.append("worker.late_except must list pull request numbers")
     if any(not (isinstance(k, str) and re.fullmatch(login, k) and isinstance(v, str) and v)
@@ -693,6 +800,18 @@ def validate(cfg: Config) -> None:
     if any(not isinstance(a, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*(/[A-Z][A-Za-z0-9]*)*", a)
            for a in cfg.prreview.parent_roadmaps):
         problems.append("prreview.parent_roadmaps must list roadmap folder names")
+    if cfg.reports.library and not REPO_RE.match(cfg.reports.library):
+        problems.append(f"reports.library must be OWNER/NAME, got {cfg.reports.library!r}")
+    if cfg.reports.lookback_days < 1 or cfg.reports.per_run < 0:
+        problems.append("reports.lookback_days must be at least 1 and reports.per_run 0 or more")
+    if cfg.reports.forgejo and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/?", cfg.reports.forgejo):
+        problems.append("reports.forgejo must be the https base URL of a Forgejo instance")
+    if cfg.reports.forgejo_repository and not REPO_RE.match(cfg.reports.forgejo_repository):
+        problems.append(f"reports.forgejo_repository must be OWNER/NAME, got {cfg.reports.forgejo_repository!r}")
+    for assoc in cfg.reports.collecting_associations:
+        if assoc not in ASSOCIATIONS:
+            problems.append(f"reports.collecting_associations: unknown association {assoc!r} "
+                            f"(known: {', '.join(ASSOCIATIONS)})")
     if cfg.worker.idle_seconds < 30:
         problems.append("worker.idle_seconds must be at least 30")
     if cfg.worker.writes_per_minute < 0 or cfg.worker.writes_per_hour < 0:
@@ -703,6 +822,8 @@ def validate(cfg: Config) -> None:
         problems.append("claims.renew_seconds must be at least 30 and below claims.job_ttl_seconds")
     if cfg.roadmap.merge_order_repo not in ("packages", "content", "local"):
         problems.append("roadmap.merge_order_repo must be packages, content or local")
+    if cfg.roadmap.supplier_gaps not in SUPPLIER_GAP_MODES:
+        problems.append("roadmap.supplier_gaps must be contract or add")
     for cls in cfg.sources.allow:
         if cls not in LICENCE_CLASSES:
             problems.append(f"sources.allow: unknown licence class {cls!r} (known: {', '.join(LICENCE_CLASSES)})")

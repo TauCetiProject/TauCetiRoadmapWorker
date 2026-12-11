@@ -18,20 +18,23 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .. import board, gitops, prompts, prreviews
+from .. import additions, board, gates, gitops, prompts, prreviews, sectiontags
 from ..board import Job
+from ..config import adds_to_suppliers
 from .base import (
     Context,
     Lane,
     LaneError,
     Workspace,
+    accepted_mode,
     board_reports,
     checkout_board_pr,
+    citable_names,
     open_roadmap_prs,
     rev_dir,
     sibling_checkouts,
 )
-from .review import sample_items
+from .review import package_citation_problems, sample_items
 
 FENCE = re.compile(r"^\s*(```|~~~)")
 # `## R01 (P1) — title`, and the variants agents write: a colon or hyphen, brackets, no separator.
@@ -219,6 +222,8 @@ class RedTeamLane(Lane):
         rev = rev_dir(ctx.state, pr)
         gitops.checkout_pr(ctx.cfg.repositories.content, rev, pr)
         ws.workdir, ws.extra["pr"], ws.extra["head"], ws.extra["branch"] = rev, pr, mine["head"], mine["branch"]
+        if adds_to_suppliers(ctx.cfg):
+            ws.extra["pr_stamp"] = mine.get("stamp") or "contract"
         ws.extra["readme"] = rev / ctx.cfg.roadmap.active_dir / job.name / "README.md"
         ws.extra["folder"] = rev / ctx.cfg.roadmap.active_dir / job.name
         return ws
@@ -259,6 +264,9 @@ class RedTeamLane(Lane):
             return runs
         readme = ws.extra.get("readme")
         text = readme.read_text(encoding="utf-8") if readme and readme.is_file() else ""
+        # (read without the anchors of section tags: the titles carry none, and every line keeps its
+        # number, so the ranges are those of the file the agent opens)
+        text = sectiontags.strip_tags(text)
         groups = group_sections(statement_sections(layer_units(split_sections(text))), ctx.cfg.redteam.shard_max)
         ws.extra["shards"] = []
         for k, group in enumerate(groups, 1):
@@ -270,7 +278,7 @@ class RedTeamLane(Lane):
             ws.extra["shards"].append(shard)
             runs.append((f"section-{k:02d}", prompts.render("redteam-section", {
                 **values, "SECTION_INDEX": str(k), "SECTION_COUNT": str(len(groups)), "SECTION_TITLE": shard["title"],
-                "SECTION_LINES": shard["lines"], "SECTION_REPORT": str(report)})))
+                "SECTION_LINES": shard["lines"], "SECTION_REPORT": str(report)}, mode=self.gap_mode(job, ctx, ws))))
         return runs
 
     def after_runs(self, job: Job, ctx: Context, ws: Workspace) -> None:
@@ -302,12 +310,34 @@ class RedTeamLane(Lane):
             if not prreviews.report_findings(report)[0] and not prreviews.adversarial_rows(report):
                 problems.append("report: " + prreviews.EVIDENCE.replace("an acceptance", "a pass with no finding"))
             problems += self.provenance_problems(ws, report, line=True)
+            if self.adding(job, ctx, ws):
+                problems += self.citation_problems(job, ctx, ws, report)
         mine = {str(ws.report.relative_to(ws.board))} if ws.report.is_relative_to(ws.board) else set()
         if any(p not in mine for p in gitops.changed_files(ws.workdir)):
             problems.append("the red-team pass changed the read-only checkout")
         if self.board_pr(job) and not problems and ws.report.is_file():
             problems += self.comment_problems(self.comment_body(job, ctx, ws), job)
         return problems
+
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The mode the package was accepted in (`accepted_mode`): a red team follows the acceptance. A pass
+        with no stamp on a roadmap pull request whose port marker carries the stamp runs under it (`stamp`
+        of `open_roadmap_prs`, read in `prepare`)."""
+        held = accepted_mode(ctx.cfg, job)
+        return "add" if held == "add" or (adds_to_suppliers(ctx.cfg) and ws.extra.get("pr_stamp") == "add") else held
+
+    def citation_problems(self, job: Job, ctx: Context, ws: Workspace, report: str) -> list[str]:
+        """Under `[roadmap] supplier_gaps = "add"`: the pass's table of supplier citations, owed when a section
+        the package (on its board pull request) or the pull request (against its merge base) adds or changes
+        cites another roadmap."""
+        if self.board_pr(job):
+            return package_citation_problems(ctx, ws, job.name, report)
+        readme = ws.extra.get("readme")
+        new = readme.read_text(encoding="utf-8") if readme and readme.is_file() else ""
+        rel = f"{ctx.cfg.roadmap.active_dir}/{job.name}/README.md"
+        mb = gitops.git(ws.workdir, "merge-base", f"origin/{ctx.cfg.project.branch}", "HEAD", check=False).strip()
+        return additions.citation_table_problems(report, gates.file_at(ws.workdir, mb, rel) if mb else None, new,
+                                                 job.name, citable_names(ctx, ws))
 
     def comment_body(self, job: Job, ctx: Context, ws: Workspace) -> str:
         j = board.parse_job_id(job.id)

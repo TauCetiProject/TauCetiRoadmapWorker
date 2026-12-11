@@ -8,11 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import cli, intake, layout, relayout, replies
+from tauceti_roadmap_worker import cli, intake, layout, relayout, replies, sectiontags
 from tauceti_roadmap_worker.gh import GHError, GHRateLimited
 
 from .fakes import FakeBoard, example_config
 from .test_prreview import H1, H2, REPO, ContentGH, created, node, review_job, sync, verdict_file
+from .test_sectiontags import tagged
 
 OLD = """# Roadmap: toy groups
 
@@ -121,6 +122,41 @@ def test_a_section_permutation_is_exactly_a_reordering():
     assert layout.section_permutation(OLD, new.replace("\n\n## Conventions", "\n\n\n## Conventions"))
 
 
+# A README with section tags: anchors on its layers and targets (`tagged`), and on two headings the
+# reordering moves (matched without their anchors, `layout.title_key`).
+def anchored(text: str) -> str:
+    return (tagged(text).replace("## Scope and ownership\n", '## Scope and ownership<a id="2bcdfg"></a>\n')
+            .replace("## Exact supplier contracts\n", '## Exact supplier contracts<a id="3cdfgh"></a>\n'))
+
+
+@pytest.mark.parametrize("plain", [OLD, OLD.split("## References")[0]], ids=["references", "no-references"])
+def test_a_tagged_readme_is_reordered_with_its_anchors_on_their_headings(plain):
+    text = anchored(plain)
+    new = layout.reorder(text)
+    assert sectiontags.strip_tags(new) == layout.reorder(plain) != plain      # what the untagged twin gets
+    assert headings(sectiontags.strip_tags(new)) == headings(layout.reorder(plain))
+    assert layout.moved(text) == [h + a for h, a in zip(layout.moved(plain), ('<a id="2bcdfg"></a>',
+                                                                              '<a id="3cdfgh"></a>', ""))]
+    for line in text.split("\n"):                                        # each anchor still glued to its heading
+        if sectiontags.TAG_ANCHOR.search(line):
+            assert line in new.split("\n")
+    assert sorted(sectiontags.tags(new)) == sorted(sectiontags.tags(text)) and layout.section_permutation(text, new)
+    assert layout.reorder(new) == new and layout.lacks(text) == layout.lacks(plain)
+    # An anchor moved to another heading is no reordering (the sections are not those of the original).
+    moved_anchor = new.replace('<a id="72222b"></a>', "").replace("### 2.1 Lagrange", '### 2.1 Lagrange<a id="72222b"></a>')
+    assert sectiontags.tags_only(new, moved_anchor) and not layout.section_permutation(text, moved_anchor)
+
+
+def test_the_command_reorders_a_tagged_local_readme(tmp_path):
+    path = tmp_path / "README.md"
+    text = anchored(OLD.split("## References")[0])
+    path.write_text(text, encoding="utf-8")
+    assert cli.main(["layout", str(path), "--write"]) == 0
+    written = path.read_text(encoding="utf-8")
+    assert written == layout.reorder(text) != text
+    assert headings(written)[-2:] == ["scope and ownership", "exact supplier contracts"]
+
+
 def test_the_command_reorders_a_local_readme(tmp_path, capsys):
     path = tmp_path / "README.md"
     path.write_text(OLD, encoding="utf-8")
@@ -134,17 +170,20 @@ def test_the_command_reorders_a_local_readme(tmp_path, capsys):
 # --- the intake: a layout-only push carries the acceptance ------------------------------------------------
 
 FOO = "TauCetiRoadmap/Foo"
+BASE = "b" * 40
 
 
 def layout_gh(new_readme: str, lean_changed: bool = False, labels=("ai-found-no-errors",), comments=None):
-    """Pull request #12 moved from H1, accepted, to H2, whose README is `new_readme` (H1's is OLD)."""
+    """Pull request #12 moved from H1, accepted, to H2, whose README is `new_readme` (H1's is OLD). Its merge
+    base with main is BASE, where the folder held other files: the pull request is a revision."""
     job = review_job(40, 1, 12, H1, "done")
     entries = {(H1, FOO): {"README.md": "readme-1", "Suggested.lean": "lean-1", "metadata.toml": "meta"},
                (H2, FOO): {"README.md": "readme-2", "Suggested.lean": "lean-2" if lean_changed else "lean-1",
                            "metadata.toml": "meta"}}
     gh = ContentGH([node(12, H2, labels=labels)], files=verdict_file(job, "accepted", H1),
                    trees={(H1, FOO): "tree-1", (H2, FOO): "tree-2"}, entries=entries,
-                   blobs={(H1, f"{FOO}/README.md"): OLD, (H2, f"{FOO}/README.md"): new_readme}, comments=comments)
+                   blobs={(H1, f"{FOO}/README.md"): OLD, (H2, f"{FOO}/README.md"): new_readme}, comments=comments,
+                   bases={H2: BASE})
     return gh, job
 
 
@@ -174,6 +213,58 @@ def test_a_push_that_only_reorders_the_readme_sections_keeps_the_label_and_files
     gh, job = layout_gh(layout.reorder(OLD), labels=())
     out, fake = sync(gh, [job])
     assert ("POST", f"repos/{REPO}/issues/12/labels", {"labels": ["ai-found-no-errors"]}) in gh.writes and created(fake) == []
+
+
+def test_a_push_that_only_changes_section_tags_keeps_the_label_and_files_no_review():
+    # (`[prreview] tags_only`: section tags understood. Off, the default, the same push is a change: below.)
+    gh, job = layout_gh(tagged(OLD))
+    out, fake = sync(gh, [job])
+    assert out[0] == "#12: ai-found-no-errors removed (head moved)" and created(fake) == [("PRREVIEW-Foo~2", "Foo")]
+    assert gh.base_reads == 0
+    gh, job = layout_gh(tagged(OLD))
+    out, fake = sync(gh, [job], tags_only=True)
+    assert created(fake) == [] and ("DELETE", f"repos/{REPO}/issues/12/labels/ai-found-no-errors", {}) not in gh.writes
+    assert out == [f"#12: layout note posted ({H2[:7]} only changes the section tags of the README of {H1[:7]})",
+                   (f"#12: ai-found-no-errors kept (the roadmap folders at {H2[:7]} are those of {H1[:7]}, up to the section "
+                    "tags of the README of Foo, whose acceptance stands: the head only moved, no review filed)")]
+    [(method, path, payload)] = gh.writes
+    note = payload["body"]
+    assert note.startswith(f"Housekeeping at `{H2[:7]}`: only the section tags of the README changed in `Foo/` since "
+                           f"`{H1[:7]}` (anchors `<a id=\"...\"></a>` added to its units or moved with them, none removed).")
+    assert intake.layout_record(note) == {"from": H1, "head": H2, "folders": ["Foo"], "kind": "tags"}
+    # One anchor more on a head that had the others: carried too.
+    gh, job = layout_gh(tagged(OLD))
+    gh.blobs[(H1, f"{FOO}/README.md")] = tagged(OLD).replace('<a id="72222f"></a>', "")
+    assert '<a id="72222f"></a>' in tagged(OLD)
+    out, fake = sync(gh, [job], tags_only=True)
+    assert created(fake) == [] and "up to the section tags of the README of Foo" in out[1]
+    # Tags with the sections reordered: carried as a reordering, and the note says the tags changed too.
+    gh, job = layout_gh(tagged(layout.reorder(OLD)))
+    out, fake = sync(gh, [job], tags_only=True)
+    assert created(fake) == [] and "up to the order of the README sections of Foo" in out[1]
+    [(_m, _p, payload)] = gh.writes
+    assert ("Every section reads as it did there, word for word apart from its section tags (anchors added to its "
+            "units or moved with them, none removed), and every other file") in payload["body"]
+    # Without tags the reordering's note is as it was (the test above).
+    # Tags and a word: a change.
+    gh, job = layout_gh(tagged(OLD).replace("least positive", "smallest positive"))
+    out, fake = sync(gh, [job], tags_only=True)
+    assert out[0] == "#12: ai-found-no-errors removed (head moved)" and created(fake) == [("PRREVIEW-Foo~2", "Foo")]
+
+
+@pytest.mark.parametrize("head", ["every tag removed", "one tag removed", "one tag replaced", "one removed, reordered"])
+def test_a_head_that_loses_a_section_tag_is_a_change(head):
+    # Tags are permanent: a head without a tag the accepted head carried is reviewed again, as a plan would,
+    # section tags understood (`tags_only`) or not.
+    before = tagged(OLD)
+    after = {"every tag removed": OLD, "one tag removed": before.replace('<a id="72222c"></a>', ""),
+             "one tag replaced": before.replace("72222c", "9zzzzz"),
+             "one removed, reordered": layout.reorder(before.replace('<a id="72222c"></a>', ""))}[head]
+    gh, job = layout_gh(after)
+    gh.blobs[(H1, f"{FOO}/README.md")] = before
+    for understood in (True, False):
+        out, fake = sync(gh, [job], tags_only=understood)
+        assert out[0] == "#12: ai-found-no-errors removed (head moved)" and created(fake) == [("PRREVIEW-Foo~2", "Foo")]
 
 
 @pytest.mark.parametrize("edit", ["word", "lean", "section"])
@@ -385,6 +476,13 @@ def test_a_folder_settled_at_the_head_before_a_reordering_is_not_reviewed_again(
                    entries=entries, blobs={(H1, f"{FOO}/README.md"): OLD, (H2, f"{FOO}/README.md"): layout.reorder(OLD)})
     _out, fake = sync(gh, [foo, bar])
     assert created(fake) == [("PRREVIEW-Bar~2", "Bar")] and gh.writes == []
+    # Foo with only its section tags changed: the same, with no record needed, section tags understood.
+    gh.blobs[(H2, f"{FOO}/README.md")] = tagged(OLD)
+    gh.bases = {H2: BASE}
+    _out, fake = sync(gh, [foo, bar], tags_only=True)
+    assert created(fake) == [("PRREVIEW-Bar~2", "Bar")] and gh.writes == []
+    _out, fake = sync(gh, [foo, bar])
+    assert sorted(created(fake)) == [("PRREVIEW-Bar~2", "Bar"), ("PRREVIEW-Foo~2", "Foo")]
     # Foo with a word changed as well: both are reviewed.
     gh.blobs[(H2, f"{FOO}/README.md")] = layout.reorder(OLD).replace("least positive", "smallest positive")
     _out, fake = sync(gh, [foo, bar])

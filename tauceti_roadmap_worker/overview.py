@@ -33,7 +33,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import agents, gates, intake, layout, openroadmaps, prbatch, prompts, relayout
+from . import agents, gates, intake, layout, openroadmaps, prbatch, prompts, relayout, sectiontags
 from .gh import GHError, GHHalt, GHRateLimited
 
 OUT_NAME, PLAN_NAME, CHECK_NAME, SENTENCES_NAME = "opening.md", "overview.json", "check.json", "sentences.json"
@@ -59,8 +59,12 @@ def words(text: str) -> int:
 
 
 def opening_problems(new: str, old: str) -> list[str]:
-    """Why an opening the agent wrote is refused: the form the brief asks for, checked mechanically."""
+    """Why an opening the agent wrote is refused: the form the brief asks for, checked mechanically.
+    The anchors of section tags (`sectiontags`) in the old opening are the author's: the new one has the
+    same, no more and no fewer."""
     problems = []
+    if Counter(sectiontags.tags(old)) != Counter(sectiontags.tags(new)):
+        problems.append("it adds or drops the anchor of a section tag (`<a id=\"...\"></a>`): keep each as it is")
     if not new.strip().startswith("**Summary.**"):
         problems.append("it does not open with `**Summary.**`")
     if words(new) > WORD_LIMIT:

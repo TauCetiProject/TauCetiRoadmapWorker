@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import depgraph
+from . import additions, depgraph, sectiontags
 from .board import NAME_RE
 
 
@@ -113,10 +113,12 @@ def _hits(pattern: str, text: str, flags: int = 0) -> list[Hit]:
     return out
 
 
+# The keyword of an import line: `import`, `public import`, `meta import`, `public meta import`.
+IMPORT_KEYWORD = r"(?:public[ \t]+)?(?:meta[ \t]+)?import"
 DECL_START = re.compile(
     r"^(?:@\[[^\]]*\]\s*)?(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local)\s+)*"
     r"(?P<kw>def|abbrev|instance|theorem|lemma|example|structure|class|inductive|opaque|axiom|namespace|section|end|"
-    r"open|variable|universe|import|public import|set_option|#[a-z_]+)\b", re.M)
+    rf"open|variable|universe|{IMPORT_KEYWORD}|set_option|#[a-z_]+)\b", re.M)
 
 
 def lean_blocks(code: str) -> list[tuple[str, int, str]]:
@@ -133,10 +135,6 @@ def lean_blocks(code: str) -> list[tuple[str, int, str]]:
 
 def scan_set_option(lean: str) -> list[Hit]:
     return _hits(r"\bset_option\b", strip_lean_comments(lean))
-
-
-def scan_mathlib_subimports(lean: str) -> list[Hit]:
-    return _hits(r"^(?:public\s+)?import\s+Mathlib\.\S+", strip_lean_comments(lean), re.M)
 
 
 def scan_sorry_data(lean: str) -> list[Hit]:
@@ -160,16 +158,25 @@ def scan_lean_residue(lean: str) -> list[Hit]:
     return _hits(pattern, code, re.M)
 
 
-def scan_missing_mathlib_import(lean: str) -> list[Hit]:
-    return [] if re.search(r"^(?:public\s+)?import\s+Mathlib\s*$", lean, re.M) else [Hit(1, "no `import Mathlib` line")]
+def scan_no_imports(lean: str) -> list[Hit]:
+    """A file that imports nothing: it cannot state anything about Mathlib's or Tau Ceti's objects."""
+    return [] if lean_imports(lean) else [Hit(1, "no import line")]
 
 
-IMPORT_LINE = re.compile(r"^[ \t]*(?P<text>(?:public\s+)?import\s+(?P<module>[\w.«»]+))", re.M)
-IMPORTS_RULE = ("Suggested.lean imports: `import Mathlib` first, then only the individual `TauCeti.*` modules used "
-                "(never `Mathlib.<submodule>`); found: ")
+# An import line in every form Lean accepts: `public`, `meta` and `all` around the module's name.
+IMPORT_LINE = re.compile(rf"^[ \t]*(?P<text>{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?(?P<module>[\w.«»]+))", re.M)
+MODULE_LINE = re.compile(r"^[ \t]*module[ \t]*$", re.M)          # the module system's first line
+IMPORTS_RULE = ("Suggested.lean imports: the Mathlib modules it needs and the `TauCeti.*` modules it uses, each once "
+                "and all in the header, nothing else; found: ")
 IMPORTS_MISSING = "Suggested.lean imports: TauCeti module {name} does not exist at the pinned Tau Ceti"
+IMPORTS_MISSING_MATHLIB = "Suggested.lean imports: Mathlib module {name} does not exist at the pinned Mathlib"
+# A bare `import Mathlib`: a note about form, reported and never a failure.
+WHOLE_MATHLIB_NOTE = ("Suggested.lean line {line}, about form: `import Mathlib` imports all of Mathlib; the aim is the "
+                      "Mathlib modules the file needs (`#min_imports` gives a starting list). Never a finding.")
 IMPORTS_LISTED = 12
 TAUCETI_SOURCES = Path(".lake") / "packages" / "TauCeti" / "TauCeti"
+MATHLIB_SOURCES = Path(".lake") / "packages" / "mathlib" / "Mathlib"
+MATHLIB_MARKER = "Init.lean"          # a file every Mathlib checkout has: the sources are complete enough to ask
 
 
 def lean_imports(lean: str) -> list[tuple[int, str, str]]:
@@ -177,6 +184,32 @@ def lean_imports(lean: str) -> list[tuple[int, str, str]]:
     code = strip_lean_comments(lean)
     return [(code.count("\n", 0, m.start()) + 1, m.group("module"), " ".join(m.group("text").split()))
             for m in IMPORT_LINE.finditer(code)]
+
+
+def lean_header_end(code: str) -> int | None:
+    """The line of the first command of comment-stripped Lean code that is not an import (None when
+    there is none): the header is what comes before it."""
+    return next((line for kw, line, _ in lean_blocks(code) if not re.fullmatch(IMPORT_KEYWORD, kw)), None)
+
+
+def header_last_line(lean: str) -> int:
+    """The last line of the file's header: its last import line before the first other command, else
+    its `module` line, else 0 (no header)."""
+    code = strip_lean_comments(lean)
+    end = lean_header_end(code)
+    module = MODULE_LINE.search(code)
+    lines = [line for line, _m, _t in lean_imports(lean) if end is None or line < end]
+    if module and (end is None or code.count("\n", 0, module.start()) + 1 < end):
+        lines.append(code.count("\n", 0, module.start()) + 1)
+    return max(lines, default=0)
+
+
+def without_import_header(lean: str) -> str:
+    """The file with the import lines of its header blanked (line numbers kept): a scan for names
+    reads no module path."""
+    end = lean_header_end(strip_lean_comments(lean))
+    header = {line for line, _m, _t in lean_imports(lean) if end is None or line < end}
+    return "\n".join("" if k in header else text for k, text in enumerate(lean.split("\n"), start=1))
 
 
 def tauceti_imports(lean: str) -> list[str]:
@@ -193,31 +226,67 @@ def tauceti_sources(checkout: Path | None) -> Path | None:
     return path if path.is_dir() else None
 
 
+def mathlib_sources(checkout: Path | None) -> Path | None:
+    """Where a checkout wired to its Lake packages holds the pinned Mathlib's sources
+    (`.lake/packages/mathlib/Mathlib`), or None when they are not at hand (nothing to verify against):
+    the directory counts only when it holds `Mathlib/Init.lean`, so that an empty or half-made clone
+    never reports a module missing."""
+    if checkout is None:
+        return None
+    path = Path(checkout) / MATHLIB_SOURCES
+    return path if (path / MATHLIB_MARKER).is_file() else None
+
+
+def is_mathlib_module(module: str) -> bool:
+    """`Mathlib` itself or one of its modules, `Mathlib.<Path>`."""
+    return module == "Mathlib" or module.startswith("Mathlib.")
+
+
+def module_components(module: str) -> list[str]:
+    """The components of a module's name with their `«»` removed: `TauCeti.«Foo».Bar` is
+    `TauCeti`, `Foo`, `Bar` (a dot inside `«»` belongs to its component)."""
+    return [part.replace("«", "").replace("»", "") for part in re.split(r"\.(?![^«]*»)", module)]
+
+
+def _module_file_exists(module: str, sources: Path) -> bool:
+    """Whether `<Root>.<Path>` is a file `<sources>/<Path>.lean` (a directory of that name is not)."""
+    parts = module_components(module)[1:]
+    if not parts or not all(parts):
+        return False
+    return Path(sources, *parts[:-1], parts[-1] + ".lean").is_file()
+
+
+def mathlib_module_exists(module: str, sources: Path | None) -> bool:
+    """Whether `Mathlib.<Path>` is a module of the pinned Mathlib: `<sources>/<Path>.lean` (`Mathlib`
+    itself always is). Without the sources the question cannot be answered and the module passes."""
+    if sources is None or module == "Mathlib":
+        return True
+    return _module_file_exists(module, sources)
+
+
 def tauceti_module_exists(module: str, sources: Path | None) -> bool:
     """Whether `TauCeti.<Path>` is a module of the pinned Tau Ceti: `<sources>/<Path>.lean`. Without
     the sources the question cannot be answered and the module passes."""
     if sources is None:
         return True
-    parts = module.split(".")[1:]
-    if not parts or not all(parts):
-        return False
-    return (Path(sources) / Path(*parts)).with_suffix(".lean").is_file()
+    return _module_file_exists(module, sources)
 
 
-def scan_lean_imports(lean: str, tauceti: Path | None = None) -> list[Hit]:
-    """The header's imports: `import Mathlib` first, then zero or more `import TauCeti.<Path>` lines,
-    each once, nothing else, nothing below the header (the maintainer's rule of 2026-10-19). With the
-    pinned Tau Ceti's sources at hand (`tauceti`), every `TauCeti.*` module must exist there. A file
-    with no import at all is `no-import-mathlib`'s finding."""
-    code = strip_lean_comments(lean)
+def scan_lean_imports(lean: str, tauceti: Path | None = None, mathlib: Path | None = None) -> list[Hit]:
+    """The header's imports: the Mathlib modules the file needs (`import Mathlib.<Path>`) and the
+    `TauCeti.<Path>` modules it uses, in any order, each once, nothing else (no roadmap's module, no
+    other package), nothing below the header. The list need not be minimal: a module the file does not
+    need is not a hit. A bare `import Mathlib` is accepted: a note about form (`whole_mathlib_notes`),
+    never a hit. With the pinned sources at hand (`tauceti`, `mathlib`), every `TauCeti.*` and
+    `Mathlib.*` module must exist there. A file with no import at all is `no-imports`' finding."""
     imports = lean_imports(lean)
     if not imports:
         return []
-    header_end = next((line for kw, line, _ in lean_blocks(code) if kw not in ("import", "public import")), None)
-    found, ok, seen = [], imports[0][1] == "Mathlib", set()
-    for k, (line, module, text) in enumerate(imports):
+    header_end = lean_header_end(strip_lean_comments(lean))
+    found, ok, seen = [], True, set()
+    for line, module, text in imports:
         late = header_end is not None and line > header_end
-        allowed = module == "Mathlib" if k == 0 else module.startswith("TauCeti.")
+        allowed = is_mathlib_module(module) or module.startswith("TauCeti.")
         if not allowed or late or module in seen:
             ok = False
         seen.add(module)
@@ -226,11 +295,18 @@ def scan_lean_imports(lean: str, tauceti: Path | None = None) -> list[Hit]:
     if not ok:
         listed = ", ".join(found[:IMPORTS_LISTED]) + (f", … and {len(found) - IMPORTS_LISTED} more" if len(found) > IMPORTS_LISTED else "")
         hits.append(Hit(imports[0][0], IMPORTS_RULE + listed))
-    if tauceti is not None:
-        for line, module, _text in imports:
-            if module.startswith("TauCeti.") and not tauceti_module_exists(module, tauceti):
-                hits.append(Hit(line, IMPORTS_MISSING.format(name=module)))
+    for line, module, _text in imports:
+        if tauceti is not None and module.startswith("TauCeti.") and not tauceti_module_exists(module, tauceti):
+            hits.append(Hit(line, IMPORTS_MISSING.format(name=module)))
+        if mathlib is not None and is_mathlib_module(module) and not mathlib_module_exists(module, mathlib):
+            hits.append(Hit(line, IMPORTS_MISSING_MATHLIB.format(name=module)))
     return hits
+
+
+def whole_mathlib_notes(lean: str) -> list[str]:
+    """The note about form for each bare `import Mathlib` of the file (`WHOLE_MATHLIB_NOTE`): reported in
+    `GateResult.notes`, never counted."""
+    return [WHOLE_MATHLIB_NOTE.format(line=line) for line, module, _text in lean_imports(lean) if module == "Mathlib"]
 
 
 def scan_lean_length(lean: str, max_lines: int) -> list[Hit]:
@@ -581,9 +657,16 @@ PROCESS_WORDS = (r"\(removed\)|\b(?:explorer'?s?|sources?|handoff|hand-off|revie
 
 def scan_process_residue(readme: str, linked: frozenset[str] = frozenset()) -> list[Hit]:
     """Process words, and `<a id=` anchor tags other than the ones that keep a link working
-    (`kept_anchor_lines`; `linked`: the fragments by which other roadmaps link to this README)."""
+    (`kept_anchor_lines`; `linked`: the fragments by which other roadmaps link to this README). A
+    section tag's anchor (`sectiontags.TAG_ANCHOR`, `<a id="7k2qxm"></a>`) is a permanent identifier,
+    not residue."""
     kept = kept_anchor_lines(readme, linked)
-    tags = [h for h in _hits(r"<a id=", readme, re.IGNORECASE) if h.line - 1 not in kept]
+    tagged = {m.start() for m in sectiontags.TAG_ANCHOR.finditer(readme)}
+    lines, tags = readme.split("\n"), []
+    for m in re.finditer(r"<a id=", readme, re.IGNORECASE):
+        line = readme.count("\n", 0, m.start()) + 1
+        if m.start() not in tagged and line - 1 not in kept:
+            tags.append(Hit(line, lines[line - 1].strip()[:160]))
     return sorted(_hits(PROCESS_WORDS, readme, re.I) + tags, key=lambda h: h.line)
 
 
@@ -598,6 +681,10 @@ def scan_process_residue(readme: str, linked: frozenset[str] = frozenset()) -> l
 # links to. Without it the link opens the README at its top; with it the revision that renames the
 # heading breaks no link and asks nothing of the roadmap that links (`overlaps.anchors` counts the tag,
 # so the overlap check no longer reports the anchor as dropped).
+#
+# A section tag's anchor (`sectiontags`: `<a id="7k2qxm"></a>` glued to a unit's heading or bold label) is
+# not residue either: it is a permanent identifier. The repair leaves it, and every link to it, as they
+# are, and treats every other anchor as it did before section tags.
 
 ANCHOR_TAG = re.compile(r"""<a\s+(?:id|name)\s*=\s*(["'])(?P<id>[^"'<>]*)\1\s*>(?P<body>[^<]*)</a>""", re.IGNORECASE)
 ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(?P<text>.*?))?(?:[ \t]+#+)?[ \t]*$")
@@ -661,7 +748,7 @@ def kept_anchor_lines(readme: str, linked: frozenset[str]) -> set[int]:
     its GitHub id, and a link another roadmap makes to that id then opens the README at its top. A line
     that is exactly `<a id="old-id"></a>`, outside fenced code, keeps the link: it stays when another
     roadmap links to that id (`linked`) and no heading of this README has the id as its own slug. Every
-    other anchor tag is residue (`strip_anchors` removes it)."""
+    other anchor tag but a section tag's (`sectiontags`) is residue (`strip_anchors` removes it)."""
     if not linked or "<a " not in readme:
         return set()
     lines, fenced, found = readme.split("\n"), "", []
@@ -691,9 +778,12 @@ def kept_anchor_lines(readme: str, linked: frozenset[str]) -> set[int]:
 def drop_anchor_tags(line: str) -> str:
     """The line without its anchor tags: a tag wrapping text leaves the text; an empty tag goes, with
     the space after it when a space (or the line's start) precedes it, so that `a <tag> b` reads
-    `a b` and `### <tag>0.1` reads `### 0.1`."""
+    `a b` and `### <tag>0.1` reads `### 0.1`. A section tag's anchor (`sectiontags.is_tag_anchor`)
+    stays where it is."""
     out, last = [], 0
     for m in ANCHOR_TAG.finditer(line):
+        if sectiontags.is_tag_anchor(m.group(0)):
+            continue
         out.append(line[last:m.start()])
         end = m.end()
         if m.group("body"):
@@ -729,7 +819,9 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
     on the tag's line, else the next heading when only blank lines or other tags come between, else
     the heading of the section the tag stands in. Headings are ATX headings outside fenced code;
     slugs are de-duplicated as GitHub does (`-1`, `-2`, ...). A line that held only tags goes, with a
-    blank line after it when one also precedes it."""
+    blank line after it when one also precedes it. A section tag's anchor (`sectiontags`) stays, with
+    every link to it; a line left holding section-tag anchors alone stays too, and counts for the other
+    tags as a line of tags (they mark the next heading), as it did before section tags."""
     lines, out, fenced = (readme or "").split("\n"), [], ""
     slugs: list[str] = []
     seen: dict[str, int] = {}
@@ -755,13 +847,18 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
             fenced = "" if fence and fence.group(1)[0] == fenced[0] and len(fence.group(1)) >= len(fenced) else fenced
         elif fence:
             fenced = fence.group(1)
-        ids = [m.group("id") for m in ANCHOR_TAG.finditer(line)]
+        ids = [m.group("id") for m in ANCHOR_TAG.finditer(line) if not sectiontags.is_tag_anchor(m.group(0))]
         if ids:
             removed += len(ids)
             line = drop_anchor_tags(line)
         if ids and not line.strip():
             waiting += ids
             drop_blank = bool(out) and not out[-1].strip()
+            continue
+        if line.strip() and not sectiontags.strip_tags(line).strip():
+            waiting += ids              # section-tag anchors alone: the line stays, the others wait as before
+            out.append(line)
+            drop_blank = False
             continue
         if drop_blank and not line.strip():
             drop_blank = False
@@ -785,7 +882,7 @@ def strip_anchors(readme: str, linked: frozenset[str] = frozenset()) -> AnchorRe
     if not removed:
         return AnchorRepair(readme)
 
-    known, rewritten, unresolved = set(slugs), 0, []
+    known, rewritten, unresolved = set(slugs) | set(sectiontags.tags(text)), 0, []     # (a link to a tag stays)
 
     def relink(m: re.Match) -> str:
         nonlocal rewritten
@@ -839,7 +936,9 @@ _BARE_LAYER_ID = re.compile(r"\A(?:(?:Layer|Lane|Part|Stage|Milestone) [A-Za-z0-
 def readme_layers(readme: str) -> list[tuple[str, str, int]]:
     """(id, title, line) of each layer of a README as the progress tools read them (`_LAYER_FORMS`),
     in order, the first heading of each id only: `## Layer 2: Rings (p odd)` is ("Layer 2", "Layer 2:
-    Rings", its line). The coverage block of a roadmap's STATUS.md is keyed by these ids."""
+    Rings", its line). The coverage block of a roadmap's STATUS.md is keyed by these ids. Read without
+    section tags (`sectiontags.strip_tags`): a tag's anchor is no part of a title."""
+    readme = sectiontags.strip_tags(readme or "")
     found = next((ms for ms in (list(rx.finditer(readme)) for rx in _LAYER_FORMS) if ms), [])
     out, seen = [], set()
     for m in found:
@@ -858,6 +957,16 @@ def scan_layer_ids(readme: str) -> list[Hit]:
     and every progress report on the roadmap then fails its check; `## Layer 2: Rings` names it `Layer 2`."""
     return [Hit(line, f"layer id {lid[:80]!r}; write `Layer N: title`")
             for lid, _title, line in readme_layers(readme) if not _BARE_LAYER_ID.match(lid)]
+
+
+def lean_text_hits(lean: str, statement_hygiene: bool = True) -> dict[str, list[Hit]]:
+    """The text checks of `scan_folder` that read a `Suggested.lean` alone, by their count's name: what a
+    supplier's file, changed by a supplier addition (`additions.lean_gate_problems`), is held to too."""
+    return {"set_option": scan_set_option(lean), "sorry-data": scan_sorry_data(lean),
+            "sorry-examples": scan_sorry_examples(lean), "residue": scan_lean_residue(lean),
+            "private-paths": scan_private_paths(lean),
+            "statement-hygiene": scan_lean_statement_hygiene(lean) if statement_hygiene else [],
+            "empty-sections": empty_lean_sections(lean)}
 
 
 # --- mechanical README/Lean agreement (mech_check.py) ----------------------------------------------
@@ -899,7 +1008,8 @@ def readme_targets(readme: str) -> list[str]:
     """The targets of a README in TauCetiRoadmap form: the `### k.n` subsections of its layers (the
     README-shape brief), else the bold target names that open paragraphs inside its layers. Bold
     names outside the layers (a consumer named under `## Downstream consumers`) are not targets. A
-    README with no `## Layer` sections is read whole."""
+    README with no `## Layer` sections is read whole. Read without section tags
+    (`sectiontags.strip_tags`): a tag's anchor is no part of a target."""
     def scan(lines: list[str]) -> list[str]:
         subs, bold, fenced = [], [], False
         for line in lines:
@@ -912,7 +1022,7 @@ def readme_targets(readme: str) -> list[str]:
             elif (m := TARGET_HEADING.match(line)) and not m.group(1).startswith(NOT_TARGETS):
                 bold.append(m.group(1).strip().rstrip("."))
         return subs or bold
-    lines, layered, inside = (readme or "").splitlines(), [], False
+    lines, layered, inside = sectiontags.strip_tags(readme or "").splitlines(), [], False
     for line in lines:
         if line.startswith("## "):
             inside = line.startswith("## Layer")
@@ -1077,6 +1187,9 @@ class GateResult:
     counts: dict[str, int] = field(default_factory=dict)
     details: dict[str, list] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # The other roadmap folders (relative to the active directory) whose change is a supplier addition
+    # (`[roadmap] supplier_gaps = "add"`): no outside-folder hit; the lanes and the review read them here.
+    additions: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -1095,8 +1208,11 @@ class GateResult:
         return f"gate {self.name}: " + " ".join(f"{k}={v}" for k, v in self.counts.items()) + (" OK" if self.ok else " FAIL")
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "ok": self.ok, "counts": self.counts, "notes": self.notes,
-                "details": {k: [h.__dict__ if isinstance(h, Hit) else h for h in v] for k, v in self.details.items()}}
+        out = {"name": self.name, "ok": self.ok, "counts": self.counts, "notes": self.notes,
+               "details": {k: [h.__dict__ if isinstance(h, Hit) else h for h in v] for k, v in self.details.items()}}
+        if self.additions:
+            out["additions"] = list(self.additions)
+        return out
 
 
 ROADMAP_FILES = ("README.md", "Suggested.lean", "metadata.toml")     # `[gates] roadmap_files` by default
@@ -1107,7 +1223,6 @@ class GateOptions:
     content_repo: str = "TauCetiProject/TauCetiRoadmap"
     active_dir: str = "TauCetiRoadmap"
     max_lean_lines: int = 5000
-    forbid_mathlib_subimports: bool = True
     forbidden_patterns: list[str] = field(default_factory=list)
     dropped_names: list[str] = field(default_factory=list)
     outside_folder_allow: list[str] = field(default_factory=list)
@@ -1115,6 +1230,7 @@ class GateOptions:
     sibling_readmes: dict[str, str] = field(default_factory=dict)
     main_extended: list[str] = field(default_factory=list)
     tauceti_sources: Path | None = None      # the pinned Tau Ceti's sources, when a wired checkout holds them
+    mathlib_sources: Path | None = None      # the pinned Mathlib's sources, likewise
     # The roadmap's folder under `active_dir` when it is not `<Name>`: a nested roadmap
     # (`RepresentationTheory/CompactGroups`, module `TauCetiRoadmap.RepresentationTheory.CompactGroups.Suggested`).
     folder: str = ""
@@ -1131,23 +1247,41 @@ class GateOptions:
     # (`depgraph.open_cycles`), which neither the merge order nor `sibling_readmes` can show.
     open_readmes: list[tuple[str, str, str]] = field(default_factory=list)
     pull_request: int = 0
+    # `[roadmap] supplier_gaps`. Under "add" the gate counts the supplier gaps the README has and
+    # `base_readme` (the README before the change; None: not known, no count) did not (`gaps`), and a
+    # supplier addition to another roadmap's folder is no outside-folder hit (`additions.supplier_addition`).
+    supplier_gaps: str = "contract"
+    base_readme: str | None = None
+    # Under "add", the other roadmap folders (relative to the active directory) a pull request carries that are
+    # held to the additive rule instead of being allowed (the pull-request review of a pull request the worker
+    # ported): each that is on the merge base is a supplier addition for `addition_consumer` ('' : the roadmap
+    # checked), read since the merge base of `addition_base` ('' : `base`) with HEAD, or a hit naming the line;
+    # one that is not on it (a new roadmap) stays allowed.
+    carried_folders: list[str] = field(default_factory=list)
+    addition_base: str = ""
+    addition_consumer: str = ""
 
     @classmethod
     def from_config(cls, cfg, order=None, siblings=None, dropped=None, tauceti=None, merged=None,
-                    open_readmes=None, pull_request: int = 0) -> "GateOptions":
+                    open_readmes=None, pull_request: int = 0, mathlib=None) -> "GateOptions":
         g = cfg.gates
         return cls(content_repo=cfg.repositories.content, active_dir=cfg.roadmap.active_dir,
-                   max_lean_lines=g.max_lean_lines, forbid_mathlib_subimports=g.forbid_mathlib_subimports,
+                   max_lean_lines=g.max_lean_lines,
                    forbidden_patterns=list(g.forbidden_patterns), dropped_names=list(dropped or []),
                    outside_folder_allow=list(g.outside_folder_allow), order=order if g.require_depcheck else None,
                    sibling_readmes=dict(siblings or {}), main_extended=list(cfg.roadmap.main_extended),
-                   tauceti_sources=tauceti, roadmap_files=list(g.roadmap_files), merged=set(merged or ()),
+                   tauceti_sources=tauceti, mathlib_sources=mathlib, roadmap_files=list(g.roadmap_files),
+                   merged=set(merged or ()),
                    statement_hygiene=cfg.prreview.statement_hygiene,
-                   open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request)
+                   open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request,
+                   supplier_gaps=getattr(cfg.roadmap, "supplier_gaps", "contract"))
 
 
 def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateResult:
-    """Every text scanner on one roadmap's README and Suggested.lean (no git, no build)."""
+    """Every text scanner on one roadmap's README and Suggested.lean (no git, no build). The README is
+    read without its section tags (`sectiontags.strip_tags`): every count is its untagged twin's, and
+    every line number of a hit is the file's."""
+    readme = sectiontags.strip_tags(readme or "")
     r = GateResult(name)
     r.add("set_option", scan_set_option(lean))
     r.add("blob", scan_blob_links(readme, opts.content_repo))
@@ -1158,16 +1292,16 @@ def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateRes
     r.add("sorry-examples", scan_sorry_examples(lean))
     r.add("residue", scan_process_residue(readme, linked_anchors(name, opts.open_readmes)) + scan_lean_residue(lean))
     r.add("private-paths", scan_private_paths(readme) + scan_private_paths(lean))
-    r.add("imports", scan_lean_imports(lean, opts.tauceti_sources))
-    r.add("mathlib-subimports", scan_mathlib_subimports(lean) if opts.forbid_mathlib_subimports else [])
-    r.add("no-import-mathlib", scan_missing_mathlib_import(lean))
+    r.add("imports", scan_lean_imports(lean, opts.tauceti_sources, opts.mathlib_sources))
+    r.add("no-imports", scan_no_imports(lean))
+    r.notes += whole_mathlib_notes(lean)          # a bare `import Mathlib`: a note about form, never counted
     r.add("lean-lines", scan_lean_length(lean, opts.max_lean_lines))
     r.add("statement-hygiene", scan_lean_statement_hygiene(lean) if opts.statement_hygiene else [])
     r.add("forbidden", scan_forbidden(readme, opts.forbidden_patterns) + scan_forbidden(lean, opts.forbidden_patterns))
     # a roadmap names itself (its namespace, its title): the list refuses CITATIONS of dropped roadmaps, not the
-    # roadmap of that name when it is the one under review
+    # roadmap of that name when it is the one under review; a module path in the import header is no citation
     others = [n for n in opts.dropped_names if n != name]
-    r.add("dropped", scan_dropped_names(readme, others) + scan_dropped_names(lean, others))
+    r.add("dropped", scan_dropped_names(readme, others) + scan_dropped_names(without_import_header(lean), others))
     r.add("readme-ids-missing", readme_identifiers_missing(readme, lean))
     r.add("empty-sections", empty_lean_sections(lean))
     r.add("round-labels", round_labels(readme + "\n" + lean))
@@ -1185,6 +1319,12 @@ def scan_folder(name: str, readme: str, lean: str, opts: GateOptions) -> GateRes
             problems += depgraph.open_cycles(name, readme, opts.open_readmes, opts.merged, opts.pull_request,
                                              set(opts.main_extended))
         r.add("depcheck", problems)
+    if opts.supplier_gaps == "add" and opts.base_readme is not None:
+        introduced, inherited = additions.new_gaps(opts.base_readme, readme)
+        r.add("gaps", [Hit(g.line, f"a supplier gap this change introduces: {g.text}") for g in introduced])
+        note = additions.inherited_note(inherited)
+        if note:
+            r.notes.append(note)
     return r
 
 
@@ -1197,20 +1337,23 @@ GATE_RULES = {
              "Unicode, or put it in a code span",
     "tex": "no TeX-only syntax (`_{`, `^{`, `\\frac`, `\\mathbb`, `\\sum`, ...) outside code spans and code blocks, "
            "headings included: write it in Unicode or put it in a code span, saying the same mathematics; a heading "
-           "you change gets a new slug, so update the internal links `](#...)` that point at it",
+           "you change gets a new slug, so update the internal links `](#...)` that point at it (a section tag's "
+           "anchor glued to the heading stays on it)",
     "prnum": "no pull-request numbers in the README",
     "sorry-data": "no `sorry` in the body of a `def`, `abbrev`, `instance` or `opaque`",
     "sorry-examples": "every `example` is proved: an admitted example tests nothing",
     "residue": "no process residue: in the README none of `(removed)`, packet, checkpoint, handoff, lean-check, "
-               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags (except a line `<a id=\"old-id\"></a>` "
-               "before a renamed heading whose old id another roadmap links to), TODO, XXX, bold job numbers like "
+               "catalogue, stand-in, so far, to be checked, `<a id=` anchor tags (except a section tag's anchor "
+               "`<a id=\"7k2qxm\"></a>` glued to a unit's heading or bold label, which stays, and a line "
+               "`<a id=\"old-id\"></a>` before a renamed heading whose old id another roadmap links to), TODO, XXX, "
+               "bold job numbers like "
                "`**T123**`, job id, review round; in Suggested.lean no `#print axioms`, `#eval`, `#synth`, `lemma`, "
                "`: True :=` or `: Prop := sorry`",
     "private-paths": "no machine paths (home directories, temporary folders) in the README or Suggested.lean",
-    "imports": "Suggested.lean imports `Mathlib` first, then only the individual `TauCeti.*` modules it uses, each "
-               "once and all in the header, and each one exists at the pinned Tau Ceti",
-    "mathlib-subimports": "no `import Mathlib.<submodule>`: the single line `import Mathlib`",
-    "no-import-mathlib": "Suggested.lean has the line `import Mathlib`",
+    "imports": "Suggested.lean imports only Mathlib modules (`import Mathlib.<Module>`) and individual `TauCeti.*` "
+               "modules, each once and all in the header, and each one exists at the pins: no roadmap's module, no "
+               "other package (a bare `import Mathlib` is a note about form, never a failure)",
+    "no-imports": "Suggested.lean has an import line",
     "lean-lines": "Suggested.lean stays within the project's line limit (`[gates] max_lean_lines`)",
     "statement-hygiene": "Suggested.lean states its targets cleanly: no theorem concluding `Nonempty (A ≅ B)` or "
                          "`∃ e : A ≃ B, …` unless named `nonempty_*`/`exists_*`, no choice in the body of a `def`, "
@@ -1258,6 +1401,12 @@ GATE_RULES = {
                 "the citation this README makes and state the item here, in this roadmap's own words (the special "
                 "case stays where it is: an acyclic merge order comes before citing the more general form), and "
                 "never ask another pull request to change",
+    "gaps": "a roadmap leaves no supplier gap: no `gap:<slug>`, no `What <Supplier> must provide` line and no entry "
+            "of a gap subsection under `## Exact supplier contracts` that the README before this change did not "
+            "have; a statement the supplier does not state is added to the supplier in the same pull request, as a "
+            "new section at the end of one of its layers (with its signature in the supplier's `Suggested.lean` when "
+            "its sections carry them), and cited `<Supplier> §<id>`, or stated here when it is special to this "
+            "roadmap; gaps already on main are a note, never counted",
 }
 
 
@@ -1283,6 +1432,7 @@ RULE_KINDS = {
     "missing-files": SUBSTANCE,         # no README or no Suggested.lean: nothing to review
     "source-material": SUBSTANCE,       # copied sources: a licence matter
     "git": SUBSTANCE,                   # nothing compared: the comparison is unverified
+    "gaps": SUBSTANCE,                  # a dependency written as if supplied that no roadmap states
     "latex": FORMAT,
     "tex": FORMAT,
     "prnum": FORMAT,
@@ -1293,8 +1443,7 @@ RULE_KINDS = {
     "target-ids": FORMAT,
     "empty-sections": FORMAT,
     "imports": FORMAT,                  # an import that breaks the build fails the build
-    "mathlib-subimports": FORMAT,
-    "no-import-mathlib": FORMAT,
+    "no-imports": FORMAT,
     "lean-lines": FORMAT,
     "metadata": FORMAT,
     "blob": FORMAT,
@@ -1356,7 +1505,7 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
     build is part of the roadmap's: a change that passes its own targeted build can still rename or
     drop a declaration a sibling roadmap imports, and the main branch breaks on merge."""
     prefix = re.escape(f"{active_dir}.{folder.strip('/').replace('/', '.')}")
-    pattern = re.compile(rf"^[ \t]*(?:public\s+)?import\s+{prefix}(?:\.[\w«».]+)?\s*$", re.M)
+    pattern = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?{prefix}(?:\.[\w«».]+)?\s*$", re.M)
     base, own = Path(root) / active_dir, Path(root) / active_dir / folder.strip("/")
     out = []
     for path in sorted(base.rglob("*.lean")) if base.is_dir() else []:
@@ -1427,16 +1576,36 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     lean = lean_path.read_text(encoding="utf-8", errors="replace")
     if opts.tauceti_sources is None:
         opts = _replace(opts, tauceti_sources=tauceti_sources(root))
+    if opts.mathlib_sources is None:
+        opts = _replace(opts, mathlib_sources=mathlib_sources(root))
+    adding = opts.supplier_gaps == "add"
+    if adding and base and opts.base_readme is None:
+        # The README before the change: on the merge base with `base` ('' for a roadmap new there).
+        try:
+            at = _git(root, "merge-base", base, "HEAD").strip()
+            opts = _replace(opts, base_readme=base_readme(root, at, folder, opts.active_dir) or "")
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            pass                              # the git count below reports it
     r = scan_folder(name, readme_path.read_text(encoding="utf-8", errors="replace"), lean, opts)
     r.add("metadata", metadata_problems(root, opts.active_dir, folder))
     r.add("stray-files", stray_files(root, folder, opts.roadmap_files))
     material = tree_source_problems(root, folder)
+    suppliers: list[str] = []                  # the supplier folders whose Suggested.lean an addition changes
     try:
         r.add("dirty", [line for line in _git(root, "status", "--short").splitlines() if line.strip()])
         if base:
             mb = _git(root, "merge-base", base, "HEAD").strip()
             changed = [p for p in _git(root, "diff", "--name-only", mb, "HEAD").splitlines() if p.strip()]
-            r.add("outside-folder", outside_folder(changed, folder, opts.outside_folder_allow))
+            outside = outside_folder(changed, folder, opts.outside_folder_allow)
+            if adding:
+                at = _git(root, "merge-base", opts.addition_base, "HEAD").strip() if opts.addition_base else mb
+                prefix = opts.active_dir.strip("/") + "/"
+                new = {f for f in opts.carried_folders if file_at(root, at, f"{prefix}{f}/README.md") is None}
+                outside = [p for p in outside if not any(p.startswith(f"{prefix}{f}/") for f in new)]
+                outside, found = supplier_additions(root, at, outside, opts.active_dir, opts.addition_consumer or name)
+                r.additions = [a.folder for a in found]
+                suppliers = [a.folder for a in found if a.lean]
+            r.add("outside-folder", outside)
             for p in changed:
                 if not p.startswith(folder.rstrip("/") + "/") and (root / p).is_file():
                     material += source_material_problems(p, (root / p).read_bytes())
@@ -1444,10 +1613,73 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
         r.add("git", [str(exc)])
     r.add("source-material", material)
     if build_cmd:
-        built = build_problems(root, build_cmd.format(module=build_targets(root, opts.active_dir, opts.folder or name)),
-                               folder=folder)
-        r.add("build", explain_build_problems(lean, built, opts.tauceti_sources))
+        modules = build_targets(root, opts.active_dir, opts.folder or name)
+        for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
+            modules += "".join(f" {m}" for m in build_targets(root, opts.active_dir, supplier).split()
+                               if m not in modules.split())
+        built = build_problems(root, build_cmd.format(module=modules), folder=folder)
+        r.add("build", explain_build_problems(lean, built, opts.tauceti_sources, opts.mathlib_sources))
     return r
+
+
+def base_readme(root: Path, commit: str, folder: str, active_dir: str) -> str | None:
+    """The roadmap's README at `commit`: at its folder's path, else, for a folder the change moves (into a
+    family, out of one), the README of the folder of the same name elsewhere under the active directory
+    there; None when the roadmap is new."""
+    found = file_at(root, commit, f"{folder}/README.md")
+    if found is not None:
+        return found
+    leaf, prefix = folder.rstrip("/").rsplit("/", 1)[-1], active_dir.strip("/") + "/"
+    out = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", commit, "--", prefix],
+                         capture_output=True, text=True, timeout=120)
+    paths = out.stdout.splitlines() if out.returncode == 0 else []
+    moved = sorted(p for p in paths if p.endswith(f"/{leaf}/README.md"))
+    return file_at(root, commit, moved[0]) if moved else None
+
+
+def file_at(root: Path, commit: str, path: str) -> str | None:
+    """The text of `path` at `commit` in the checkout `root`, None when it is not there."""
+    out = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{path}"], capture_output=True, text=True,
+                         timeout=120)
+    return out.stdout if out.returncode == 0 else None
+
+
+def supplier_additions(root: Path, base: str, outside: list[str], active_dir: str,
+                       name: str) -> tuple[list[str], list[additions.Addition]]:
+    """The outside-folder paths that remain hits under `[roadmap] supplier_gaps = "add"`, and the supplier
+    additions among them: the paths are grouped by the roadmap folder under the active directory that
+    holds them, and a folder whose change from `base` to the checkout is a supplier addition for `name`
+    (`additions.supplier_addition`) is no hit, and neither is one whose README alone changes, in section
+    tags added and nothing else (`additions.tags_only_change`: a tag removed or moved is a change). Every path
+    of another folder stays a hit, with the first reason it is not an addition (the line changed or removed,
+    the unit misplaced, ...)."""
+    prefix = active_dir.strip("/") + "/"
+    groups: dict[str, list[str]] = {}
+    for p in outside:
+        if p.startswith(prefix) and p.count("/") >= 2:
+            groups.setdefault(p[len(prefix):].rsplit("/", 1)[0], []).append(p)
+    hits, found = [p for p in outside if not any(p in g for g in groups.values())], []
+    for folder, paths in groups.items():
+        files = {p.rsplit("/", 1)[1] for p in paths}
+
+        def read(file: str) -> tuple[str | None, str | None]:
+            path = root / active_dir / folder / file
+            return (file_at(root, base, f"{prefix}{folder}/{file}"),
+                    path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None)
+        old_readme, new_readme = read("README.md")
+        if files == {"README.md"} and old_readme is not None and additions.tags_only_change(old_readme,
+                                                                                         new_readme or ""):
+            continue                          # section tags added and nothing else: no change
+        old_lean, new_lean = read("Suggested.lean")
+        result = additions.supplier_addition(
+            name, old_readme, new_readme if new_readme is not None else "", old_lean, new_lean,
+            others=sorted(files - {"README.md", "Suggested.lean"}), folder=f"{prefix}{folder}")
+        if result.ok and result.units:
+            found.append(_replace(result, folder=folder))
+            continue
+        why = result.problems[0] if result.problems else "no new unit"
+        hits += [f"{p}: not a supplier addition ({why})" for p in paths]
+    return hits, found
 
 
 BUILD_TIMEOUT = 3600
@@ -1532,23 +1764,27 @@ def build_output_problems(text: str, returncode: int, folder: str = "") -> list[
     return problems + [msg for _sev, _file, msg in shown]
 
 
-IMPORT_EXPLANATION = ("an import that is neither Mathlib nor a module of the pinned Tau Ceti cannot be elaborated "
-                      "here; Suggested.lean imports Mathlib and the individual `TauCeti.*` modules it uses")
+IMPORT_EXPLANATION = ("an import that is neither a module of the pinned Mathlib nor one of the pinned Tau Ceti "
+                      "cannot be elaborated here; Suggested.lean imports the Mathlib modules it needs and the "
+                      "Tau Ceti modules it uses, never a module of another package")
 
 
-def foreign_imports(lean: str, tauceti: Path | None = None) -> list[str]:
-    """The imported modules that are neither `Mathlib` nor an existing `TauCeti.*` module (with the
-    pinned sources at hand; without them every `TauCeti.*` module counts as existing)."""
+def foreign_imports(lean: str, tauceti: Path | None = None, mathlib: Path | None = None) -> list[str]:
+    """The imported modules that are neither an existing Mathlib module (`Mathlib` or `Mathlib.<Path>`)
+    nor an existing `TauCeti.*` module (with the pinned sources at hand; without them every module of
+    either library counts as existing)."""
     return [m for _l, m, _t in lean_imports(lean)
-            if m != "Mathlib" and not (m.startswith("TauCeti.") and tauceti_module_exists(m, tauceti))]
+            if not (is_mathlib_module(m) and mathlib_module_exists(m, mathlib))
+            and not (m.startswith("TauCeti.") and tauceti_module_exists(m, tauceti))]
 
 
-def explain_build_problems(lean: str, problems: list[str], tauceti: Path | None = None) -> list[str]:
-    """When the first error is a missing object file and the file imports something that is neither
-    Mathlib nor an existing `TauCeti.*` module, say what the error means (the agent otherwise reads
-    it as a broken machine)."""
+def explain_build_problems(lean: str, problems: list[str], tauceti: Path | None = None,
+                           mathlib: Path | None = None) -> list[str]:
+    """When the first error is a missing object file and the file imports something that is neither an
+    existing Mathlib module nor an existing `TauCeti.*` module, say what the error means (the agent
+    otherwise reads it as a broken machine)."""
     first = next((p for p in problems if re.search(r"\berror\b", p)), "")
-    if "object file" in first and foreign_imports(lean, tauceti):
+    if "object file" in first and foreign_imports(lean, tauceti, mathlib):
         return problems + [IMPORT_EXPLANATION]
     return problems
 
@@ -1564,9 +1800,10 @@ PROBE_SORRY = re.compile(r":(\d+):\d+: warning: declaration uses [`']sorry[`']")
 
 def padding_probe_text(lean: str, heartbeats: int = 40000) -> tuple[str, dict[int, str]]:
     """A copy of Suggested.lean in which the `sorry` closing each theorem or lemma is replaced by one
-    trivial tactic that falls back to `sorry`, with a heartbeat cap after the imports. Returns the
-    text and the probed declarations by the line of their keyword (1-based), as the sorry warnings
-    report them. Definitions, instances and examples are left alone."""
+    trivial tactic that falls back to `sorry`, with a heartbeat cap after the header (its last import
+    line, whatever its form, else its `module` line). Returns the text and the probed declarations by
+    the line of their keyword (1-based), as the sorry warnings report them. Definitions, instances and
+    examples are left alone."""
     lines = lean.split("\n")
     probed: dict[int, str] = {}
     current: tuple[int, str] | None = None
@@ -1585,9 +1822,9 @@ def padding_probe_text(lean: str, heartbeats: int = 40000) -> tuple[str, dict[in
             continue
         probed[current[0]] = current[1]
         current = None
-    last_import = max((i for i, l in enumerate(lines) if l.startswith("import ")), default=-1)
-    lines.insert(last_import + 1, f"set_option maxHeartbeats {heartbeats}")
-    shifted = {k + (1 if k > last_import + 1 else 0): v for k, v in probed.items()}
+    last = header_last_line(lean)                  # 1-based; the option becomes line `last + 1`
+    lines.insert(last, f"set_option maxHeartbeats {heartbeats}")
+    shifted = {k + (1 if k > last else 0): v for k, v in probed.items()}
     return "\n".join(lines), shifted
 
 

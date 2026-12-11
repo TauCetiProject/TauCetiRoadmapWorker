@@ -17,19 +17,23 @@ import re
 import shutil
 from pathlib import Path
 
-from .. import board, gates, gitops, prreviews, replies
+from .. import additions, board, gates, gitops, prreviews, replies
 from ..board import Job
+from ..config import adds_to_suppliers, gap_mode
 from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED, Context, Lane, LaneError, Workspace,
-                   board_reports, checkout_board_pr, count, dropped_names, ensure_in_order_logged, load_order, merged_for,
-                   open_cycle_inputs, open_roadmap_prs, order_path, owe, owes, repair_order_file, scan_problems, settle,
-                   sibling_checkouts, sibling_readmes)
-from .package import PACKAGE_FILES, elaboration_problems, package_gate, package_scan
+                   accepted_mode, board_reports, checkout_board_pr, count, dropped_names, ensure_in_order_logged,
+                   gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs, order_path, owe, owes,
+                   repair_order_file, scan_problems, settle, sibling_checkouts, sibling_readmes)
+from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
+                      package_gate, package_scan)
 from .pr import fresh_worktree, pr_branch_worktree, remove_worktree
 
 
 # --- before the agent: the package gate on the package as it stands ------------------------------------
 
 GATE_HEADING = "## Gate failures to clear (the submission is refused until these pass)"
+# The lines of the supplier-addition checks (`additions.package_problems`, under `[roadmap] supplier_gaps = "add"`).
+ADDITION_PROBLEMS = ("README.md line ", "design/plan.json gap ", additions.RECORDS, additions.FOLDER + " ")
 HITS_LISTED = 40         # hits listed per failure in the brief (the round log shows three)
 COUNT_LINE = re.compile(r"^(?P<key>[a-z][a-z-]*)=\d+: ")
 
@@ -49,6 +53,8 @@ def problem_rule(problem: str, fetch: str) -> str:
                 + ("; " + manifest if "sources.toml" in problem else ""))
     if problem.startswith("sources.toml"):
         return manifest
+    if problem.startswith(ADDITION_PROBLEMS):
+        return gates.GATE_RULES["gaps"]
     if problem.startswith("README names gap:"):
         return ("every `gap:<slug>` the README names is declared in the top-level `gaps` of design/plan.json, with "
                 "`needs`, `supplier` and `section`")
@@ -78,7 +84,9 @@ def gate_section(problems: list[str], result: gates.GateResult | None, repairs: 
         lines += ["", "Say in the report, after the finding sections, what you changed for each of them."]
     if repairs:
         lines += ["", "Repaired by the worker before this round, mechanically (no longer a gate failure; do not undo "
-                  "it): " + "; ".join(repairs) + ". GitHub gives every heading its own id, so the tags were residue."]
+                  "it): " + "; ".join(repairs) + ". GitHub gives every heading its own id, so those tags were residue; "
+                  "a section tag's anchor (`<a id=\"7k2qxm\"></a>` glued to a unit's heading or bold label) is not, "
+                  "and the worker left every section tag as it was."]
     return "\n".join(lines)
 
 
@@ -93,8 +101,10 @@ def pre_gate(lane: Lane, job: Job, ctx: Context, ws: Workspace) -> str:
         if fixed.removed:
             readme.write_text(fixed.text, encoding="utf-8")
             repairs.append(fixed.summary())
-    problems = package_scan(ctx, ws, job.name, pkg)        # the post-agent check's own lines
-    result = package_gate(ctx, ws, job.name, pkg)[1] if any(COUNT_LINE.match(p) for p in problems) else None
+    mode = lane.gap_mode(job, ctx, ws)
+    problems = scan_in_mode(ctx, ws, job.name, pkg, mode)        # the post-agent check's own lines
+    problems += addition_problems(ctx, ws, job.name, pkg, mode)
+    result = package_gate(ctx, ws, job.name, pkg, mode)[1] if any(COUNT_LINE.match(p) for p in problems) else None
     if problems or repairs:
         found = [f"{count(len(problems), 'gate failure')} in the brief"] if problems else []
         lane.note(ws, "before the agent: " + "; ".join(repairs + found))
@@ -116,6 +126,25 @@ GAPS_ONLY = (" (its top-level `gaps` list only: a supplier gap the package needs
              "changes)")
 
 
+def scan_in_mode(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str) -> list[str]:
+    """`package_scan` in the `[roadmap] supplier_gaps` mode `mode` the lane holds the package to (a red-team fix
+    holds it to the mode it was accepted in, which may not be the configuration's)."""
+    return package_scan(ctx, ws, name, pkg) if mode == gap_mode(ctx.cfg) else package_scan(ctx, ws, name, pkg, mode)
+
+
+def carried_suppliers(ctx: Context, pkg: Path, name: str, wt: Path, mode: str) -> list[str]:
+    """Under `[roadmap] supplier_gaps = "add"` (`mode`): the package's additions applied to the supplier folders of
+    the worktree `wt`, and the roadmap's citations of them made to follow there (`additions.write_package`), so
+    that a build there builds the suppliers and the files that import them. Returns the supplier folders whose
+    `Suggested.lean` changed."""
+    if mode != "add" or not (pkg / additions.RECORDS).is_file():
+        return []
+    active = wt / ctx.cfg.roadmap.active_dir
+    _written, leans, ids, problems = additions.write_package(pkg, name, active)
+    additions.rewrite_roadmap(active, name, ids)
+    return [] if problems else leans
+
+
 def findings_listing(reviews: list[tuple[str, str]]) -> str:
     """The brief's sentence naming the findings by the qualified ids that head the report's sections,
     when the reviews in scope number their findings alike (`prreviews.review_findings`); '' when the
@@ -130,6 +159,21 @@ def findings_listing(reviews: list[tuple[str, str]]) -> str:
 def files_list(paths: list[str], package_stage: bool) -> str:
     """The FILES of a fix brief; at the package stage the design's plan.json is editable in its gaps only."""
     return "\n".join(f"- `{f}`" + (GAPS_ONLY if package_stage and f.endswith("design/plan.json") else "") for f in paths)
+
+
+ADDITION_FILES = ("- `{pkg}/additions.json` and the units under `{pkg}/additions/` (`<slug>.md`, `<slug>.lean`): the "
+                  "supplier additions, as the section on supplier additions says")
+WORKTREE_ADDITIONS = ("- another roadmap's folder in the worktree: a supplier addition only (a new section at the end "
+                      "of one of its layers, and its signature), as the section on supplier additions says")
+
+
+def unanswered_gaps(lane: Lane, job: Job, ctx: Context, ws: Workspace) -> list[str]:
+    """Under `[roadmap] supplier_gaps = "add"`: the findings about a gap that the repair report marks not
+    actionable, when the finding names a roadmap on main other than this one (`additions.gap_left_unanswered`)."""
+    if not lane.adding(job, ctx, ws) or not ws.report.is_file():
+        return []
+    return additions.gap_left_unanswered(lane.review_texts(job, ctx, ws), ws.report.read_text(encoding="utf-8"),
+                                         merged_for(ctx, ws) or None, job.name)
 
 
 class ArtefactFixLane(Lane):
@@ -165,10 +209,13 @@ class ArtefactFixLane(Lane):
         listing = findings_listing(self.review_texts(job, ctx, ws))
         verdict = pkg / ("design/review.json" if self.art(job) == "DESIGN" else "review.json")
         what = "design" if self.art(job) == "DESIGN" else "package"
+        files = files_list(self.editable(job, ctx, ws), what == "package")
+        if what == "package" and self.adding(job, ctx, ws):
+            files += "\n" + ADDITION_FILES.format(pkg=pkg)
         if ws.extra.get("reviews"):
             return {"REVIEWS": "\n".join(f"- `{p}` (the review comments of `{review}`, quoted as data)"
                                           for p in ws.extra["reviews"]) + listing,
-                    "FILES": files_list(self.editable(job, ctx, ws), what == "package"),
+                    "FILES": files,
                     "CONTEXT": f"the {what}, round {job.round}, on the board's pull request #{self.board_pr(job)}",
                     "CHECK": "- The dependency check (command in the section on suppliers below)." if what == "design"
                     else f"- Elaborate `Suggested.lean`: {self.common_values(job, ctx, ws)['ELABORATE']}.",
@@ -179,7 +226,7 @@ class ArtefactFixLane(Lane):
         if what == "package":
             check.insert(0, f"- Elaborate `Suggested.lean`: {self.common_values(job, ctx, ws)['ELABORATE']}.")
         return {"REVIEWS": f"- `{pkg / 'reports' / (review + '.md')}` (verdict in `{verdict}`)" + listing,
-                "FILES": files_list(self.editable(job, ctx, ws), what == "package"),
+                "FILES": files,
                 "CONTEXT": f"the {what}, round {job.round}, in the board's package folder",
                 "CHECK": "\n".join(check), "COMMIT": "Do not commit: the worker commits your changes after its checks.",
                 "GATE_FAILURES": ws.extra.get("gate_failures", "")}
@@ -211,11 +258,15 @@ class ArtefactFixLane(Lane):
         elif ws.report.is_file():
             problems += replies.coverage_problems(self.review_texts(job, ctx, ws),
                                                   ws.report.read_text(encoding="utf-8"))
+        problems += unanswered_gaps(self, job, ctx, ws)
         if self.art(job) == "PKG":
             pkg = ws.package(ctx.cfg, job.name)
-            problems += package_scan(ctx, ws, job.name, pkg)
+            problems += scan_in_mode(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
+            problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
             if not problems:
                 problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
+            if not problems:
+                problems += addition_elaboration_problems(ctx, ws, pkg, job.name, self.gap_mode(job, ctx, ws))
         return problems
 
 
@@ -233,6 +284,13 @@ class RedTeamFixLane(Lane):
     def records_author(self, job: Job) -> bool:
         return False
 
+    def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """On the board pull request, the mode the package was accepted in (`accepted_mode`); on a roadmap pull
+        request, the mode its port fixed (`base.pr_mode`, read in `prepare`). A red team follows them."""
+        if self.board_pr(job):
+            return accepted_mode(ctx.cfg, job)
+        return ws.extra.get("pr_mode") or accepted_mode(ctx.cfg, job)
+
     def elaborates(self, job: Job) -> bool:
         return bool(self.board_pr(job))      # on the pull request branch the worktree builds instead
 
@@ -247,7 +305,9 @@ class RedTeamFixLane(Lane):
                 + "\n\nThese are internal adversarial red-team reviews by different agents; treat them exactly like an "
                   "external review, including disputing findings whose witness does not hold."
                 + findings_listing(self.review_texts(job, ctx, ws)),
-                "FILES": files_list([str(p) for p in self.files(job, ctx, ws)], True),
+                "FILES": files_list([str(p) for p in self.files(job, ctx, ws)], True)
+                + ("\n" + ADDITION_FILES.format(pkg=ws.package(ctx.cfg, job.name))
+                   if self.adding(job, ctx, ws) else ""),
                 "CONTEXT": f"red-team round {job.round} on the board's pull request #{self.board_pr(job)}",
                 "CHECK": f"- Elaborate `Suggested.lean`: {elaborate}.\n- The dependency check (command in the section "
                          "on suppliers below).",
@@ -264,11 +324,15 @@ class RedTeamFixLane(Lane):
         elif ws.report.is_file():
             problems += replies.coverage_problems(self.review_texts(job, ctx, ws),
                                                   ws.report.read_text(encoding="utf-8"))
+        problems += unanswered_gaps(self, job, ctx, ws)
         pkg = ws.package(ctx.cfg, job.name)
-        problems += package_scan(ctx, ws, job.name, pkg)
+        mode = self.gap_mode(job, ctx, ws)
+        problems += scan_in_mode(ctx, ws, job.name, pkg, mode)
+        problems += addition_problems(ctx, ws, job.name, pkg, mode)
         if problems:
             return problems
         problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
+        problems += addition_elaboration_problems(ctx, ws, pkg, job.name, mode)
         cfg = ctx.cfg
         if cfg.gates.build and ws.extra.get("lake") is not None and ws.extra["lake"].ready:
             # A throwaway worktree (never under build/, which holds the worker's own briefs).
@@ -279,8 +343,11 @@ class RedTeamFixLane(Lane):
                 for f in ("README.md", "Suggested.lean", "metadata.toml"):
                     if (pkg / f).is_file():
                         shutil.copy2(pkg / f, folder / f)
-                problems += gates.build_problems(
-                    wt, cfg.gates.build.format(module=gates.build_targets(wt, cfg.roadmap.active_dir, job.name)))
+                modules = gates.build_targets(wt, cfg.roadmap.active_dir, job.name)
+                for supplier in carried_suppliers(ctx, pkg, job.name, wt, mode):     # its supplier additions too
+                    more = gates.build_targets(wt, cfg.roadmap.active_dir, supplier).split()
+                    modules += "".join(f" {m}" for m in more if m not in modules.split())
+                problems += gates.build_problems(wt, cfg.gates.build.format(module=modules))
             finally:
                 remove_worktree(ws.content, wt)
         return problems
@@ -305,6 +372,8 @@ class RedTeamFixLane(Lane):
         if not mine:
             raise LaneError(f"pull request #{pr} is not an open roadmap pull request")
         ws.extra.update(prs=prs, siblings=sibling_checkouts(ctx, prs, skip=job.name), pr=pr, branch=mine["branch"])
+        if adds_to_suppliers(ctx.cfg):
+            ws.extra["pr_mode"] = mine.get("mode") or gap_mode(ctx.cfg)
         wt, head = pr_branch_worktree(ctx, ws.content, job.name, pr, mine["branch"], ws)
         ws.workdir, ws.extra["head"] = wt, head
         ws.extra["readme"] = wt / ctx.cfg.roadmap.active_dir / job.name / "README.md"
@@ -318,11 +387,13 @@ class RedTeamFixLane(Lane):
         reviews = "\n".join(f"- `{reports / (r + '.md')}`" for r in job.inputs.get("reviews", []))
         build = (cfg.gates.build.format(module=gates.build_targets(ws.workdir, cfg.roadmap.active_dir, job.name))
                  if cfg.gates.build else "")
-        gate = ctx.cli("gate", str(ws.workdir), job.name, "--base", f"origin/{cfg.project.branch}")
+        gate = ctx.cli("gate", str(ws.workdir), job.name, "--base", f"origin/{cfg.project.branch}",
+                       *gate_mode_args(cfg, self.gap_mode(job, ctx, ws)))
         return {"REVIEWS": reviews + "\n\nThese are internal adversarial red-team reviews by different agents; treat "
                 "them exactly like an external review, including disputing findings whose witness does not hold."
                 + findings_listing(self.review_texts(job, ctx, ws)),
-                "FILES": f"- `{ws.workdir / folder / 'README.md'}`\n- `{ws.workdir / folder / 'Suggested.lean'}`",
+                "FILES": f"- `{ws.workdir / folder / 'README.md'}`\n- `{ws.workdir / folder / 'Suggested.lean'}`"
+                + ("\n" + WORKTREE_ADDITIONS if self.adding(job, ctx, ws) else ""),
                 "CONTEXT": f"red-team round {job.round} on pull request #{ws.extra['pr']}, branch `{ws.extra['branch']}`",
                 "CHECK": (f"    {build}\n\n" if build else "") + f"    {gate}",
                 "COMMIT": (f"Then `git add {folder} && git commit -m \"{job.name}: red-team repairs (<your summary, at most "
@@ -338,6 +409,7 @@ class RedTeamFixLane(Lane):
         elif ws.report.is_file():
             problems += replies.coverage_problems(self.review_texts(job, ctx, ws),
                                                   ws.report.read_text(encoding="utf-8"))
+        problems += unanswered_gaps(self, job, ctx, ws)
         if gitops.git(ws.workdir, "rev-parse", "HEAD").strip() == ws.extra["head"]:
             problems.append("no repair commit on the pull request branch")
         if gitops.git(ws.workdir, "status", "--short").strip():
@@ -353,6 +425,7 @@ class RedTeamFixLane(Lane):
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
+        opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         result = gates.run_gate(ws.workdir, job.name, opts, base=f"origin/{ctx.cfg.project.branch}",
                                 build_cmd=ctx.cfg.gates.build)
         ws.extra["gate"] = result

@@ -17,7 +17,7 @@
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
     tauceti-roadmap sources fetch <DOI | arXiv id | URL | "Authors, Title, Year"> [--manifest sources.toml] [--id KEY]
     tauceti-roadmap sources cache <sources.toml> | ocr <file.pdf>
-    tauceti-roadmap board intake [--pr N] | references | sync [--prune-order | --reviews-only [--wait-lock S]] | stale [--release]   (board bot / maintainer; --yes to write)
+    tauceti-roadmap board intake [--pr N] | references | sync [--prune-order | --reviews-only [--pr N] [--wait-lock S]] | stale [--release]   (board bot / maintainer; --yes to write)
     tauceti-roadmap board errata seed [--limit N] [--yes]
     tauceti-roadmap board import-explorer --from <explorer checkout> [--kinds package,design,target] [--names A,B] [--yes]
     tauceti-roadmap targets file-many --from <targets.toml | targets.jsonl> [--yes]
@@ -58,6 +58,7 @@ from . import (
     prbatch,
     prompts,
     references,
+    reports,
     sources,
     watch, throttle
 )
@@ -244,12 +245,12 @@ def doctor(args) -> int:
         add((FAIL, "sources cache", (f"{cache} is inside the git checkout {inside}: sources never enter a repository "
                                      "(set TAUCETI_PROJECT_STATE or XDG_STATE_HOME outside it)")) if inside
             else (OK, "sources cache", f"{cache} (outside every repository)"))
-        dummy = {}
+        dummy, mode = {}, config.gap_mode(cfg)
         for lane in prompts.BRIEFS:
-            dummy |= {k: "x" for k in prompts.placeholders(lane)}
+            dummy |= {k: "x" for k in prompts.placeholders(lane, mode=mode)}
         try:
             for lane in prompts.BRIEFS:
-                prompts.render(lane, dummy)
+                prompts.render(lane, dummy, mode=mode)
             add((OK, "prompts", f"{len(prompts.BRIEFS)} briefs render ({paths.PROMPTS})"))
         except prompts.PromptError as exc:
             add((FAIL, "prompts", str(exc)))
@@ -618,6 +619,8 @@ def gate(args) -> int:
     opts = gates.GateOptions.from_config(cfg, order=order, siblings=siblings, dropped=dropped_names(cfg), merged=merged,
                                          open_readmes=open_readmes, pull_request=args.pr)
     opts.folder = args.folder
+    if args.supplier_gaps:
+        opts.supplier_gaps = args.supplier_gaps
     result = gates.run_gate(Path(args.worktree), args.name_pos, opts, base=args.base,
                             build_cmd=cfg.gates.build if args.build else "")
     if args.out:
@@ -629,6 +632,8 @@ def gate(args) -> int:
         for key, hits in result.details.items():
             for h in hits[:10]:
                 print(f"  {key}: " + (f"line {h.line}: {h.text}" if isinstance(h, gates.Hit) else str(h)))
+        for note in result.notes:                 # reported, never a failure (a bare `import Mathlib`)
+            print(f"  note: {note}")
     return result.exit_code
 
 
@@ -898,16 +903,17 @@ def status_cmd(args) -> int:
     return 0
 
 
-def overlaps_text(state: Path, index: dict, args) -> str:
+def overlaps_text(state: Path, index: dict, args, adding: bool = False) -> str:
     """`roadmaps overlaps`: every open pull request's (no target), or one roadmap's: a README path (a
     package's, its name the folder's or `--name`), or a roadmap name, read at `--pr`'s head, else on
-    main, else at the first open pull request that carries it."""
+    main, else at the first open pull request that carries it. `adding`: `[roadmap] supplier_gaps =
+    "add"`, under which the ids two open pull requests add to one roadmap are listed too."""
     if not args.target:
-        return overlaps.report_all(state, index)
+        return overlaps.report_all(state, index, adding=adding)
     readme = Path(args.target)
     if args.target.endswith(".md") and readme.is_file():
         name = args.name or readme.parent.name
-        return overlaps.report(state, index, name, readme.read_text(encoding="utf-8"), pr=args.pr)[0]
+        return overlaps.report(state, index, name, readme.read_text(encoding="utf-8"), pr=args.pr, adding=adding)[0]
     # Overlap facts are made pull request by pull request: an aggregate is not one of them.
     places = openroadmaps.sources_for(index, args.target, aggregates=False)
     if args.pr:
@@ -920,7 +926,7 @@ def overlaps_text(state: Path, index: dict, args) -> str:
     if not text:
         raise SystemExit(f"{args.target} has no README.md at {label}")
     pr = int(label[1:]) if label.startswith("#") else 0
-    return overlaps.report(state, index, args.target, text, pr=pr)[0]
+    return overlaps.report(state, index, args.target, text, pr=pr, adding=adding)[0]
 
 
 def aggregates_text(index: dict) -> str:
@@ -958,7 +964,7 @@ def roadmaps_cmd(args) -> int:
         print("\n".join(openroadmaps.rows(index)))
         return 0
     if args.action == "overlaps":
-        text = overlaps_text(state, index, args)
+        text = overlaps_text(state, index, args, config.adds_to_suppliers(cfg))
         if args.out:
             Path(args.out).write_text(text, encoding="utf-8")
         sys.stdout.write(text)
@@ -1071,17 +1077,22 @@ def board_run(args, cfg, ctx) -> int:
     for most of an hour, run after run, and the reviews of pull requests repaired meanwhile would
     otherwise be filed, and the review label set, once per intake. `board sync --reviews-only` is
     that step and nothing else, whoever holds the board: a schedule that runs beside a hosted board
-    run asks for it, so that it never takes the board from the run it is running beside."""
+    run asks for it, so that it never takes the board from the run it is running beside. With
+    `--pr N` it is that step for one pull request of the content repository (`_reviews_of_one`)."""
     from . import intake
     write = args.yes and not args.dry_run
     if args.reviews_only and not write:
-        for out in intake.sync_pr_reviews(ctx):
+        for out in intake.sync_pr_reviews(ctx, only=args.pr):
             print(out)
         return 0
     if not write or (args.action == "stale" and not args.release):
         return _board_steps(args, cfg, ctx, intake, write)
     if args.reviews_only:
-        return _reviews_only(cfg, ctx, intake, intake.board_lock(cfg, ctx), wait=max(0, args.wait_lock))
+        lock = intake.board_lock(cfg, ctx, pr=args.pr)
+        if args.pr:
+            return _reviews_of_one(cfg, ctx, intake, lock, args.pr,
+                                   wait=args.wait_lock if args.wait_lock > 0 else intake.SINGLE_WAIT)
+        return _reviews_only(cfg, ctx, intake, lock, wait=max(0, args.wait_lock))
     lock, key = intake.board_lock(cfg, ctx), intake.lock_key(cfg.project.name)
     status, line = intake.take_lock(lock, cfg.project.name)
     if status == claims.HELD and args.action == "sync" and cfg.prreview.enabled:
@@ -1116,35 +1127,134 @@ def _reviews_only(cfg, ctx, intake, lock, wait: int = 0) -> int:
     added (... HTTP 403)`). On a busy board hosted runs hold the lock one after another, so a run
     that can label and yields every time leaves accepted pull requests unlabelled (2026-11-19: three
     ticks in a row yielded to hosted passes, half an hour of the hour that four accepted pull
-    requests waited for their label). Such a run waits its turn."""
-    key = intake.reviews_key(cfg.project.name)
-    deadline, told = time.monotonic() + wait, False
+    requests waited for their label). Such a run waits its turn. A lock a run for one pull request
+    holds (`intake.single_pr_holder`) is waited for, at most `intake.SINGLE_HOLD` seconds whatever
+    `wait` says: that run does the step for its own pull request only.
+
+    The lock is renewed while the pass lasts (`intake.holding`), and the pass does the step itself for
+    the runs for one pull request that ask for a turn meanwhile (`intake.sync_pr_reviews`'s `lock`,
+    `_reviews_of_one`). The lines of the slices it finished are printed when it stops or raises. The board
+    is read once what is left of `intake.SETTLE` since the last rounds the previous holder filed has
+    passed (`intake.settle_for`), and the lock is given up with the record of this run's
+    (`intake.give_up`)."""
+    project = cfg.project.name
+    key = intake.reviews_key(project)
+    start = time.monotonic()
+    deadline, told = start + wait, False
     while True:
-        status, line = intake.take_reviews_lock(lock, cfg.project.name)
-        left = deadline - time.monotonic()
-        if status != claims.HELD or left <= 0:
+        since, steady = claims.lease_start()
+        status, line = intake.take_reviews_lock(lock, project)
+        if status != claims.HELD:
+            break
+        until = max(deadline, start + intake.SINGLE_HOLD) if intake.single_pr_holder(lock, project) else deadline
+        left = until - time.monotonic()
+        if left <= 0:
             break
         if not told:
-            print(line.removesuffix("; left to that run") + f"; waiting up to {wait} s for it")
+            print(line.removesuffix("; left to that run") + f"; waiting up to {until - start:.0f} s for it")
             told = True
         time.sleep(min(REVIEWS_LOCK_POLL, left))
     if line:
         print(line)
     if status != claims.ACQUIRED:
         return 0 if status == claims.HELD else 1
+    lines: list[str] = []
+    record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
     try:
-        with claims.Heartbeat(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print):
-            for out in intake.sync_pr_reviews(ctx):
-                print(out)
+        with intake.holding(lock, key, intake.LOCK_TTL, intake.LOCK_RENEW, gh=ctx.gh, log=print, since=since,
+                            steady_since=steady):
+            intake.sync_pr_reviews(ctx, lock=lock, out=lines, settle=intake.settle_for(record, told), last_filed=filed)
         return 0
     except GHError as exc:
-        print(f"sync pull-request reviews: skipped: GitHub did not answer ({str(exc).splitlines()[0][:200]})")
+        lines.append(f"sync pull-request reviews: skipped: GitHub did not answer ({str(exc).splitlines()[0][:200]})")
         return 1
     except claims.LeaseLost as exc:
-        print(f"stopped: {exc}; the next run carries on")
+        lines.append(f"stopped: {exc}; the next run carries on")
         return 1
     finally:
-        lock.release(key)
+        for out in lines:
+            print(out)
+        intake.give_up(lock, project, record, filed, taken)
+
+
+def _reviews_of_one(cfg, ctx, intake, lock, pr: int, wait: int) -> int:
+    """`board sync --reviews-only --pr N`: the pull-request reviews step for pull request N alone
+    (`intake.sync_pr_reviews`'s `only`), read afresh, under the reviews lock, taken under a lease that
+    names the pull request (`intake.lock_owner`) and lives `intake.SINGLE_TTL` seconds unless renewed.
+
+    A run that finds the lock held asks for a turn (`intake.turn_key`: a request of its own, so that a
+    second run for the same pull request asks again) and then, every `intake.TURN_POLL` seconds, looks
+    whether its request is still there, and tries for the lock. A full pass that holds the lock does
+    the step for that pull request itself, from reads it makes after it listed the request, and then
+    deletes the request: once the request is gone (a listing that succeeded says so), the run is done
+    (`pull-request reviews: #N done by the run that holds the lock`). When the lock comes free first
+    (a run for another pull request held it, or the pass ended without doing it), the run takes it,
+    deletes its request and does the step. After `wait` seconds (`--wait-lock`, else
+    `intake.SINGLE_WAIT`) it deletes its request and leaves the step to the next run. A request that
+    could not be written is said to be so, and the run waits for the lock alone; a look that fails is
+    no answer. The run deletes its request whatever ends it; one a killed run leaves is answered by the
+    next full pass, which does the step for that pull request once and deletes it. A pass whose step for
+    the pull request left it to the next run keeps the request, and the run goes on waiting. The board is
+    read once what is left of `intake.SETTLE` since the last rounds of the pull request's folders' names
+    were filed has passed (`intake.settle_for`), whose listing may not show them yet, and the lock is
+    given up with the record of this run's (`intake.give_up`). An aggregate is left to the full passes
+    at once (`#N: not handled alone (...)`), as the step would leave it."""
+    project = cfg.project.name
+    if pr in set(cfg.prreview.aggregate_prs):
+        print(f"#{pr}: not handled alone (an aggregate: its label follows its members, which a full pass reads)")
+        return 0
+    key, ask = intake.reviews_key(project), intake.turn_key(project, pr, lock.owner)
+    deadline, asked, told = time.monotonic() + wait, False, False
+    try:
+        while True:
+            if asked and intake.request_standing(lock, ask) is False:
+                asked = False
+                print(f"pull-request reviews: #{pr} done by the run that holds the lock")
+                return 0
+            since, steady = claims.lease_start()
+            status, line = intake.take_reviews_lock(lock, project, ttl=intake.SINGLE_TTL)
+            if status != claims.HELD:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                print(line.removesuffix("; left to that run") + f"; #{pr} left to the next run")
+                return 0
+            if not told:
+                asked = intake.ask_for_turn(lock, ask, wait + 2 * int(intake.TURN_POLL)) == claims.ACQUIRED
+                print(line.removesuffix("; left to that run")
+                      + (f"; asked for a turn for #{pr}" if asked else
+                         f"; a turn for #{pr} could not be asked for (the request could not be written)")
+                      + f"; waiting up to {wait} s for it")
+                told = True
+            time.sleep(min(intake.TURN_POLL, left))
+        if line:
+            print(line)
+        if status != claims.ACQUIRED:
+            return 1
+        if asked:
+            lock.release(ask)
+            asked = False
+        lines: list[str] = []
+        record, taken, filed = intake.handed_over(lock, project), time.monotonic(), {}
+        try:
+            with intake.holding(lock, key, intake.SINGLE_TTL, intake.SINGLE_RENEW, gh=ctx.gh, log=print, since=since,
+                                steady_since=steady):
+                intake.sync_pr_reviews(ctx, only=pr, out=lines, settle=intake.settle_for(record, told),
+                                       last_filed=filed)
+            return 0
+        except GHError as exc:
+            lines.append(f"sync pull-request reviews: skipped: GitHub did not answer ({str(exc).splitlines()[0][:200]})")
+            return 1
+        except claims.LeaseLost as exc:
+            lines.append(f"stopped: {exc}; the next run carries on")
+            return 1
+        finally:
+            for out in lines:
+                print(out)
+            intake.give_up(lock, project, record, filed, taken)
+    finally:
+        if asked:
+            lock.release(ask)
 
 
 def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
@@ -1226,7 +1336,7 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
                  ("max rounds", lambda: intake.repark_capped(ctx)), ("origins", lambda: intake.sync_origins(ctx)),
                  ("gap registry", lambda: intake.note_gap_registry_blocks(ctx)),
                  ("review queue", lambda: boardpr.review_queue(ctx, yes=write)),
-                 ("errata", lambda: errata.sync_errata(ctx, shared))]
+                 ("errata", lambda: errata.sync_errata(ctx, shared)), ("reports", lambda: reports.sync_reports(ctx))]
         if args.prune_order:      # only when asked: a deliberate, one-off clean-up of the merge order
             steps.insert(0, ("merge order prune", lambda: intake.prune_order(ctx, yes=write)))
         failed = []
@@ -1248,12 +1358,25 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
 
 # --- parser ---------------------------------------------------------------------------------------
 
+class BuildVersion(argparse.Action):
+    """`--version`: the installed build as a worker's start line names it (`build <version>+<hash>`,
+    `build.build_id`), the version alone when the install cannot be read."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, help="print the installed build, `<version>+<hash>`, as the "
+                         "start line of a worker on it names it")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(f"tauceti-roadmap {build.build_id() or __version__}")
+        parser.exit()
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="tauceti-roadmap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--conf", help="tauceti-roadmap.toml path or https URL")
     ap.add_argument("--overlay", help="this operator's host settings over the project file (default: $TAUCETI_ROADMAP_OVERLAY)")
     ap.add_argument("--dry-run", action="store_true", help="print GitHub writes instead of making them")
-    ap.add_argument("--version", action="version", version=f"tauceti-roadmap {__version__}")
+    ap.add_argument("--version", action=BuildVersion)
     sub = ap.add_subparsers(dest="command", required=True)
 
     sub.add_parser("doctor", help="report the tools, credentials and configuration this host can use")
@@ -1296,6 +1419,9 @@ def parser() -> argparse.ArgumentParser:
                    help="the roadmap's folder under the active directory when it is nested, e.g. "
                         "RepresentationTheory/CompactGroups (default: Name)")
     g.add_argument("--build", action="store_true", help="also run the configured targeted build")
+    g.add_argument("--supplier-gaps", default="", choices=["", *config.SUPPLIER_GAP_MODES],
+                   help="the `[roadmap] supplier_gaps` mode to check in (default: the configuration's): the port of a "
+                        "package accepted under another mode passes the mode it was accepted in")
     g.add_argument("--json", action="store_true")
     g.add_argument("--out", default="")
     g.add_argument("--depcheck", default="", metavar="README", help="only the dependency check of this README")
@@ -1461,7 +1587,10 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("action", choices=["intake", "references", "sync", "stale", "import-explorer", "errata",
                                              "resume"])
     b.add_argument("step", nargs="?", default="", help="errata: seed (an errata job per roadmap not yet covered)")
-    b.add_argument("--pr", type=int, default=0)
+    b.add_argument("--pr", type=int, default=0,
+                   help="intake: only this submission pull request; sync --reviews-only: only this pull request of "
+                        "the content repository (its review label, superseded and new rounds), done by the full "
+                        "pass that holds the reviews lock when one does")
     b.add_argument("--from", dest="source", default="", help="import-explorer: a checkout of CBirkbeck/tauceti-explorer")
     b.add_argument("--kinds", default="", help="import-explorer: package,design,target (default: all)")
     b.add_argument("--names", default="", help="import-explorer: only these roadmaps (comma list); resume: the roadmaps whose last "
@@ -1475,7 +1604,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--wait-lock", type=int, default=0, metavar="SECONDS",
                    help="sync --reviews-only: wait up to this long for the reviews lock when another run holds it, "
                         "instead of leaving the step to that run (for a run whose token can label the content "
-                        "repository, beside hosted runs whose token cannot)")
+                        "repository, beside hosted runs whose token cannot); with --pr, how long to wait for the step "
+                        "to be done (default 960, longer than the lease of a full pass that died lasts)")
     b.add_argument("--prune-order", action="store_true",
                    help="sync: first remove from the merge order every roadmap on the content repository's main "
                         "(dry run unless --yes)")

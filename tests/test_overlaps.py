@@ -16,6 +16,8 @@ from tauceti_roadmap_worker import (
 from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.paths import HERE
 
+from .test_sectiontags import tagged
+
 pytestmark = pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
                                 reason="needs git")
 
@@ -303,6 +305,59 @@ def test_report_for_a_citing_roadmap_and_for_the_revision(world):
     assert facts == 3                                                   # one other pull request, two dropped ids
 
 
+def tag_files(files: dict, start: int = 0) -> dict:
+    """The files with their READMEs tagged (`tagged`: an anchor on every unit)."""
+    return {k: tagged(v, start=start + 50 * i) if v and str(k).endswith("README.md") else v
+            for i, (k, v) in enumerate(files.items())}
+
+
+def facts_of(cfg, index, readme: str) -> tuple:
+    state = cfg.state_dir()
+    return (sorted((r.pr, r.citation.label(), r.citation.citer, r.citation.where, r.citation.line)
+                   for r in overlaps.removals(state, index)),
+            sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)),
+            [(where, name, text) for where, name, text in overlaps.readmes(state, index)],
+            [(r.pr, r.citation.label(), r.citation.line) for part in overlaps.readme_facts(state, index, readme, "Mine")
+             for r in part],
+            overlaps.revision_dependencies(state, index, readme, "Mine"),
+            overlaps.dependency_record(state, index, readme, "", "Mine"),
+            overlaps.report(state, index, "Mine", readme)[1])
+
+
+def test_a_tagged_tree_reads_as_its_untagged_twin(tmp_path, monkeypatch):
+    # Rows 17-25 of the readers' study: citations, heading anchors (a glued anchor is no part of a slug: the
+    # link `#layer-1-basics` still finds its heading), revisions, the texts every reader of the mirror gets
+    # (`readmes`: word counts, neighbours, a nested README's links), the dependency record and the report.
+    readme = "# Roadmap: mine\n\n### 1.1 Foo\n\n*Needs:* Lattices §1.2 and Helper §2.\n\nUses Lattices §1.4 and Lattices §1.3.\n"
+    prs = [(7, "alice", 0, RENUMBER), (9, "carol", 0, CONFLICT), (8, "bob", 0, THETA)]
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "tagged").mkdir()
+    plain = facts_of(*build(tmp_path / "plain", monkeypatch, [MAIN], prs), readme)
+    twin = facts_of(*build(tmp_path / "tagged", monkeypatch, [tag_files(MAIN)],
+                           [(n, a, b, tag_files(f, start=1000 * n)) for n, a, b, f in prs]), tagged(readme))
+    assert twin == plain
+    assert (7, "Lattices #layer-1-basics", "Groups", "main", 3) in plain[0] and (7, "Lattices §1.4", 7) in plain[3]
+    assert "<a id=" in tag_files(MAIN)[LATTICES] and tagged(readme) != readme
+
+
+def test_a_head_that_only_changes_section_tags_revises_nothing(tmp_path, monkeypatch):
+    # `[prreview] tags_only` (recorded in the index): every roadmap the head tags keeps what it was at the merge
+    # base, so nothing asks it about a citation and no other pull request waits for it. A head that tags and
+    # renumbers is a revision as before, and so is a head that drops a tag.
+    dropped = {LATTICES: tag_files(MAIN)[LATTICES].replace('<a id="72222b"></a>', "")}
+    cfg, index = build(tmp_path, monkeypatch, [tag_files(MAIN)], [(7, "alice", 0, tag_files(MAIN, start=0) | {
+        LATTICES: tag_files(MAIN)[LATTICES].replace("### 1.2 Poisson summation", '### 1.2 Poisson summation<a id="9zzzzz"></a>')}),
+        (9, "carol", 0, tag_files(RENUMBER, start=500)), (11, "dora", 0, dropped)])
+    state = cfg.state_dir()
+    assert index["tags_only"] is False                                   # the example configuration: off
+    assert sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)) == [
+        (7, "Lattices"), (9, "Lattices"), (11, "Lattices")]               # off: every changed README revises
+    index["tags_only"] = True
+    assert sorted((r.pr["pr"], r.name) for r in overlaps.revisions(state, index)) == [(9, "Lattices"), (11, "Lattices")]
+    assert {r.pr for r in overlaps.removals(state, index)} == {9}
+    assert overlaps.revision_dependencies(state, index, "Uses Lattices §1.4.\n", "Mine") == [(9, "Lattices", "carol")]
+
+
 def test_a_citation_of_a_revisions_numbering_makes_it_a_dependency(world):
     cfg, index = world
     state = cfg.state_dir()
@@ -441,6 +496,40 @@ def test_a_description_names_its_dependencies():
         assert deps(text, own=1410) == [], text
 
 
+def test_a_condition_or_an_alternative_declares_no_dependency():
+    deps = overlaps.declared_dependencies
+    # What happens in either merge order: the first clause is a condition, the second says what #12 does after.
+    assert deps("If #12 merges first, the rebase points the consumer at those sections; if this pull request "
+                "merges first, #12 rewrites the two paragraphs to match it.", own=40) == []
+    for text in ("When #12 merges first, the proofs shorten.", "Whenever #12 merges first, the consumer is rebased.",
+                 "Once it merges after #31, the lemma moves.", "Should #12 merge first, the two paragraphs move.",
+                 "In case #12 merges first, the consumer is rebased.", "Unless #12 merges first, it carries a sorry.",
+                 "Whether #12 merges first or not, the statement stays.", "Either #12 or #13 must merge first.",
+                 "Whoever merges first, the author of #12 or I, keeps the numbering.",
+                 "If #12, #13 and #14 merge first, the order is moot."):
+        assert deps(text, own=40) == [], text
+    # The alternatives of the merge order.
+    for text in ("Whichever merges first, #12 or this pull request, keeps the numbering.",
+                 "Whichever merges second depends on the renaming in #12.",
+                 "Whichever merges later depends on #12 for the renamed lemma.",
+                 "The one that merges second depends on the other: #12 or this pull request.",
+                 "If both merged after #12 lands, the numbering would clash."):
+        assert deps(text, own=40) == [], text
+    # The subject of what happens after a condition about this pull request is no prerequisite.
+    assert deps("If this pull request is held back, #12 merges before it.", own=40) == []
+    # A clause ends at a comma: a declaration before or after a conditional clause is read, and so is one
+    # with a reason or a trailing condition after it; a "should" that opens no clause is no condition.
+    assert deps("Depends on #887, unless #900 merges first.", own=40) == [887]
+    assert deps("Depends on #887, unless #900, #901 merge first.", own=40) == [887]
+    assert deps("Once #12 lands, the order is #13 → this pull request.", own=40) == [13]
+    assert deps("If the build is green, #12 must merge first.", own=40) == [12]
+    assert deps("#12 must merge first if the build is to pass.", own=40) == [12]
+    assert deps("This merges after #12, because the lemma moves there.", own=40) == [12]
+    assert deps("#12 should merge first.", own=40) == [12]
+    assert deps("This should merge after #12.", own=40) == [12]
+    assert deps("Depends on:\n- #12 (if it is not closed first)\n- #13", own=40) == [12, 13]
+
+
 def test_the_dependency_record_of_a_head(tmp_path, monkeypatch):
     cstar = {"TauCetiRoadmap/CStar/README.md": "# Roadmap: C*-algebras\n\n### 1.1 Basics\n"}
     mine = {"TauCetiRoadmap/Mine/README.md": "# Roadmap: mine\n",
@@ -455,6 +544,10 @@ def test_the_dependency_record_of_a_head(tmp_path, monkeypatch):
                                     {"roadmap": "Ghost", "prs": [], "cited": True}],
                       "revisions": [{"roadmap": "Lattices", "pr": 7, "ids": ["Lattices §1.4"]}],
                       "declared": [{"pr": 44, "roadmap": None}]}
+    # Every form of an import line names its roadmap, as the gate reads it.
+    assert overlaps.LEAN_IMPORT.findall("module\nimport TauCetiRoadmap.A.Suggested\npublic import TauCetiRoadmap.B.X\n"
+                                        "meta import TauCetiRoadmap.C.X\npublic meta import TauCetiRoadmap.D.X\n"
+                                        "import all TauCetiRoadmap.E.X\nimport TauCeti.F.X\n") == ["A", "B", "C", "D", "E"]
     # A path in a code span and a Lean namespace name no supplier.
     path_only = "### 1.1 A\n\n*Needs:* `Foo/LevelOne/CStar/` supplies it.\n"
     record = overlaps.dependency_record(cfg.state_dir(), index, path_only, "namespace TauCetiRoadmap.Ghost\n", "Mine",
@@ -475,8 +568,8 @@ READY = "awaiting-human-approval"
 
 
 def upward(number, on, supplier, prs):
-    return (f"#{number}: UPWARD, not waited for: {on} (on main) -> {supplier} ({prs}); a roadmap on main does not "
-            "wait for one that is not, so the edge goes")
+    return (f"#{number}: UPWARD: {on} (on main) -> {supplier} ({prs}); waited for until {supplier} is on main or "
+            "the edge is dropped")
 
 
 def label_writes(gh):
@@ -628,6 +721,33 @@ def test_an_unanswered_merge_state_keeps_the_approval_label_and_no_label_means_n
     assert not gh.writes and not gh.merge_asked and not [line for line in out if READY in line]
 
 
+def test_a_pull_request_handed_to_the_maintainers_carries_the_approval_label_until_it_is_approved(tmp_path,
+                                                                                                   monkeypatch):
+    def new(name):
+        return {f"TauCetiRoadmap/{name}/README.md": f"# Roadmap: {name}\n"}
+    cfg, _index = build(tmp_path, monkeypatch, [MAIN], [(90, "amy", 0, new("A")), (91, "amy", 0, new("B")),
+                                                         (92, "amy", 0, new("C")), (93, "amy", 0, new("D"))],
+                        bodies={91: "Depends on #44."})
+    gh = build.gh
+    cfg.prreview.handed_over_prs = [90, 91, 92]
+    for pr in gh.listed:                              # none carries the acceptance label
+        got = pr["number"]
+        pr["labels"]["nodes"] = {90: [], 91: [{"name": cfg.replies.awaiting_author}, {"name": READY}],
+                                 92: [{"name": READY}], 93: [{"name": READY}]}[got]
+        pr["isDraft"] = got == 91
+        pr["reviewDecision"] = "APPROVED" if got == 92 else "REVIEW_REQUIRED"
+    gh.states.update({44: {"state": "open"}})
+    monkeypatch.setattr(deplabels, "PAUSE", 0)
+    out = deplabels.run(SimpleNamespace(cfg=cfg, gh=gh), DEPS, READY)
+    # #90 gets it, #91 keeps it though it waits, is a draft and carries awaiting-author; an approved one and
+    # one that is not in the list follow the ordinary rules.
+    assert named_writes(gh, READY) == [("DELETE", 92), ("DELETE", 93), ("POST", 90)]
+    assert f"#90: {READY} added ({deplabels.HANDED})" in out and f"#92: {READY} removed (it is approved)" in out
+    assert f"#93: {READY} removed (it does not carry {cfg.prreview.label})" in out
+    assert not [line for line in out if line.startswith(f"#91: {READY}")]
+    assert named_writes(gh, DEPS) == [("POST", 91)] and not gh.merge_asked     # their merge state is not read
+
+
 def block(*items):
     return ("<!-- depends-on -->\n**Depends on** (suppliers still open; they merge first):\n"
             + "".join(f"- [ ] {item}\n" for item in items) + "<!-- /depends-on -->")
@@ -681,11 +801,12 @@ def test_every_lean_file_of_a_roadmap_counts_and_a_pull_request_that_changes_onl
     gh = build.gh
     out = deplabels.run(SimpleNamespace(cfg=cfg, gh=gh), DEPS)
     assert f"#80: {DEPS} added (waits for Ghost (in no open pull request))" in out
-    assert upward(81, "Lattices", "Ghost", "in no open pull request") in out   # Lattices is on main
+    assert upward(81, "Lattices", "Ghost", "in no open pull request") in out   # Lattices is on main: it waits too
+    assert f"#81: {DEPS} added (waits for Ghost (in no open pull request))" in out
     pr82 = next(p for p in openroadmaps.load(cfg.state_dir())["prs"] if p["pr"] == 82)
     assert deplabels.roadmap_folders(cfg.state_dir(), index, pr82) == {
         "TauCetiRoadmap/Fam": ["TauCetiRoadmap/Fam/README.md"]}
-    assert label_writes(gh) == [("POST", 80)] and not any(line.startswith("#82") for line in out)
+    assert label_writes(gh) == [("POST", 80), ("POST", 81)] and not any(line.startswith("#82") for line in out)
     # (Sub's import is Sub's, not the family's.)
 
 
@@ -719,13 +840,43 @@ def test_a_pull_request_waits_only_for_what_it_brings_not_for_what_main_already_
     out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
     # Old is on main and already names Ghost. A progress report touches no roadmap file; an edit that keeps
     # Ghost brings nothing. What an edit newly names (Phantom, or Ghost through an import or beside its own
-    # declaration) is an UPWARD edge of a roadmap on main: logged for the author, not waited for. Only a
-    # dependency the description alone declares (#105) puts the label on.
-    assert label_writes(build.gh) == [("POST", 105)]
+    # declaration) is an UPWARD edge of a roadmap on main: logged for the author to drop, and waited for
+    # until then, as is a dependency the description alone declares (#105).
+    assert label_writes(build.gh) == [("POST", 102), ("POST", 103), ("POST", 104), ("POST", 105)]
+    assert f"#102: {DEPS} added (waits for Phantom (#111))" in out
+    assert f"#103: {DEPS} added (waits for Ghost (#110))" in out
+    assert f"#104: {DEPS} added (waits for Ghost (#110))" in out
     assert f"#105: {DEPS} added (waits for Ghost (#110))" in out
     assert upward(102, "Old", "Phantom", "#111") in out and not any("#102: UPWARD" in x and "Ghost" in x for x in out)
     assert upward(103, "Old", "Ghost", "#110") in out and upward(104, "Old", "Ghost", "#110") in out
     assert not any(line.startswith(("#100", "#101")) for line in out)
+
+
+def test_a_revision_of_a_roadmap_on_main_waits_for_the_open_supplier_it_declares(tmp_path, monkeypatch):
+    # TauCetiRoadmap #2012 (2026-11): CountableModelCounting is on main and its README already cites
+    # CountableStructureSpaces, which only the open #1316 adds. #2012 revises CountableModelCounting, keeps the
+    # citation, and declares #1316 in its depends-on block. Logged as UPWARD and not waited for, the label its
+    # block asks for was taken off by every run that saw it put back (eight times, 2026-11-09 to 11-17).
+    spaces = "CountableStructureSpaces"
+    counting = roadmap("CountableModelCounting", f"*Needs:* {spaces} §1.1.")
+    revised = roadmap("CountableModelCounting", f"*Needs:* {spaces} §1.1, for the counting theorem.")
+    mains = [{**MAIN, **counting}, {**MAIN, **counting, **roadmap(spaces, "### 1.1 Spaces")}]
+    cfg, _index = build(tmp_path, monkeypatch, mains[:1],
+                        [(1316, "ann", 0, roadmap(spaces, "### 1.1 Spaces")), (2012, "bo", 0, revised),
+                         (2013, "cy", 0, revised)],
+                        labels={2012: [DEPS]}, bodies={2012: block(f"#1316 {spaces}"), 2013: block(f"#1316 {spaces}")})
+    out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
+    assert label_writes(build.gh) == [("POST", 2013)]                      # #2012's label stays
+    assert upward(2012, "CountableModelCounting", spaces, "#1316") in out
+    assert f"#2013: {DEPS} added (waits for {spaces} (#1316))" in out
+    # Once #1316 has merged, the wait is met and the label comes off.
+    after = tmp_path / "after"
+    after.mkdir()
+    cfg, _index = build(after, monkeypatch, mains, [(2012, "bo", 0, revised)],
+                        labels={2012: [DEPS]}, bodies={2012: block(f"#1316 {spaces}")})
+    build.gh.states[1316] = {"state": "merged"}
+    out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
+    assert label_writes(build.gh) == [("DELETE", 2012)] and not any("UPWARD" in line for line in out)
 
 
 def test_a_pin_bump_waits_for_nothing_its_folders_already_cited(tmp_path, monkeypatch):
@@ -797,10 +948,12 @@ def test_a_folder_is_compared_with_its_own_readme_not_another_of_the_same_name(t
                          (124, "jo", 0, {"Completed/Drift2/README.md":
                                          "# Roadmap: Drift2\n\n*Needs:* Ghost §1.1.\n"})])
     out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
-    # Both Twins are on main, so what they newly name is UPWARD; each is compared with its own README, so
-    # #121's Ghost is new although Completed/Twin names Ghost, and #122's Phantom although TauCetiRoadmap/Twin
-    # names Phantom. The new Completed/Drift2 waits; the move of Drift brings nothing.
-    assert label_writes(build.gh) == [("POST", 124)]
+    # Both Twins are on main, so what they newly name is UPWARD, and waited for; each is compared with its own
+    # README, so #121's Ghost is new although Completed/Twin names Ghost, and #122's Phantom although
+    # TauCetiRoadmap/Twin names Phantom. The new Completed/Drift2 waits; the move of Drift brings nothing.
+    assert label_writes(build.gh) == [("POST", 121), ("POST", 122), ("POST", 124)]
+    assert f"#121: {DEPS} added (waits for Ghost (#110))" in out
+    assert f"#122: {DEPS} added (waits for Phantom (#111))" in out
     assert upward(121, "Twin", "Ghost", "#110") in out and upward(122, "Twin", "Phantom", "#111") in out
     assert not any("#121: UPWARD" in x and "Phantom" in x for x in out)
     assert not any("#122: UPWARD" in x and "Ghost" in x for x in out)
@@ -828,7 +981,7 @@ def test_one_pull_request_changing_two_folders_of_the_same_name_reads_both(tmp_p
     pr = next(p for p in index["prs"] if p["pr"] == 170)
     assert sorted(deplabels.roadmap_folders(cfg.state_dir(), index, pr)) == ["Completed/Twin", "TauCetiRoadmap/Twin"]
     out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
-    assert upward(170, "Twin", "Ghost", "#110") in out
+    assert upward(170, "Twin", "Ghost", "#110") in out and label_writes(build.gh) == [("POST", 170)]
 
 
 def test_a_rename_is_compared_with_its_true_source_not_a_folder_of_the_same_name(tmp_path, monkeypatch):
@@ -848,8 +1001,9 @@ def test_a_rename_is_compared_with_its_true_source_not_a_folder_of_the_same_name
     assert overlaps.rename_source(state, base, openroadmaps.pr_ref(180), "Completed/Twin", pr["files"],
                                   index["main_folders"], tuple(index["dirs"])) == "TauCetiRoadmap/Other"
     out = deplabels.run(SimpleNamespace(cfg=cfg, gh=build.gh), DEPS)
-    # Compared with Other's README, the Ghost citation is new: an UPWARD edge of a roadmap on main.
+    # Compared with Other's README, the Ghost citation is new: an UPWARD edge of a roadmap on main, waited for.
     assert upward(180, "Twin", "Ghost", "#110") in out and not any("#181" in line for line in out)
+    assert label_writes(build.gh) == [("POST", 180)]
 
 
 THETA_README = "TauCetiRoadmap/ThetaSeries/README.md"
@@ -971,3 +1125,124 @@ def test_the_flags_for_the_human_reviewers_are_read_and_announced_under_the_verd
     assert "raises 1 question that a human decides" in one and "It is in the section" in one
     quiet = prreviews.render("Review (claude) of abc1234", "accepted", "## For the human reviewers\n\n- none\n", {})
     assert "**For the human reviewers:**" not in quiet
+
+
+def test_the_same_blob_is_read_once_and_shared(world):
+    cfg, index = world
+    state, main = cfg.state_dir(), "refs/heads/main"
+    readme = f"{main}:{LATTICES}"
+    texts = overlaps._batch(state, [readme, f"{main}:no/such/README.md", readme, f"{main}:TauCetiRoadmap",
+                                    f"{openroadmaps.pr_ref(7)}:{LATTICES}", f"{openroadmaps.pr_ref(8)}:{LATTICES}"])
+    assert texts[0] == MAIN[LATTICES] and texts[2] is texts[0]          # one string for the two specs
+    assert texts[1] is None and texts[3] is None                        # absent; a folder is no file
+    assert texts[4] == RENUMBER[LATTICES]                               # #7 rewrites it
+    assert texts[5] is texts[0]                                         # #8 leaves it as main has it
+    assert overlaps._batch(state, []) == []
+    # Every roadmap at every place, as before: the places that share a README share its text.
+    read = overlaps.readmes(state, index)
+    lattices = [text for _where, name, text in read if name == "Lattices"]
+    assert len(lattices) >= 2 and MAIN[LATTICES] in lattices and RENUMBER[LATTICES] in lattices
+
+
+def test_revisions_of_named_roadmaps_are_those_of_the_full_list(world):
+    cfg, index = world
+    state = cfg.state_dir()
+    every = overlaps.revisions(state, index)
+    assert {r.name for r in every} >= {"Lattices"}
+    assert overlaps.revisions(state, index, names={"Lattices"}) == [r for r in every if r.name == "Lattices"]
+    assert overlaps.revisions(state, index, names=set()) == []
+    assert overlaps.revisions(state, index, names={r.name for r in every}) == every
+
+
+def test_word_counts_given_to_neighbours_change_nothing():
+    shared = "theta modular weight lattice poisson summation"
+    texts = ([("main", f"M{i}", f"roadmap {i} words common text") for i in range(12)]
+             + [("#5", "Theta", shared), ("#6", "ThetaAgain", shared), ("main", "Forms", "theta modular weight forms")])
+    counts = overlaps.word_counts(texts)
+    assert counts[12] is counts[13]                                     # one text at two places: counted once
+    for kwargs in ({"own": "Mine"}, {"own_pr": 5}, {"on_main": True, "k": 3}):
+        assert overlaps.neighbours(texts, "theta modular lattice poisson", counts=counts, **kwargs) == \
+            overlaps.neighbours(texts, "theta modular lattice poisson", **kwargs)
+
+
+def test_a_revision_answers_each_cited_id_once(monkeypatch):
+    main = "# Roadmap: widgets\n\n### 1.2 Gadgets\n\n### 1.3 Sprockets\n"
+    head = "# Roadmap: widgets\n\n### 1.2 Gadgets\n\n### 1.4 Sprockets\n\n### 1.5 Cogs\n"
+    pr = {"pr": 5, "author": "someone"}
+    rev = overlaps.Revision(pr, "Widgets", main, main + "\n", head)
+    asked = []
+    real = overlaps.defines
+    monkeypatch.setattr(overlaps, "defines", lambda text, c: asked.append((text, c.id)) or real(text, c))
+    readme = "Uses Widgets §1.3 and Widgets §1.5.\n"
+    once = overlaps.readme_facts(None, {}, readme, "Citing", changed=[rev])
+    first = len(asked)
+    # Citing each id again, from this README or another, asks the revision nothing more.
+    again = overlaps.readme_facts(None, {}, readme * 3, "Citing", changed=[rev])
+    assert [(r.citation.id, r.citation.line) for r in again[0]] == [("1.3", 1), ("1.3", 2), ("1.3", 3)]
+    assert overlaps.readme_facts(None, {}, "Widgets §1.5 again.\n", "Other", changed=[rev])[1][0].citation.id == "1.5"
+    assert len(asked) == first and first <= 2 * 6          # `drops` and `adds`, three versions each, per id
+    assert ([r.citation.id for r in once[0]], [r.citation.id for r in once[1]]) == (["1.3"], ["1.5"])
+    # The answers kept are those of the formulas, and they are no field of the revision.
+    fresh = overlaps.Revision(pr, "Widgets", main, main + "\n", head)
+    assert rev == fresh and repr(rev) == repr(fresh)
+    for c in overlaps.citations(readme + "Widgets §1.2, Widgets Layer 1.\n", {"Widgets"}):
+        assert rev.drops(c) == (real(main, c) and real(main + "\n", c) and not real(head, c)
+                                and not overlaps.mapped(head, c))
+        assert rev.adds(c) == (real(head, c) and not real(main + "\n", c) and not real(main, c))
+
+
+def _old_citations(text, names, *, where="", citer=""):
+    """`citations` as it was when it searched every line with the pattern of every name: the reference."""
+    pattern = openroadmaps.cite_pattern(n for n in names if n != citer)
+    out = []
+    for number, line in enumerate(text.split("\n"), 1):
+        for m in pattern.finditer(line) if pattern else ():
+            token, layer = openroadmaps.cited_id(m)
+            out.append(overlaps.Citation(where, citer, number, m.group(1), token, "layer" if layer else "section",
+                                         m.group(0).strip()))
+        for m in (*overlaps.LINK.finditer(line), *overlaps.REF_LINK.finditer(line)):
+            if overlaps.PINNED.search(m.group(0)):
+                continue
+            if m.group("name") in names and m.group("name") != citer:
+                out.append(overlaps.Citation(where, citer, number, m.group("name"),
+                                             unquote(m.group("anchor")).lower(), "anchor", m.group(0)))
+    return out
+
+
+def test_citations_are_those_every_line_and_every_name_gave():
+    text = ("# Roadmap: citing\n\nWidgets §1.2 and WidgetsPlus Layer 3, Widgets, A1.2.3; Gadget-Theory §4.\n"
+            "No id here: Widgets and Gadgets.\nSprocketSpaces §Widgets §1.2 (one citation or two).\n"
+            "Widgets_old §2 and Widgets2 §3; Gadgets B1.4; Gadgets Layers 2\n"
+            "[x](../Widgets/README.md#layer-1-basics) [y](../../A/Gadgets/README.md#B2) "
+            "[z](https://example.invalid/blob/0123abc/Widgets/README.md#pinned)\n"
+            "[ref]: ../Gadgets/README.md#Layer-4\n§5 alone, Layer 6 alone, Widgets\n§1.7 across a line\n")
+    names = ["Widgets", "WidgetsPlus", "Gadgets", "Gadget-Theory", "SprocketSpaces", "Widgets2", "Absent"]
+    for k in range(len(names) + 1):
+        for chosen in (set(names[:k]), set(names[k:])):
+            for citer in ("", "Widgets", "Gadgets"):
+                assert overlaps.citations(text, chosen, where="#5", citer=citer) == \
+                    _old_citations(text, chosen, where="#5", citer=citer), (chosen, citer)
+    assert {c.cited for c in overlaps.citations(text, set(names))} >= {"Widgets", "Gadget-Theory", "SprocketSpaces"}
+
+
+def test_each_revision_of_a_moved_tagged_roadmap_holds_its_own_readme(tmp_path, monkeypatch):
+    # Six pull requests each move a roadmap whose README carries section tags. Each revision's texts are read
+    # inside the loop and stripped of their anchors; a cache of stripped texts keyed by the string's identity
+    # once gave five of the six the first roadmap's README, after the freed strings' identities were reused.
+    def readme(name):
+        return f"# Roadmap: {name}\n\n" + "".join(
+            f'### 1.{i} {name} topic {i}<a id="7k2q{"bcdfghjkm"[i]}{"bcdfgh"["BCDFGH".index(name[0])]}"></a>\n\n'
+            f"Text of {name} {i}.\n\n" for i in range(1, 8))
+
+    names = ["Bbb", "Ccc", "Ddd", "Fff", "Ggg", "Hhh"]
+    on_main = {f"TauCetiRoadmap/{n}/README.md": readme(n) for n in names}
+    prs = [(200 + k, "someone", 0, {(f"TauCetiRoadmap/{n}/README.md", f"Completed/{n}/README.md"):
+                                     on_main[f"TauCetiRoadmap/{n}/README.md"] + f"### 1.9 {n} more\n"})
+           for k, n in enumerate(names)]
+    cfg, index = build(tmp_path, monkeypatch, [{**MAIN, **on_main}], prs)
+    revs = overlaps.revisions(cfg.state_dir(), index)
+    assert sorted(r.name for r in revs) == names
+    for r in revs:
+        assert r.main.startswith(f"# Roadmap: {r.name}\n") and r.base.startswith(f"# Roadmap: {r.name}\n"), r.name
+        assert "<a id=" not in r.main + r.base + r.head, r.name          # read without the tags' anchors
+        assert f"### 1.9 {r.name} more" in r.head, r.name

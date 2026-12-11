@@ -13,7 +13,8 @@ file of `[[target]]` tables or a JSON Lines file of objects, with the fields `st
 
 `file-many` is a dry run unless `--yes`, and files each target once: an entry whose roadmap name
 (the suggested name, else one built from the title or the statement) matches a target issue of
-the board (open or closed) or a job of the board is skipped.
+the board (open or closed) or a job of the board is skipped. An entry whose issue body would pass
+GitHub's limit of 65,536 characters is reported and skipped, in the dry run as well.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from pathlib import Path
 from . import board
 
 FIELDS = ("statement", "why", "sources", "name", "licence", "title")
+BODY_LIMIT = 65536  # GitHub refuses a longer issue body
 
 
 def issue_payload(cfg, fields: dict) -> dict:
@@ -75,8 +77,12 @@ def file_many(ctx, entries: list[dict], yes: bool = False) -> list[str]:
         if name in known:
             out.append(f"{name}: already on the board ({known[name]}); skipped")
             continue
-        known[name] = "this list"
         payload = issue_payload(ctx.cfg, fields)
+        if len(payload["body"]) > BODY_LIMIT:
+            out.append(f"{name}: the issue body would be {len(payload['body'])} characters, over the limit of "
+                       f"{BODY_LIMIT}; shorten it or split the target; skipped")
+            continue
+        known[name] = "this list"
         if not yes:
             out.append(f"{name}: would file {payload['title']!r} (dry run; pass --yes)")
             continue

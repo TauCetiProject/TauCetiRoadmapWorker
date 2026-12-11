@@ -1,6 +1,8 @@
 """The review comment shape: parsing what a browser model or a worker posts, and rendering a
 worker's report into it."""
 
+import re
+
 from tauceti_roadmap_worker import prreviews
 
 REVIEW = """Review (chatgpt) of abc1234
@@ -72,3 +74,104 @@ def test_a_comment_states_the_sources_and_the_research_link_under_its_verdict():
     assert text.count("Source independence") == 2             # under the verdict, and where the report has it
     assert prreviews.provenance_lines("# Review\n\nResearch link:\n\n## Verified sound\n") == []      # nothing stated
     assert prreviews.provenance_lines("# Review of Foo\n\n- Research link: none found\n") == ["**Research link:** none found"]
+
+
+# --- the verdict line of a pull-request review names its roadmap --------------------------------------
+
+PR_HEAD = "a" * 40
+PR_REPORT = ("# Review of {leaf}\n\n**Verdict:** {v}\n\n{finding}## Verified sound\n\n"
+             "| Statement | Instances tried | Values | Result | Change |\n|---|---|---|---|---|\n"
+             "| 1.1 | Z/6 | 6 = 6 | true | none |\n")
+PR_FINDING = "## R01 (P1) — the hypothesis on p is missing\n\nLocation: README line 4. Witness: p = 2.\n\n"
+
+
+def pr_comment(status: str, folder: str = "Alpha", others: int = 0, roadmap: bool = True, tags_only=()) -> str:
+    """A pull-request review comment of `folder` as the lane renders it (`roadmap=False`: the form before
+    the verdict line named its roadmap)."""
+    leaf = folder.rsplit("/", 1)[-1]
+    report = PR_REPORT.format(leaf=leaf, v=status, finding="" if status == "accepted" else PR_FINDING)
+    marker = {"job": f"PRREVIEW-{leaf}~1", "head": PR_HEAD, "verdict": status}
+    return prreviews.render_pr_review(prreviews.pr_review_head("claude", "fable", PR_HEAD), status, report, marker,
+                                      PR_HEAD, folder=f"TauCetiRoadmap/{folder}", others=others,
+                                      roadmap=folder if roadmap else "", tags_only=tags_only)
+
+
+COVERS_3 = ("This review covers one of the 3 roadmaps this pull request changes; the pull request is accepted when "
+            "each of them is.")
+
+
+def test_the_verdict_line_names_the_roadmap():
+    assert pr_comment("accepted").split("\n")[2:4] == ["Verdict: APPROVE (roadmap `Alpha`)", ""]
+    assert pr_comment("needs_changes").split("\n")[2:4] == ["Verdict: CHANGES NEEDED (roadmap `Alpha`)", ""]
+    nested = pr_comment("accepted", "Family/Beta").split("\n")
+    assert nested[2] == "Verdict: APPROVE (roadmap `Family/Beta`)"
+    assert "Roadmap folder: `TauCetiRoadmap/Family/Beta/`" in nested
+    assert prreviews.pr_verdict_line("rejected", "Alpha") == "Verdict: REJECT (roadmap `Alpha`)"
+    assert prreviews.pr_verdict_line("accepted") == "Verdict: APPROVE"          # no folder: the verdict alone
+
+
+def test_the_sentence_on_several_roadmaps_is_there_exactly_when_the_pull_request_has_several():
+    for status in ("accepted", "needs_changes"):
+        one = pr_comment(status)
+        assert prreviews.PR_COVERS_LEAD not in one
+        several = pr_comment(status, others=2)
+        assert several.split("\n")[3] == COVERS_3 and several.count(prreviews.PR_COVERS_LEAD) == 1
+        p = prreviews.read_posted(several)
+        assert p.covers == COVERS_3 and p.verdict == {"accepted": "accepted"}.get(status, "needs_changes")
+        # Read back and rebuilt, the comment is unchanged (`reformat-reviews` leaves it as it is).
+        assert prreviews.render_posted(p) == several
+        assert prreviews.reformat_posted(several, "0" * 12) == several
+
+
+def test_a_folder_changed_in_its_section_tags_only_is_named_and_not_counted():
+    # One other folder reviewed, one changed in its section tags only: the review covers one of 2 roadmaps, and
+    # says the other changed in its tags only. With no other reviewed folder only that sentence is there.
+    tagged = ["TauCetiRoadmap/Gamma"]
+    several = pr_comment("accepted", others=1, tags_only=tagged)
+    covers = ("This review covers one of the 2 roadmaps this pull request changes; the pull request is accepted when "
+              "each of them is. The pull request also changes `TauCetiRoadmap/Gamma/` in its section tags only, which "
+              "needs no review.")
+    assert several.split("\n")[3] == covers and "also adds or changes 1 other roadmap folder," in several
+    alone = pr_comment("accepted", tags_only=[*tagged, "TauCetiRoadmap/Delta"])
+    assert alone.split("\n")[3] == ("The pull request also changes `TauCetiRoadmap/Gamma/`, `TauCetiRoadmap/Delta/` in "
+                                    "their section tags only, which need no review.")
+    assert "other roadmap folder" not in alone
+    for body in (several, alone):                   # read back and rebuilt, unchanged
+        assert prreviews.render_posted(prreviews.read_posted(body)) == body
+
+
+def test_every_reader_in_the_package_takes_both_forms():
+    from tauceti_roadmap_worker import explorer, replies
+    for roadmap in (True, False):
+        approve = pr_comment("accepted", roadmap=roadmap)
+        changes = pr_comment("needs_changes", roadmap=roadmap, others=2)
+        a_line, c_line = approve.split("\n")[2], changes.split("\n")[2]
+        assert a_line.startswith("Verdict: APPROVE") and c_line.startswith("Verdict: CHANGES NEEDED")
+        assert (prreviews.read_posted(approve).verdict, prreviews.read_posted(changes).verdict) == (
+            "accepted", "needs_changes")
+        assert [prreviews.posted_identity(x)[4] for x in (approve, changes)] == ["accepted", "needs_changes"]
+        assert replies.APPROVE_VERDICT.search(approve) and not replies.APPROVE_VERDICT.search(changes)
+        assert replies.SETTLED.search(a_line) and replies.CHANGES.search(c_line) and not replies.CHANGES.search(approve)
+        assert prreviews.normal_verdict(prreviews.VERDICT.search(c_line).group(1)) == "needs_changes"
+        assert explorer.verdict_of(a_line) == explorer.verdict_of(c_line) == ""      # its verdicts are another shape
+        markers = ["\U0001f916"]
+        assert not replies.is_review(replies.Event("2026-12-01T10:00:00Z", "reviewer", approve), {"author"}, markers)
+        assert replies.is_review(replies.Event("2026-12-01T10:00:00Z", "reviewer", changes), {"author"}, markers)
+
+
+def test_tools_outside_the_package_read_a_verdict_that_starts_with_the_verdict_words():
+    captured = (r"Verdict:?\**\s*([A-Za-z ]+)", r"Verdict[^:\n]*:\s*\**\s*([^\n*]+)", r"Verdict:\**\s*([A-Z ]+)")
+    for folder in ("Alpha", "Family/Beta"):
+        for status, words in (("accepted", "APPROVE"), ("needs_changes", "CHANGES NEEDED")):
+            line = pr_comment(status, folder, others=2).split("\n")[2]
+            for pattern in captured:
+                assert re.search(pattern, line).group(1).startswith(words), (pattern, line)
+            assert bool(re.search(r"Verdict[^\n]{0,30}APPROVE", line)) == (words == "APPROVE")
+
+
+def test_the_folder_of_a_review_comes_from_its_marker_else_its_folder_line():
+    assert prreviews.review_folder(pr_comment("accepted", "Family/Beta")) == "Beta"
+    marked = pr_comment("needs_changes", "Alpha")
+    assert prreviews.review_folder(marked.replace("PRREVIEW-Alpha~1", "PRREVIEW-Gamma_r3")) == "Gamma"
+    assert prreviews.review_folder(marked.replace('"job": "PRREVIEW-Alpha~1", ', "")) == "Alpha"   # the folder line
+    assert prreviews.review_folder(marked.split("<!-- tauceti-roadmap-prreview")[0]) == ""         # no marker

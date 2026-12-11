@@ -1,10 +1,11 @@
 import re
 import textwrap
 
-from tauceti_roadmap_worker import gates, overlaps
+from tauceti_roadmap_worker import gates, overlaps, sectiontags
 from tauceti_roadmap_worker.gates import GateOptions, scan_folder
 
 from .fakes import example_config
+from .test_sectiontags import tagged
 
 CLEAN_README = textwrap.dedent("""\
     # Roadmap: toy groups
@@ -120,11 +121,31 @@ def test_sorry_examples_and_lean_residue():
     assert [h.line for h in gates.scan_lean_residue(lean)] == [3, 3, 4, 5]   # `lemma` and a `True` placeholder
 
 
-def test_imports():
-    assert len(gates.scan_mathlib_subimports("import Mathlib.Data.Nat.Basic\nimport Mathlib\n")) == 1
-    assert gates.scan_mathlib_subimports("import Mathlib\nimport TauCeti.Foo\n") == []
-    assert gates.scan_missing_mathlib_import("import TauCeti.Foo\n")
-    assert gates.scan_missing_mathlib_import("import Mathlib\n") == []
+def test_a_file_that_imports_nothing_and_the_note_for_a_bare_import_mathlib():
+    assert gates.scan_no_imports("theorem t : True := trivial\n") and gates.scan_no_imports("-- import Mathlib\n")
+    for lean in ("import Mathlib\n", "import Mathlib.Data.Nat.Basic\n", "import TauCeti.Foo\n",
+                 "module\n\nmeta import Mathlib.Tactic.Ring\n", "public meta import Mathlib.Tactic.Ring\n",
+                 "import all Mathlib.Data.Nat.Basic\n"):
+        assert gates.scan_no_imports(lean) == [], lean
+    assert gates.whole_mathlib_notes("import Mathlib.Data.Nat.Basic\nimport TauCeti.Foo\n") == []
+    assert gates.whole_mathlib_notes("-- import Mathlib\nimport Mathlib\n") == [
+        "Suggested.lean line 2, about form: `import Mathlib` imports all of Mathlib; the aim is the Mathlib modules the "
+        "file needs (`#min_imports` gives a starting list). Never a finding."]
+    assert gates.GATE_RULES["no-imports"] == "Suggested.lean has an import line"     # read as a heading
+
+
+def test_a_dropped_name_that_is_a_component_of_an_imported_module_is_not_a_hit():
+    header = "import Mathlib.Data.Nat.Basic\nimport TauCeti.Combinatorics.Wobble.Basic\n"
+    lean = CLEAN_LEAN.replace("import Mathlib\n", header)
+    dropped = opts(dropped_names=["Wobble"])
+    r = scan_folder("Toy", CLEAN_README, lean, dropped)
+    assert r.counts["dropped"] == 0 and r.counts["imports"] == 0
+    blanked = gates.without_import_header(lean)
+    assert blanked.split("\n")[:2] == ["", ""] and blanked.count("\n") == lean.count("\n")    # line numbers kept
+    # The same name cited in the code below the header is a hit, on its line.
+    cited = lean.replace("-- a comment that mentions sorry and set_option\n", "/-- After Wobble. -/\n")
+    hits = scan_folder("Toy", CLEAN_README, cited, dropped).details["dropped"]
+    assert [h.line for h in hits] == [cited.split("\n").index("/-- After Wobble. -/") + 1]
 
 
 def test_configured_patterns_and_private_paths():
@@ -191,11 +212,11 @@ def test_no_gate_asks_for_lean_counterparts_of_checks_or_counts_declarations():
 
 def test_dirty_fixture_fails_with_counts():
     readme = CLEAN_README + "\nSee pull request #900 and $x$.\n"
-    lean = CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib.Data.Nat.Basic\nset_option autoImplicit true\n")
+    lean = CLEAN_LEAN.replace("import Mathlib\n", "set_option autoImplicit true\n")
     lean += "def bad : ℕ := sorry\n"
     r = scan_folder("Toy", readme, lean, opts())
     assert not r.ok and r.exit_code == 1
-    for key in ("prnum", "latex", "mathlib-subimports", "no-import-mathlib", "set_option", "sorry-data"):
+    for key in ("prnum", "latex", "no-imports", "set_option", "sorry-data"):
         assert r.counts[key] >= 1, key
     assert "FAIL" in r.summary()
 
@@ -249,38 +270,141 @@ def test_elaboration_errors_are_kept_whole_and_warnings_drop_out_when_an_error_i
     assert problems[-1] == "… and 20 more errors not shown"
 
 
-def test_the_imports_are_mathlib_then_the_tauceti_modules_used():
-    """The maintainer's rule (2026-10-19): `import Mathlib`, then only the individual `TauCeti.*`
-    modules actually used; never `Mathlib.<submodule>`. (Commit 4c7f9ba had wrongly forbidden the
-    `TauCeti.*` lines.)"""
-    assert gates.scan_lean_imports(CLEAN_LEAN) == []
-    assert gates.scan_lean_imports("") == []           # no import at all is `no-import-mathlib`'s finding
+NEEDED = "import Mathlib.Data.Nat.Basic\nimport Mathlib.GroupTheory.OrderOfElement\n"
+
+
+def test_the_imports_are_the_mathlib_modules_needed_and_the_tauceti_modules_used():
+    """The rule: the Mathlib modules the file needs rather than all of Mathlib, and the individual `TauCeti.*`
+    modules it uses; each once, nothing else, nothing below the header. A bare `import Mathlib` passes, with a
+    note about form."""
+    needed = CLEAN_LEAN.replace("import Mathlib\n", NEEDED)
+    assert gates.scan_lean_imports(needed) == []
+    assert gates.scan_lean_imports("") == []           # no import at all is `no-imports`' finding
     assert gates.scan_lean_imports("-- import TauCeti.Foo\n/-! import Mathlib.Data.Nat.Basic -/\nimport Mathlib\n") == []
-    assert gates.scan_lean_imports("public import Mathlib\n") == []
-    with_tauceti = CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib\nimport TauCeti.Combinatorics.Enumerative.Partition.Conjugate\n"
-                                                           "import TauCeti.NumberTheory.ModularForms.Eta\n")
+    assert gates.scan_lean_imports("public import Mathlib.Data.Nat.Basic\n") == []
+    with_tauceti = needed.replace(NEEDED, NEEDED + "import TauCeti.Combinatorics.Enumerative.Partition.Conjugate\n"
+                                                   "import TauCeti.NumberTheory.ModularForms.Eta\n")
     assert gates.scan_lean_imports(with_tauceti) == []
     assert gates.tauceti_imports(with_tauceti) == ["TauCeti.Combinatorics.Enumerative.Partition.Conjugate",
                                                    "TauCeti.NumberTheory.ModularForms.Eta"]
-    assert gates.tauceti_imports(CLEAN_LEAN) == []
-    assert scan_folder("Toy", CLEAN_README, with_tauceti, opts()).counts["imports"] == 0
-    # A Mathlib submodule, a roadmap module, a duplicate, Tau Ceti before Mathlib, an import below the header.
-    sub = CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib\nimport Mathlib.Tactic\n")
-    hits = gates.scan_lean_imports(sub)
+    assert gates.tauceti_imports(needed) == []
+    r = scan_folder("Toy", CLEAN_README, with_tauceti, opts())
+    assert r.ok and r.counts["imports"] == 0 and r.notes == []
+    # A bare `import Mathlib`, alone or beside Mathlib modules, passes: one note about form, never a count.
+    for lean in (CLEAN_LEAN, CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib\n" + NEEDED),
+                 with_tauceti.replace(NEEDED, "import Mathlib\n")):
+        assert gates.scan_lean_imports(lean) == []
+        r = scan_folder("Toy", CLEAN_README, lean, opts())
+        assert r.ok and r.counts["imports"] == 0 and r.notes == gates.whole_mathlib_notes(lean) != []
+    assert "note" not in scan_folder("Toy", CLEAN_README, CLEAN_LEAN, opts()).summary() and \
+        scan_folder("Toy", CLEAN_README, CLEAN_LEAN, opts()).to_dict()["notes"][0].startswith("Suggested.lean line 1, ")
+    # A roadmap module, another package, a duplicate, an import below the header: refused. The order of the two
+    # libraries' modules is not checked (Lean does not care).
+    roadmap = needed.replace(NEEDED, NEEDED + "import TauCetiRoadmap.Other.Suggested\n")
+    hits = gates.scan_lean_imports(roadmap)
     assert [h.line for h in hits] == [1]
-    assert hits[0].text == ("Suggested.lean imports: `import Mathlib` first, then only the individual `TauCeti.*` modules "
-                            "used (never `Mathlib.<submodule>`); found: `import Mathlib` (line 1), `import Mathlib.Tactic` (line 2)")
-    roadmap = CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib\nimport TauCetiRoadmap.Other.Suggested\n")
-    assert len(gates.scan_lean_imports(roadmap)) == 1
+    assert hits[0].text == ("Suggested.lean imports: the Mathlib modules it needs and the `TauCeti.*` modules it "
+                            "uses, each once and all in the header, nothing else; found: `import Mathlib.Data.Nat.Basic` "
+                            "(line 1), `import Mathlib.GroupTheory.OrderOfElement` (line 2), "
+                            "`import TauCetiRoadmap.Other.Suggested` (line 3)")
+    other = needed.replace(NEEDED, NEEDED + "import Batteries.Data.List.Basic\n")
+    assert len(gates.scan_lean_imports(other)) == 1
+    assert len(gates.scan_lean_imports("import Mathlib.Data.Nat.Basic\nimport Mathlib.Data.Nat.Basic\n")) == 1
     assert len(gates.scan_lean_imports("import Mathlib\nimport TauCeti.A\nimport TauCeti.A\n")) == 1
-    assert len(gates.scan_lean_imports("import TauCeti.A\nimport Mathlib\n")) == 1
-    inside = CLEAN_LEAN.replace("-- a comment that mentions sorry and set_option\n", "import TauCeti.A\n")
+    assert gates.scan_lean_imports("import TauCeti.A\nimport Mathlib.Data.Nat.Basic\n") == []
+    inside = needed.replace("-- a comment that mentions sorry and set_option\n", "import Mathlib.Tactic\n")
     hits = gates.scan_lean_imports(inside)
-    assert len(hits) == 1 and hits[0].text.endswith("`import TauCeti.A` (line 14, after the header)")
-    for lean, count in ((CLEAN_LEAN, 0), (with_tauceti, 0), (sub, 1), (roadmap, 1), (inside, 1)):
+    assert len(hits) == 1 and hits[0].text.endswith("`import Mathlib.Tactic` (line 15, after the header)")
+    for lean, count in ((needed, 0), (with_tauceti, 0), (CLEAN_LEAN, 0), (roadmap, 1), (other, 1), (inside, 1)):
         assert scan_folder("Toy", CLEAN_README, lean, opts()).counts["imports"] == count
-    assert not scan_folder("Toy", CLEAN_README, sub, opts()).ok
-    assert gates.lean_imports(sub) == [(1, "Mathlib", "import Mathlib"), (2, "Mathlib.Tactic", "import Mathlib.Tactic")]
+    assert not scan_folder("Toy", CLEAN_README, roadmap, opts()).ok
+    assert gates.lean_imports(needed)[:1] == [(1, "Mathlib.Data.Nat.Basic", "import Mathlib.Data.Nat.Basic")]
+
+
+def test_every_form_of_an_import_line_is_read_and_a_module_header_keeps_the_probe_after_its_imports(tmp_path):
+    header = ("module\n\npublic import Mathlib.Data.Nat.Basic\nmeta import Mathlib.Tactic.Ring\n"
+              "public meta import TauCeti.Wobble.Basic\nimport all TauCeti.Wobble.Extra\n")
+    lean = CLEAN_LEAN.replace("import Mathlib\n", header)
+    assert gates.lean_imports(lean)[:4] == [
+        (3, "Mathlib.Data.Nat.Basic", "public import Mathlib.Data.Nat.Basic"),
+        (4, "Mathlib.Tactic.Ring", "meta import Mathlib.Tactic.Ring"),
+        (5, "TauCeti.Wobble.Basic", "public meta import TauCeti.Wobble.Basic"),
+        (6, "TauCeti.Wobble.Extra", "import all TauCeti.Wobble.Extra")]
+    assert gates.tauceti_imports(lean) == ["TauCeti.Wobble.Basic", "TauCeti.Wobble.Extra"]
+    assert gates.scan_no_imports(lean) == [] and gates.scan_lean_imports(lean) == []
+    assert gates.header_last_line(lean) == 6
+    r = scan_folder("Toy", CLEAN_README, lean, opts())
+    assert r.counts["imports"] == 0 and r.counts["no-imports"] == 0 and r.notes == []
+    # The existence check reads each form.
+    tauceti = tmp_path / "TauCeti"
+    (tauceti / "Wobble").mkdir(parents=True)
+    (tauceti / "Wobble" / "Basic.lean").write_text("-- x\n")
+    assert [h.text for h in gates.scan_lean_imports(lean, tauceti)] == [
+        "Suggested.lean imports: TauCeti module TauCeti.Wobble.Extra does not exist at the pinned Tau Ceti"]
+    assert gates.foreign_imports(lean, tauceti) == ["TauCeti.Wobble.Extra"]
+    # A `meta import` or `import all` below the header is late; a `public meta import` of a roadmap is refused.
+    for late in ("meta import Mathlib.Tactic.Ring", "import all Mathlib.Data.Nat.Basic"):
+        below = lean.replace("-- a comment that mentions sorry and set_option\n", late + "\n")
+        hits = gates.scan_lean_imports(below)
+        assert len(hits) == 1 and hits[0].text.endswith(f"`{late}` (line 19, after the header)"), late
+    assert len(gates.scan_lean_imports("public meta import TauCetiRoadmap.Other.Suggested\n")) == 1
+    # The padding probe's option goes after the header's last import line, whatever its form ...
+    probe, probed = gates.padding_probe_text(lean)
+    lines = probe.split("\n")
+    assert lines[:7] == header.split("\n")[:6] + ["set_option maxHeartbeats 40000"]
+    assert probed == {21: "Toy.order_one"} and lines[20].startswith("theorem Toy.order_one")
+    # ... and after the `module` line of a header with no import line, never before it.
+    probe, probed = gates.padding_probe_text("module\n\ntheorem t : 1 = 1 := sorry\n")
+    assert probe.split("\n")[:2] == ["module", "set_option maxHeartbeats 40000"] and probed == {4: "t"}
+    assert gates.header_last_line("theorem t : 1 = 1 := sorry\n") == 0
+
+
+def test_no_lane_fails_on_a_bare_import_mathlib():
+    # Every lane decides by the counts: the gate lane, the port, the package and its fix take the problems of
+    # `lanes.base.scan_problems`; the reviewer's `gate.md` lists the failing counts; the reply's sentence reads
+    # `ok`. A note is none of these.
+    from tauceti_roadmap_worker import replies
+    from tauceti_roadmap_worker.lanes.base import scan_problems
+    r = scan_folder("Toy", CLEAN_README, CLEAN_LEAN, opts())
+    assert r.notes and r.ok and r.exit_code == 0 and scan_problems(r) == []
+    assert replies.validation_sentence("1111111", r).endswith("every automatic check passed.")
+
+
+def test_a_mathlib_module_must_exist_at_the_pinned_mathlib_when_its_sources_are_at_hand(tmp_path):
+    checkout = tmp_path / "content"
+    sources = checkout / ".lake" / "packages" / "mathlib" / "Mathlib"
+    (sources / "Data" / "Nat").mkdir(parents=True)
+    (sources / "Data" / "Nat" / "Basic.lean").write_text("-- x\n")
+    # An empty or half-made clone is not at hand: without `Mathlib/Init.lean` nothing is reported missing.
+    assert gates.mathlib_sources(checkout) is None
+    (sources / "Init.lean").mkdir()                                       # a directory of that name does not count
+    assert gates.mathlib_sources(checkout) is None
+    (sources / "Init.lean").rmdir()
+    (sources / "Init.lean").write_text("-- x\n")
+    assert gates.mathlib_sources(checkout) == sources
+    assert gates.mathlib_sources(tmp_path / "nowhere") is None and gates.mathlib_sources(None) is None
+    lean = "import Mathlib\nimport Mathlib.Data.Nat.Basic\nimport Mathlib.Data.Nope\n"
+    assert [(h.line, h.text) for h in gates.scan_lean_imports(lean, mathlib=sources)] == [
+        (3, "Suggested.lean imports: Mathlib module Mathlib.Data.Nope does not exist at the pinned Mathlib")]
+    assert gates.scan_lean_imports(lean) == []                            # without the sources: accepted
+    assert gates.mathlib_module_exists("Mathlib", sources) and not gates.mathlib_module_exists("Mathlib.", sources)
+    # A directory with the module's name and no `.lean` file is no module; `«»` around a component is read away.
+    assert not gates.mathlib_module_exists("Mathlib.Data.Nat", sources)
+    assert [h.line for h in gates.scan_lean_imports("import Mathlib.Data.Nat\n", mathlib=sources)] == [1]
+    assert gates.mathlib_module_exists("Mathlib.«Data».Nat.«Basic»", sources)
+    assert gates.scan_lean_imports("import Mathlib.«Data».Nat.Basic\n", mathlib=sources) == []
+    assert gates.module_components("TauCeti.«Wob.ble».X") == ["TauCeti", "Wob.ble", "X"]
+    (sources / "Data" / "Wob.ble.lean").write_text("-- x\n")
+    assert gates.mathlib_module_exists("Mathlib.Data.«Wob.ble»", sources)
+    assert scan_folder("Toy", CLEAN_README, lean, opts(mathlib_sources=sources)).counts["imports"] == 1
+    assert GateOptions.from_config(example_config(), mathlib=sources).mathlib_sources == sources
+    # The full gate finds them in the worktree it runs in, as it finds Tau Ceti's.
+    folder = checkout / "TauCetiRoadmap" / "Toy"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text(CLEAN_README)
+    (folder / "Suggested.lean").write_text(CLEAN_LEAN.replace("import Mathlib\n", "import Mathlib.Data.Nope\n"))
+    r = gates.run_gate(checkout, "Toy", opts())
+    assert r.details["imports"][0].text.endswith("Mathlib.Data.Nope does not exist at the pinned Mathlib")
 
 
 def test_a_tauceti_module_must_exist_at_the_pinned_tau_ceti_when_its_sources_are_at_hand(tmp_path):
@@ -297,6 +421,11 @@ def test_a_tauceti_module_must_exist_at_the_pinned_tau_ceti_when_its_sources_are
     assert gates.scan_lean_imports(lean, None) == []                     # without the sources: accepted
     assert gates.scan_lean_imports("import Mathlib\nimport TauCeti.Combinatorics.Enumerative.Partition.Conjugate\n", sources) == []
     assert not gates.tauceti_module_exists("TauCeti.", sources) and gates.tauceti_module_exists("TauCeti.Anything", None)
+    # A directory with the module's name and no `.lean` file is reported missing.
+    assert [h.text for h in gates.scan_lean_imports("import TauCeti.Combinatorics.Enumerative.Partition\n", sources)] == [
+        "Suggested.lean imports: TauCeti module TauCeti.Combinatorics.Enumerative.Partition does not exist at the "
+        "pinned Tau Ceti"]
+    assert gates.tauceti_module_exists("TauCeti.Combinatorics.«Enumerative».Partition.Conjugate", sources)
     assert scan_folder("Toy", CLEAN_README, lean, opts(tauceti_sources=sources)).counts["imports"] == 1
     assert scan_folder("Toy", CLEAN_README, lean, opts()).counts["imports"] == 0
     assert GateOptions.from_config(example_config(), tauceti=sources).tauceti_sources == sources
@@ -318,6 +447,14 @@ def test_a_missing_object_file_is_explained_only_for_an_import_that_is_neither_m
     assert gates.explain_build_problems(tauceti, problems, sources) == problems + [gates.IMPORT_EXPLANATION]
     assert gates.foreign_imports(tauceti, sources) == ["TauCeti.Combinatorics.Enumerative.Partition.Conjugate"]
     assert gates.foreign_imports(tauceti) == [] and gates.foreign_imports(foreign) == ["TauCetiRoadmap.Other.Suggested"]
+    # A Mathlib module is no foreign import (the rule asks for them); one missing from the pinned Mathlib is.
+    needed = "import Mathlib.Data.Nat.Basic\nimport Mathlib.Data.Nope\n"
+    assert gates.foreign_imports(needed) == [] and gates.explain_build_problems(needed, problems) == problems
+    mathlib = tmp_path / "Mathlib"
+    (mathlib / "Data" / "Nat").mkdir(parents=True)
+    (mathlib / "Data" / "Nat" / "Basic.lean").write_text("-- x\n")
+    assert gates.foreign_imports(needed, None, mathlib) == ["Mathlib.Data.Nope"]
+    assert gates.explain_build_problems(needed, problems, None, mathlib) == problems + [gates.IMPORT_EXPLANATION]
 
 
 def test_layer_ids():
@@ -337,6 +474,24 @@ def test_layer_ids():
     assert gates.readme_layers("## Layer 3: rings (p odd)\n")[0][:2] == ("Layer 3", "Layer 3: rings")
     r = scan_folder("Toy", CLEAN_README.replace("## Layer 1: orders", "## Layer 1 orders"), CLEAN_LEAN, opts())
     assert r.counts["layer-ids"] == 1 and not r.ok, r.details
+
+
+def test_the_scanners_read_a_tagged_readme_as_its_untagged_twin():
+    # Rows 1, 11 and 12 of the readers' study: a layer heading with no title (`## Layer 2<a id=...></a>` was a
+    # `layer-ids` hit), a title that keeps the anchor, the targets quoted in a brief's sample, every anchor
+    # counted as residue.
+    plain = (CLEAN_README.replace("Mathlib `Nat.card`.", "Mathlib `Nat.card`; OldGroups §1.2 (dropped).")
+             + "\n## Layer 2\n\n### 2.1 Indices\n\nAs in ToyRings §3.1.\n\n**2.2 A bold target.** Its statement.\n")
+    text = tagged(plain)
+    assert text.count("<a id=") == 5 and '## Layer 2<a id="' in text
+    options = opts(dropped_names=["OldGroups"], order=["Toy", "ToyRings"], sibling_readmes={"ToyRings": "# R\n"})
+    a, b = scan_folder("Toy", plain, CLEAN_LEAN, options), scan_folder("Toy", text, CLEAN_LEAN, options)
+    assert b.counts == a.counts and b.details == a.details              # the same hits, at the same lines
+    assert a.counts["dropped"] == 1 and a.counts["residue"] == 0 and a.counts["layer-ids"] == 0
+    assert gates.readme_layers(text) == gates.readme_layers(plain) == [("Layer 1", "Layer 1: orders", 5),
+                                                                        ("Layer 2", "Layer 2", 19)]
+    assert gates.readme_targets(text) == gates.readme_targets(plain) == ["1.1 The order", "2.1 Indices"]
+    assert gates.scan_target_ids(text) == gates.scan_target_ids(plain) == []
 
 
 def test_gate_runs_depcheck_when_order_given():
@@ -445,6 +600,66 @@ def test_an_anchor_tag_another_roadmap_links_to_is_kept():
     assert gates.strip_anchors(readme).removed == 5                                    # without the links: every tag
     opts = gates.GateOptions(open_readmes=others)
     assert [h.line for h in gates.scan_folder("Alpha", readme, "import Mathlib\n", opts).details["residue"]] == [9, 13, 17, 20]
+
+
+TAGGED_ANCHORS = textwrap.dedent("""\
+    # Roadmap: Alpha
+
+    <a id="a2-schemes"></a>
+
+    ## Layer 2: Schemes<a id="3bcdfg"></a>
+
+    ### 2.1 Points<a id="4cdfgh"></a>
+
+    **2.2 A bold unit.**<a id="5dfghj"></a> Its statement, as in Beta §1.9 and Layer 2.
+    A stray <a id="stray"></a> anchor, and a [link](#3bcdfg) to a tag.
+    """)
+
+
+def test_a_section_tag_is_not_residue_and_the_kept_anchor_rule_is_unchanged():
+    linked = frozenset({"a2-schemes"})
+    # The section tags' anchors are not counted; the stray anchor is, and so is the kept anchor line when no
+    # other roadmap links to it.
+    assert [h.line for h in gates.scan_process_residue(TAGGED_ANCHORS, linked)] == [10]
+    assert [h.line for h in gates.scan_process_residue(TAGGED_ANCHORS)] == [3, 10]
+    # An anchor whose id is not of the tag's syntax stays residue wherever it stands, glued or not.
+    for anchor in ('<a id="layer-2"></a>', '<a id="3BCDFG"></a>', '<a id="3bcdfg1"></a>', '<a id="3bcdf"></a>'):
+        assert len(gates.scan_process_residue(f"## Layer 2: Schemes{anchor}\n")) == 1
+    # The gate reads the README without its tags: the same counts as the untagged twin's.
+    plain = sectiontags.strip_tags(TAGGED_ANCHORS)
+    opts = gates.GateOptions(open_readmes=[("main", "Beta", "[x](../Alpha/README.md#a2-schemes)")])
+    assert scan_folder("Alpha", TAGGED_ANCHORS, CLEAN_LEAN, opts).counts == scan_folder("Alpha", plain, CLEAN_LEAN, opts).counts
+    assert scan_folder("Alpha", TAGGED_ANCHORS, CLEAN_LEAN, opts).counts["residue"] == 1
+
+
+def test_strip_anchors_keeps_section_tags_and_links_to_a_tag():
+    fixed = gates.strip_anchors(TAGGED_ANCHORS)
+    assert fixed.removed == 2 and fixed.unresolved == []         # the kept-anchor line (nobody links) and the stray one
+    assert fixed.text == TAGGED_ANCHORS.replace('<a id="a2-schemes"></a>\n\n', "").replace(' <a id="stray"></a>', "")
+    assert "[link](#3bcdfg)" in fixed.text and fixed.rewritten == 0    # no tag pointed at a heading slug
+    # with the link another roadmap makes, the old id stays too, and a README of section tags alone is untouched
+    assert gates.strip_anchors(TAGGED_ANCHORS, frozenset({"a2-schemes"})).text == TAGGED_ANCHORS.replace(
+        ' <a id="stray"></a>', "")
+    only_tags = TAGGED_ANCHORS.replace('<a id="a2-schemes"></a>\n\n', "").replace(' <a id="stray"></a>', "")
+    untouched = gates.strip_anchors(only_tags)
+    assert untouched.text == only_tags and untouched.removed == 0
+
+
+def test_an_old_anchor_beside_a_tag_anchor_is_repaired_as_before():
+    # A legacy anchor on a line of anchors before a heading goes, and a link to it points at that heading, as it
+    # did before section tags; the misplaced tag anchor beside it stays, and so does its line.
+    readme = ("# Roadmap: Alpha\n\n[it](#sec-1) and [the tag](#7k2qxm).\n\n"
+              '<a id="sec-1"></a><a id="7k2qxm"></a>\n## Layer 1: Rings\n\nText.\n')
+    plain = readme.replace('<a id="7k2qxm"></a>', "")
+    fixed, before = gates.strip_anchors(readme), gates.strip_anchors(plain)
+    assert "[it](#layer-1-rings)" in fixed.text and "[it](#layer-1-rings)" in before.text
+    assert fixed.text == ("# Roadmap: Alpha\n\n[it](#layer-1-rings) and [the tag](#7k2qxm).\n\n"
+                          '<a id="7k2qxm"></a>\n## Layer 1: Rings\n\nText.\n')
+    assert (fixed.removed, fixed.rewritten, fixed.unresolved) == (before.removed, before.rewritten, []) == (1, 1, [])
+    # An old anchor on a line of its own, then a tag anchor on the next: the old one still marks the next heading.
+    readme = '# Roadmap: Alpha\n\n<a id="sec-1"></a>\n<a id="7k2qxm"></a>\n\n## Layer 1: Rings\n\n[it](#sec-1)\n'
+    fixed = gates.strip_anchors(readme)
+    assert "[it](#layer-1-rings)" in fixed.text and '\n<a id="7k2qxm"></a>\n\n## Layer 1' in fixed.text
 
 
 def test_target_ids():

@@ -16,7 +16,8 @@
   pull requests stay drafts;
   with `[prreview] enabled`, every roadmap folder an open pull request adds or edits gets a PRREVIEW
   job per new head, and the pull request carries the AI-approved label exactly while an accepted AI
-  review of its head covers every one of those folders (`sync_pr_reviews`).
+  review of its head covers every one of those folders (with `[prreview] label_waits_for_checks`, and
+  nothing of it is still to be reviewed: `sync_pr_reviews`).
 * `replace_upward_roadmaps()`: every roadmap the merge order on the board's main lists above a
   supplier its board README names is moved right after the last of them (`board intake`'s last step;
   idempotent), as the merge of a package whose port follows does for that package.
@@ -36,8 +37,11 @@ import datetime as dt
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
+import time
+from contextlib import contextmanager
 from dataclasses import replace
 from urllib.parse import quote
 
@@ -56,13 +60,16 @@ from . import (
     prbatch,
     prreviews,
     replies,
+    reports,
+    sectiontags,
     summary,
 )
 from .board import Job, Outcome
-from .config import ignored_logins
-from .gh import GHError, transient
+from .config import STAMP, adds_to_suppliers, ignored_logins, stamped
+from .gh import GHError, GHHalt, GHRateLimited, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
+from .lanes.report import report_problems, section, verdict_of
 from .lanes.pr import events_from_api
 from .lanes.target import parse_triage
 
@@ -132,10 +139,13 @@ def outcome_for(ctx, job: Job, pr: dict, all_jobs: list[Job]) -> Outcome:
         art = board.artefact_of(job.id)
         verdict = read(f"{pkg}/design/review.json" if art == "DESIGN" else f"{pkg}/review.json")
         try:
-            status = json.loads(verdict).get("review", {}).get("status", "")
+            data = json.loads(verdict)
+            status = data.get("review", {}).get("status", "")
         except ValueError:
-            status = ""
-        return Outcome(verdict=status)
+            data, status = None, ""
+        # A package accepted by a verdict made under "add" (its stamp) releases jobs that carry the stamp.
+        added = art != "DESIGN" and status == "accepted" and verdict_adds(ctx.cfg, data)
+        return Outcome(verdict=status, supplier_gaps="add" if added else "")
     if job.kind == "target":
         t = parse_triage(read(f"{pkg}/target.md"))
         return Outcome(verdict=t["verdict"], name=t["name"], into=t["into"])
@@ -235,15 +245,19 @@ def deliverable_problems(ctx, job: Job, pr: dict, texts: dict[str, str], jobs: l
             out.append(f"target.md: merge-into names {into}, which is not on the board")
     if job.kind == "review" and (verdict := next((t for p, t in found.items() if p.endswith("review.json")), None)):
         try:
-            out += verdict_problems(json.loads(verdict), job.id)
+            data = json.loads(verdict)
+            out += verdict_problems(data, job.id, adding=verdict_adds(ctx.cfg, data))
         except ValueError:
             pass      # file_problems reports the invalid JSON
     if job.kind == "prreview" and (verdict := found.get(board.prreview_verdict_path(ctx.cfg.board.packages_dir, job))):
         from .lanes.prreview import prreview_verdict_problems
         try:
-            out += prreview_verdict_problems(json.loads(verdict), job)
+            data = json.loads(verdict)
+            out += prreview_verdict_problems(data, job, verdict_adds(ctx.cfg, data))
         except ValueError:
             pass
+    if job.kind == "report" and report in texts:
+        out += report_problems(texts[report], job.id)
     if job.kind == "port" and report in texts:
         number = pr_number_from_report(texts[report])
         if not number:
@@ -304,7 +318,7 @@ def intake(ctx, number: int, yes: bool = False, pr: dict | None = None, shared=N
     files, listed = submission_files(ctx, repo, number, pr)
     problems += listed
     order = board.order_file(cfg)
-    allowed, texts = board.allowed_paths(job, cfg.board.packages_dir, order), {}
+    allowed, texts = board.allowed_paths(job, cfg.board.packages_dir, order, adds_to_suppliers(cfg)), {}
     for f in files:
         text = ctx.gh.raw_file(pr["head"]["repo"]["full_name"], f["filename"], pr["head"]["sha"]) \
             if f["filename"] in allowed else ""
@@ -365,10 +379,39 @@ def complete_merged(ctx, job: Job, pr: dict, jobs: list[Job]) -> str:
     """What follows a submission's merge: its successors, then the job done and its issue closed. The
     job becomes done last, so a run stopped on the way leaves it unfinished with its pull request
     merged, and `reconcile_merged` finishes it (the board creates no job twice)."""
+    if job.kind == "report":
+        return finish_report(ctx, job)
     note = advance(ctx, job, outcome_for(ctx, job, pr, jobs), jobs)
     ctx.board.set_state(job, "done")
     ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
     return note
+
+
+def finish_report(ctx, job: Job) -> str:
+    """A merged triage of a roadmap report: `rejected` finishes the job; `confirmed` and `needs-human` post the
+    verdict once and park the job `blocked`, its issue open, for a person to correct the roadmap or disagree and
+    close it. A triage the packages repository's main does not show yet leaves the job `submitted`."""
+    path = f"{board.package_dir(ctx.cfg.board.packages_dir, job.name)}/reports/{job.id}.md"
+    try:
+        text = ctx.gh.raw_file(ctx.cfg.repositories.packages_repo(), path)
+    except GHError:
+        text = ""
+    verdict = verdict_of(text)
+    if not verdict:
+        return f"the triage `{path}` could not be read; {job.id} left submitted"
+    # The terminal state is the last write: a run stopped before it leaves the job `submitted`, which
+    # `reconcile_merged` finishes (a closed issue included; closing it again is harmless).
+    if verdict == "rejected":
+        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+        ctx.board.set_state(job, "done")
+        return "triage rejected; done"
+    said = section(text, "Correction") if verdict == "confirmed" else section(text, "Evidence")
+    reports.comment_once(ctx, job, f"Triage: `{verdict}` (`{path}`). A person corrects the roadmap with a pull "
+                                   "request on the roadmap repository, or says why not, and closes this issue."
+                                   f"\n\n{'Correction' if verdict == 'confirmed' else 'Evidence'}:\n\n"
+                                   + reports.quoted_block(said, 4000))
+    ctx.board.set_state(job, "blocked")
+    return f"triage {verdict}; blocked for a person"
 
 
 RECONCILE_WINDOW = 50   # the most recently closed pull requests a run looks through
@@ -664,7 +707,7 @@ def sync_origins(ctx) -> list[str]:
     known = board.origins(jobs)
     out = []
     for job in jobs:
-        if job.state == "done" or board.own_origin(job) or not known.get(job.name):
+        if job.state == "done" or job.kind == "report" or board.own_origin(job) or not known.get(job.name):
             continue
         job.inputs["origin"] = known[job.name]
         ctx.board.update_spec(job)
@@ -727,15 +770,39 @@ def outcome_at_rest(ctx, job: Job, jobs: list[Job]) -> Outcome:
     """What a job that was finished earlier said, as the board's main records it: a review's
     verdict from the head of its report, a target's triage, whether a red-team round is complete."""
     if job.kind == "review":
-        return Outcome(verdict=explorer.verdict_of(review_text(ctx, job)), pr=int(job.inputs.get("board_pr") or 0),
-                       operator=job.inputs.get("operator", ""))
+        verdict = explorer.verdict_of(review_text(ctx, job))
+        # The mode of the acceptance: the accepting record kept on the job (`boardpr.verdict_record`, a comment
+        # review's), else the verdict file on the board's main (a worker's review submitted through a pull request).
+        added = adds_to_suppliers(ctx.cfg) and (stamped(job.inputs.get("accepted_review")) == "add"
+                                                or accepted_at_rest(ctx, job, verdict))
+        return Outcome(verdict=verdict, pr=int(job.inputs.get("board_pr") or 0),
+                       operator=job.inputs.get("operator", ""), supplier_gaps="add" if added else "")
     if job.kind in ("target", "redteam"):
         return outcome_for(ctx, job, {}, jobs)
-    if job.kind == "fix" and any(x.kind == "review" and ((x.inputs.get("accepted_review") or {}).get("settled") or {})
-                                 .get("fix") == job.id for x in jobs):
+    settled = next((x.inputs["accepted_review"] for x in jobs if x.kind == "review"
+                    and isinstance(x.inputs.get("accepted_review"), dict)
+                    and (x.inputs["accepted_review"].get("settled") or {}).get("fix") == job.id),
+                   None) if job.kind == "fix" else None
+    if settled is not None:
         # The repair that settled its review (`boardpr.minor_settled`): the package was accepted with it.
-        return Outcome(verdict="accepted", pr=int(job.inputs.get("board_pr") or 0), operator=job.inputs.get("operator", ""))
+        added = adds_to_suppliers(ctx.cfg) and stamped(settled) == "add"
+        return Outcome(verdict="accepted", pr=int(job.inputs.get("board_pr") or 0),
+                       operator=job.inputs.get("operator", ""), supplier_gaps="add" if added else "")
     return Outcome()
+
+
+def accepted_at_rest(ctx, job: Job, verdict: str) -> bool:
+    """Whether the package review `job`, which accepted (`verdict`), did so under `[roadmap] supplier_gaps = "add"`
+    by its verdict file on the board's main (`verdict_adds`): what a worker's review submitted through a pull
+    request leaves; False for a design, another verdict, or a file that cannot be read."""
+    if verdict != "accepted" or board.artefact_of(job.id) == "DESIGN":
+        return False
+    pkg = board.package_dir(ctx.cfg.board.packages_dir, job.name)
+    try:
+        data = json.loads(ctx.gh.raw_file(ctx.cfg.repositories.packages_repo(), f"{pkg}/review.json"))
+    except (GHError, ValueError):
+        return False
+    return verdict_adds(ctx.cfg, data)
 
 
 def port_resuming_red_team(last: Job, jobs: list[Job]) -> Job:
@@ -750,13 +817,14 @@ def port_resuming_red_team(last: Job, jobs: list[Job]) -> Job:
         previous, repair = list(last.inputs.get("reviews", [])), last.id
     [port] = board.inherit_origin(last, [board.new_job(
         board.make_id("port", last.name), after=[repair] if repair else list(previous),
-        inputs={"redteam_round": j.round + 1, "previous": previous, "repair": repair})])
+        inputs={"redteam_round": j.round + 1, "previous": previous, "repair": repair,
+                **({STAMP: "add"} if last.inputs.get(STAMP) == "add" else {})})])
     return port
 
 
 def resume_roadmap(ctx, name: str, jobs: list[Job], yes: bool) -> str:
     cfg = ctx.cfg
-    mine = [j for j in jobs if j.name == name and j.kind != "errata"]
+    mine = [j for j in jobs if j.name == name and j.kind not in ("errata", "report")]
     if not mine:
         return "no job on the board"
     held = [j for j in mine if j.state != "done"]
@@ -857,6 +925,13 @@ def announce_package_gaps(ctx, job: Job, jobs: list[Job], head: str) -> str:
     return announce_gaps(ctx, job, jobs, {"gaps": added}) if added else "no supplier gaps added by the package"
 
 
+def verdict_adds(cfg, data) -> bool:
+    """Whether a verdict record is held to `[roadmap] supplier_gaps = "add"`: under that mode, when the lane that
+    wrote it stamped it so (`config.stamped`); a verdict made under "contract" stays under "contract"."""
+    review = data.get("review") if isinstance(data, dict) else None
+    return adds_to_suppliers(cfg) and stamped(review) == "add"
+
+
 def announce_gaps(ctx, job: Job, jobs: list[Job], plan: dict | None = None) -> str:
     """Each gap of a design's plan that a named supplier must close becomes a comment on that
     supplier's open job on the board (its latest design, package, review or fix), or a note on the
@@ -867,17 +942,33 @@ def announce_gaps(ctx, job: Job, jobs: list[Job], plan: dict | None = None) -> s
         if plan is None:
             return "no plan.json to read gaps from"
     gaps = supplier_gaps(plan)
+    adding = adds_to_suppliers(ctx.cfg)
     for gap in gaps:
         supplier, slug = str(gap["supplier"]), str(gap.get("slug") or gap.get("id"))
-        what = (f"`{job.name}` needs from `{supplier}` {gap.get('section') or gap.get('target') or ''}: "
-                + board.neutralise(str(gap.get("needs", ""))).strip() + f" (gap `{slug}` of `{job.id}`, #{job.number})")
+        needs = board.neutralise(str(gap.get("needs", ""))).strip()
+        where = gap.get('section') or gap.get('target') or ''
         theirs = [j for j in jobs if j.name == supplier and j.state != "done"
                   and j.kind in ("design", "package", "review", "fix", "target")]
+        if adding and supplier in (job.name, job.name.rsplit("/", 1)[-1]):
+            continue                # a statement the roadmap states itself (its supplier is not on main)
+        if adding:
+            # Under `[roadmap] supplier_gaps = "add"` the consumer's pull request writes it: an addition, not a request.
+            what = f"{where + ': ' if where else ''}{needs} (supplier addition `{slug}` of `{job.id}`, #{job.number})"
+            if theirs:
+                ctx.board.comment(max(theirs, key=lambda j: j.number).number,
+                                  f"Intake: `{job.name}` will add to this roadmap: {what}.")
+            else:
+                ctx.board.comment(job.number, f"Intake: `{job.name}` will add to `{supplier}`, which has no open "
+                                              f"job on the board: {what}.")
+            continue
+        what = f"`{job.name}` needs from `{supplier}` {where}: {needs} (gap `{slug}` of `{job.id}`, #{job.number})"
         if theirs:
             ctx.board.comment(max(theirs, key=lambda j: j.number).number, f"Intake: a supplier contract is missing. {what}.")
         else:
             ctx.board.comment(job.number, f"Intake: a supplier contract is missing, and `{supplier}` has no open job on "
                                           f"the board to carry it. {what}.")
+    if adding:
+        return f"{len(gaps)} supplier addition(s) announced" if gaps else "no supplier additions"
     return f"{len(gaps)} supplier gap(s) announced" if gaps else "no supplier gaps"
 
 
@@ -1323,19 +1414,23 @@ def lock_key(project: str) -> str:
     return f"roadmap/{project}/board/intake"
 
 
-def lock_owner() -> str:
-    """`intake:run-<id>` on GitHub Actions, `intake:<host>-<pid>` elsewhere."""
+def lock_owner(pr: int = 0) -> str:
+    """`intake:run-<id>` on GitHub Actions, `intake:<host>-<pid>` elsewhere; ` for #<pr>` after it for a
+    run that does the pull-request reviews of one pull request (`board sync --reviews-only --pr N`), so
+    that its leases say so (`single_pr_holder`)."""
     run = os.environ.get("GITHUB_RUN_ID", "")
-    return f"intake:run-{run}" if run else f"intake:{socket.gethostname()}-{os.getpid()}"
+    owner = f"intake:run-{run}" if run else f"intake:{socket.gethostname()}-{os.getpid()}"
+    return owner + (f" for #{pr}" if pr else "")
 
 
-def board_lock(cfg, ctx) -> claims.Claims:
+def board_lock(cfg, ctx, pr: int = 0) -> claims.Claims:
     """The board lock: a lease (the workers' mechanism, `claims.py`) under the board repository's
     own refs, which the hosted workflow's token and a maintainer can both push; the claims
-    namespace is another repository the workflow's token cannot write to."""
+    namespace is another repository the workflow's token cannot write to. `pr`: the leases of a run
+    for that one pull request (`lock_owner`)."""
     repo = cfg.repositories.board_repo()
     return claims.Claims(repo=repo, gitdir=cfg.state_dir() / "claims" / (repo.replace("/", "__") + ".git"),
-                         owner=lock_owner(), operator=ctx.operator, project=cfg.project.name, dry_run=ctx.dry_run)
+                         owner=lock_owner(pr), operator=ctx.operator, project=cfg.project.name, dry_run=ctx.dry_run)
 
 
 def take_lock(lock, project: str) -> tuple[int, str]:
@@ -1357,18 +1452,23 @@ def reviews_key(project: str) -> str:
 
 
 def held_line(lock, key: str, what: str) -> str:
-    lease = lock.read(key) or {}
+    lease = lock.read(key)
+    if not lease:
+        return f"{what} already running (its lease could not be read)"
     since = dt.datetime.fromtimestamp(int(lease.get("acquired_at", 0) or 0), dt.UTC)
     return f"{what} already running ({lease.get('owner', '?')}, since {since:%Y-%m-%d %H:%M:%SZ})"
 
 
-def take_reviews_lock(lock, project: str) -> tuple[int, str]:
+def take_reviews_lock(lock, project: str, ttl: int = LOCK_TTL) -> tuple[int, str]:
     """The reviews lock, a second lease next to the board lock: whoever reads the pull-request
     reviews (`sync_pr_reviews`: the review label, superseded rounds, new rounds) holds it, so that
     step runs once at a time while a `board sync` that finds the board held by a long intake still
-    runs it. (The acquisition's `claims` status, line to log), as `take_lock`."""
+    runs it. (The acquisition's `claims` status, line to log), as `take_lock`. `ttl`: the lifetime of
+    the lease (`SINGLE_TTL` for a run for one pull request). A lease that cannot be read is held
+    (`claims.Claims.acquire`) until this host has seen it unchanged for longer than the longest lease
+    of the lock lives (`LOCK_TTL`, a full pass's), whatever `ttl` is, from its first sight of it."""
     key = reviews_key(project)
-    status = lock.acquire(key, LOCK_TTL)
+    status = lock.acquire(key, ttl, longest=max(ttl, LOCK_TTL))
     if status == claims.HELD:
         return status, held_line(lock, key, "pull-request reviews") + "; left to that run"
     if status == claims.ERROR:
@@ -1376,17 +1476,195 @@ def take_reviews_lock(lock, project: str) -> tuple[int, str]:
     return status, ""
 
 
-def locked_pr_reviews(ctx, lock) -> list[str]:
-    """The pull-request reviews step of a full `board sync` that writes, under the reviews lock. The
-    step is short next to the lock's lifetime, so nothing renews it; `Board.create` re-reads the
-    board before every creation in any case."""
-    status, line = take_reviews_lock(lock, ctx.cfg.project.name)
+@contextmanager
+def holding(lock, key: str, ttl: int, every: float, gh=None, log=None, since: float | None = None,
+            steady_since: float | None = None):
+    """The lease `key`, which this run holds, renewed for the length of the block (`claims.Heartbeat`).
+    Its fence is added to the one `gh` has (in a full `board sync`, the board lock's) instead of taking
+    its place: once either lease is lost, every write of `gh` raises. `since`: the time (`time.time`,
+    whole seconds) read ahead of the push that took the lease, from which its first lifetime counts;
+    each renewal's counts from the whole second read ahead of it (`claims.Heartbeat`). `steady_since`: that
+    moment on the steady clock (`claims.lease_start`), on which the lifetime is measured as well. So the
+    fence never outlives the lease by this host's clocks, whether or not its wall clock is set back."""
+    beat = claims.Heartbeat(lock, key, ttl, every, log=log, since=since, steady_since=steady_since)
+    outer = getattr(gh, "fence", None)
+
+    def fence() -> None:
+        if outer is not None:
+            outer()
+        beat.check()
+    if gh is not None:
+        gh.fence = fence
+    try:
+        with beat:
+            yield beat
+    finally:
+        if gh is not None:
+            gh.fence = outer
+
+
+def locked_pr_reviews(ctx, lock, clock=time.monotonic, sleep=time.sleep) -> list[str]:
+    """The pull-request reviews step of a full `board sync` that writes, under the reviews lock, which
+    is renewed while the pass lasts (`holding`: a pass over every open roadmap pull request outlasts
+    the lock's lifetime). A lock a full pass holds leaves the step to that pass. A lock a run for one
+    pull request holds (`single_pr_holder`) is waited for, at most `SINGLE_HOLD` seconds: that run does
+    the step for its own pull request only. The loss of the reviews lock stops this step alone
+    (`stopped: ...`), the board lock's the whole run. The lines of what the pass did are kept when it
+    stops, and printed when it raises. The board is read once what is left of `SETTLE` since the last
+    rounds the previous holder filed has passed (`settle_for`), and the lock is given up with the record
+    of this run's (`hand_over`)."""
+    project = ctx.cfg.project.name
+    start, waited = clock(), False
+    while True:
+        since, steady = claims.lease_start()
+        status, line = take_reviews_lock(lock, project)
+        if status != claims.HELD or not single_pr_holder(lock, project) or clock() - start >= SINGLE_HOLD:
+            break
+        sleep(TURN_POLL)
+        waited = True
     if status != claims.ACQUIRED:
         return [line]
+    out: list[str] = []
+    beat = None
+    record, taken, filed = handed_over(lock, project), time.monotonic(), {}
     try:
-        return sync_pr_reviews(ctx)
+        with holding(lock, reviews_key(project), LOCK_TTL, LOCK_RENEW, gh=ctx.gh, log=print, since=since,
+                     steady_since=steady) as beat:
+            sync_pr_reviews(ctx, lock=lock, out=out, settle=settle_for(record, waited), last_filed=filed)
+    except claims.LeaseLost as exc:
+        if beat is None or not beat.lost:
+            for done in out:
+                print(done)
+            raise                       # the board lock's loss: the whole run stops
+        out.append(f"sync pull-request reviews: stopped: {exc}; the next run carries on")
+    except BaseException:
+        for done in out:                # (ahead of the line that says why the step stopped)
+            print(done)
+        raise
     finally:
-        lock.release(reviews_key(ctx.cfg.project.name))
+        give_up(lock, project, record, filed, taken)
+    return out
+
+
+# --- runs for one pull request --------------------------------------------------------------------------
+
+SINGLE_TTL = 120        # seconds the reviews lock of a run for one pull request lives without a renewal
+SINGLE_RENEW = 30       # seconds between two renewals of it
+SINGLE_WAIT = LOCK_TTL + 60     # seconds such a run waits for the lock, unless `--wait-lock` says otherwise: longer
+                                # than the lease of a full pass that died lasts
+SINGLE_HOLD = 300       # seconds a full pass waits for such a run that holds the lock
+TURN_POLL = 5.0         # seconds between two looks of a run that waits (and of a full pass that waits for one)
+TURN_CHECK = 60.0       # seconds between two looks of a full pass for the runs that wait
+PASS_SLICE = 15         # pull requests in a slice of a pass when `[board] graphql_batch` is 0
+SETTLE = 30.0           # seconds that pass between the filing of a round and a read of the board by the next
+                        # holder of the reviews lock, whose listing may not show that round yet (`settle_for`)
+SINGLE_OWNER = re.compile(r" for #(\d+)$")
+
+
+def handed_over(lock, project: str) -> dict[str, float] | None:
+    """The record the run that held the reviews lock last left in it when it gave it up (`hand_over`),
+    from the lease this run's acquisition replaced (`claims.Claims.replaced`): the name of a round
+    (`PRREVIEW-<Leaf>~N`'s leaf) -> the seconds that had passed, when that run gave the lock up, since
+    it or a run before it filed a round of that name, for the names filed less than `SETTLE` seconds
+    before; '' for a round of any name. None when there is none: the ref was absent, or held a lease
+    that ran out or could not be read (its holder stopped without giving the lock up), or a record
+    that cannot be read."""
+    lease = lock.replaced.get(reviews_key(project))
+    record = lease.get("handed_over") if isinstance(lease, dict) else None
+    if not isinstance(record, dict):
+        return None
+    try:
+        ages = {str(leaf): float(age) for leaf, age in record.items()}
+    except (TypeError, ValueError):
+        return None
+    return ages if all(0.0 <= age < float("inf") for age in ages.values()) else None
+
+
+def settle_for(record: dict[str, float] | None, waited: bool) -> float | dict[str, float]:
+    """The `settle` of the step of a run that took the reviews lock (`sync_pr_reviews`): with a record
+    handed over (`handed_over`), what is left of `SETTLE` for each name of a round in it, nothing for the
+    others; with none, `SETTLE` for every name when the run waited for another run's lock (its last
+    try found the lock held), else nothing."""
+    if record is None:
+        return SETTLE if waited else 0.0
+    return {leaf: SETTLE - age for leaf, age in sorted(record.items()) if age < SETTLE} or 0.0
+
+
+def hand_over(record: dict[str, float] | None, last_filed: dict[str, float | None], held: float,
+              now: float) -> dict[str, float]:
+    """The record a run leaves in the reviews lock when it gives it up (`handed_over` reads it): for each
+    name of a round filed less than `SETTLE` seconds ago as far as this run can tell, the seconds since.
+    Its own rounds (`last_filed`: name -> when, by `time.monotonic`, the creation of the last round of
+    that name answered; None, a creation that did not answer, counts as made at the hand-over); those
+    of the record it took over, older by the `held` seconds it held the lock (the time between the
+    hand-over and its acquisition is not counted, so a record never makes a round look older than it
+    is); with none taken over, the rounds of any name ('') filed up to the moment it took the lock, which
+    it cannot see."""
+    ages = {leaf: age + held for leaf, age in (record if record is not None else {"": 0.0}).items()}
+    for leaf, at in last_filed.items():
+        ages[leaf] = min(ages.get(leaf, SETTLE), 0.0 if at is None else max(0.0, now - at))
+    return {leaf: int(age * 1000) / 1000 for leaf, age in sorted(ages.items()) if age < SETTLE}
+
+
+def give_up(lock, project: str, record: dict[str, float] | None, last_filed: dict[str, float | None],
+            taken: float) -> None:
+    """Gives the reviews lock up, leaving in it the record of the rounds filed lately (`hand_over`;
+    `taken`: when, by `time.monotonic`, this run took the lock). The lease that carries it has expired,
+    so the lock is free; only this run's own lease is so replaced (`claims.Claims.release`)."""
+    now = time.monotonic()
+    lock.release(reviews_key(project), record=hand_over(record, last_filed, now - taken, now))
+
+
+def ask_for_turn(lock, key: str, ttl: int) -> int:
+    """Writes the request `key` of a run for one pull request (`turn_key`), with a token of its own, so
+    that a request written again within the same second never has the oid of one a pass listed and
+    answered before (`sync_pr_reviews` deletes a request by that oid)."""
+    return lock.acquire(key, ttl, extra={"request": secrets.token_hex(8)})
+
+
+def turn_prefix(project: str) -> str:
+    return f"roadmap/{project}/board/reviews-turn/"
+
+
+def turn_key(project: str, number: int, owner: str) -> str:
+    """The request of the run `owner` (`lock_owner`) for a turn for pull request `number`: a lease beside
+    the lock's own ref (not under it: a ref cannot also be a directory), one per run, so that the run can
+    tell that the step was done for it after it asked (`request_standing`)."""
+    return f"{turn_prefix(project)}{int(number)}/" + (re.sub(r"[^A-Za-z0-9_-]+", "-", owner).strip("-") or "run")
+
+
+def single_pr_holder(lock, project: str) -> int:
+    """The pull request whose run alone holds the reviews lock (its owner ends ` for #N`, `lock_owner`);
+    0 when a full pass holds it, nobody does, or the lease cannot be read."""
+    lease = lock.read(reviews_key(project)) or {}
+    if not claims.lease_live(lease, int(time.time())):
+        return 0
+    m = SINGLE_OWNER.search(str(lease.get("owner") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def turn_requests(lock, project: str) -> dict[int, dict[str, str]]:
+    """The runs for one pull request that wait for the reviews lock (`turn_key`): pull request -> {the key
+    of each request: the oid of its ref}, from one listing of the namespace, expired or not (a request is
+    a question, and its answer is to do the step; it is deleted unanswered only when that step fails
+    after the request expired, its run having stopped waiting). A key that names no pull request (not a
+    number, or 0) is no request. Raises when the namespace cannot be listed (`claims.Claims.refs`): a
+    listing that failed is not one without requests."""
+    prefix, out = turn_prefix(project), {}
+    for key, oid in lock.refs(prefix).items():
+        number = key[len(prefix):].split("/", 1)[0]
+        if number.isdigit() and int(number) > 0:
+            out.setdefault(int(number), {})[key] = oid
+    return out
+
+
+def request_standing(lock, key: str) -> bool | None:
+    """Whether the request `key` is still on the namespace; None when the namespace cannot be listed, so
+    that a run never takes a look that failed for the sign that its step was done."""
+    try:
+        return key in lock.live_keys(key)
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 # --- duplicate jobs ---------------------------------------------------------------------------------
@@ -1624,6 +1902,76 @@ def sync_leases(ctx, shared: claims.Claims | None) -> list[str]:
 GATE_OPEN = ("available", "claimed", "submitted", "blocked")     # a gate round under way (or a human's)
 
 
+def waits_on_operator(job: Job) -> bool:
+    """A gate round blocked after it left requests to the operator (`lanes.gate`, `inputs.operator_comments`):
+    it waits on the operator and the pull request's author, not on the next review, which gets its round."""
+    return job.state == "blocked" and bool(job.inputs.get("operator_comments"))
+
+
+def open_feedback(cfg, owner: str, events: list[replies.Event]) -> tuple[list[replies.Event], list[replies.Event]]:
+    """`replies.open_feedback` read as the awaiting labels are: (unanswered, left to the operator and still
+    waiting for the author)."""
+    r = cfg.replies
+    return replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
+                                 ignored_logins(cfg), maintainers=set(r.maintainer_logins),
+                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+
+
+def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
+    """'' when a review or comment of the pull request waits for a gate round; else the refs of those a
+    reply left to the operator that still wait for its author (`open_feedback`): they keep it
+    awaiting-author, and no round answers them again."""
+    asked, left = open_feedback(cfg, owner, events)
+    return "" if asked else ", ".join(e.ref or e.user for e in left)
+
+
+def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]], unclosed: list[Job] = ()) -> list[str]:
+    """`board sync`: each gate round blocked for the operator (`waits_on_operator`) is set done and its issue
+    closed, with a note, once nothing it left waits any more: none of its `operator_comments` is among the
+    comments still left to the operator on its pull request (`still`, pull request -> refs, for the pull
+    requests listed in this run: the author's side answered, or the comment changed and gets its own round),
+    or its pull request reads `closed` (read once; a read that fails or answers anything else, an open pull
+    request this run did not list included, leaves it as it is). The state is written only while the round
+    is still blocked. A close that fails leaves the round done on an open issue (logged `set done, not
+    closed`); such rounds (`unclosed`: done, open, with `operator_comments`) are closed by the next runs.
+    One line per round."""
+    out = []
+    for job in rounds:
+        pr = int(job.inputs.get("pr") or 0)
+        if pr in still:
+            if set(job.inputs.get("operator_comments") or ()) & still[pr]:
+                continue
+            why = (f"nothing it left to the operator on #{pr} waits for the pull request's author any more (the "
+                   "author's side answered, or the comment changed and gets its own round)")
+        else:
+            try:
+                state = (ctx.gh.api(f"repos/{ctx.cfg.repositories.content}/pulls/{pr}") or {}).get("state")
+            except GHError:
+                continue
+            if state != "closed":
+                continue
+            why = f"#{pr} is closed"
+        if ctx.board.set_state(job, "done", f"Settled: {why}. This round needs nothing more; closed by the board.",
+                               expect="blocked"):
+            failed = close_issue(ctx, job)
+            out.append(f"{job.id}: " + (f"set done, not closed ({why}; {failed})" if failed else f"done ({why})"))
+    for job in unclosed:
+        failed = close_issue(ctx, job)
+        out.append(f"{job.id}: " + (f"done, still not closed ({failed})" if failed else
+                                    "closed (set done by an earlier run that could not close it)"))
+    return out
+
+
+def close_issue(ctx, job: Job) -> str:
+    """Close the job's issue on the board: '' when it is closed, else why not."""
+    try:
+        ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.board_repo()}/issues/{job.number}", {"state": "closed"})
+    except GHError as exc:
+        return f"the close failed: {str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__}"
+    job.closed = True
+    return ""
+
+
 def round_key(job: Job) -> tuple[int, int]:
     """A job's place among the rounds of its roadmap: its round, then its issue."""
     return board.parse_job_id(job.id).round, job.number or 0
@@ -1726,9 +2074,13 @@ def sync_pull_requests(ctx) -> list[str]:
     """The awaiting-author / awaiting-review labels of every open roadmap pull request the workers
     manage (`open_roadmap_prs`), a GATE job when a review waits for a reply (none while a pool
     review repairs it: `repairing_review`; none for a completed roadmap revised in place:
-    `revises_completed`), and held pull requests back to draft. With `[prreview] enabled`, the
+    `revises_completed`; none for requests a round left to the operator alone: `operator_only`, and the
+    round blocked for them holds back no later one: `waits_on_operator`, and is closed once nothing it left
+    waits: `settle_operator_rounds`), and held pull requests back to draft. With `[prreview] enabled`, the
     acceptance label (`[prreview] label`) and the approval label come off a pull request on which a
-    review that points out errors waits for an answer (`errors_hold`); this step never adds them. Each
+    review that points out errors waits for an answer (`errors_hold`); this step never adds them. A pull
+    request an operator handed to the maintainers (`[prreview] handed_over_prs`) loses the
+    awaiting-author label and gets no reply label and no GATE job: its approval label stands. Each
     pull request, its reviews, issue comments and inline comments are read `[board] graphql_batch` at a
     time by GraphQL (`prbatch.PullReader`; REST for the rest)."""
     cfg, out = ctx.cfg, []
@@ -1742,6 +2094,9 @@ def sync_pull_requests(ctx) -> list[str]:
         pass
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
+    operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
+    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",)) and j.inputs.get("operator_comments")]
+    still: dict[int, set[str]] = {}       # pull request -> refs still left to the operator, where a round waits on them
     for p in prs:
         number = p["pr"]
         pulled = reader.get(number)
@@ -1753,12 +2108,25 @@ def sync_pull_requests(ctx) -> list[str]:
             except GHError as exc:
                 out.append(f"#{number}: held, but not converted back to draft ({exc})")
         events = events_from_api(pulled.reviews, pulled.comments, pulled.inline)
+        if any(str(j.inputs.get("pr")) == str(number) for j in operator_rounds):
+            still[number] = {e.ref for e in open_feedback(cfg, p["owner"], events)[1]}
         want, drop = replies.wanted_label(events, pr_answerers(cfg, p["owner"]), p["head"], markers=r.review_markers,
                                           housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
                                           ignore=ignored_logins(cfg), awaiting_author=r.awaiting_author,
                                           awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
                                           maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"])
         have = {label["name"] for label in data.get("labels", [])}
+        if number in cfg.prreview.handed_over_prs:
+            # An operator handed it to the maintainers (`[prreview] handed_over_prs`): the approval label
+            # (`deplabels` keeps it on) says what it waits for, so the label of a review awaiting its
+            # author comes off, no reply label is written and no gate round is filed.
+            try:
+                if r.awaiting_author in have:
+                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
+            except GHError as exc:
+                out.append(f"#{number}: labels on {repo} not changed ({exc})")
+            out.append(f"#{number} {p['name']}: handed over by an operator (prreview.handed_over_prs)")
+            continue
         if want == r.awaiting_author and cfg.prreview.approval_label:
             # a review its author has yet to answer: a human approval is no longer all it needs
             # (`deplabels`, which keeps that label, would take it off only at its next run)
@@ -1781,14 +2149,18 @@ def sync_pull_requests(ctx) -> list[str]:
             out.append(f"#{number}: labels on {repo} not changed ({exc})")
         if want == r.awaiting_author:
             mine = [j for j in jobs if j.kind == "gate" and j.name == p["name"]]
-            open_round = any(j.under_way(GATE_OPEN) for j in mine)
+            open_round = any(j.under_way(GATE_OPEN) and not waits_on_operator(j) for j in mine)
             # A round parked for references answers the review once they come: another round would
             # wait on the same references.
             waiting = None if open_round else max((j for j in mine if j.under_way(("needs-references",))),
                                                   key=round_key, default=None)
             open_round = open_round or waiting is not None
             repairing = None if open_round else repairing_review(cfg, jobs, number, p["owner"])
-            if not open_round and any(e.approved for e in events):
+            left = "" if open_round else operator_only(cfg, p["owner"], events)
+            if left:
+                out.append(f"#{number}: gate round not filed: {left} left to the operator, open for the pull "
+                           "request's author")
+            elif not open_round and any(e.approved for e in events):
                 # the answer would push to an approved head and dismiss the approval: a human answers,
                 # without a push, or after the merge
                 out.append(f"#{number}: gate round not filed: a human approval stands (a push would dismiss it)")
@@ -1806,6 +2178,7 @@ def sync_pull_requests(ctx) -> list[str]:
                 ctx.board.create(gate)
                 out.append(f"#{number}: {gate.id} created for " + (f"@{operator}" if operator else "the pool"))
         out.append(f"#{number} {p['name']}: {want or 'approved'}")
+    out += settle_operator_rounds(ctx, operator_rounds, still, unclosed)
     if prs and (reader.queries or reader.rest_reads):
         out.append(reader.summary())
     return out
@@ -1885,6 +2258,64 @@ def review_plan(entry: dict, cfg, on_main: set[str]) -> tuple[dict[str, str], st
     return folders, ""
 
 
+def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple[dict[str, str], str]],
+                      batch: int, skip=frozenset()) -> dict[int, set[str]]:
+    """Pull request -> its planned roadmap folders whose whole change against the merge base is in the
+    section tags of their README.md (`sectiontags.tags_only`: anchors added, or moved with their units,
+    none removed, nothing else of the README changed), every other file of the folder the same.
+
+    Only a pull request every changed file of which lies inside a roadmap folder of its plan can have
+    one (`review_plan`; a chore's plan is left alone): what else a pull request changes (a family's
+    index, a file under the completed directory, a repository file, a folder's `metadata.toml` outside
+    the plan) is read by the reviews of its folders, so none of them is exempted then. A candidate is a
+    folder whose one listed change is its README.md, modified, and whose README at the head carries a
+    tag: one GraphQL read of those READMEs (`prbatch.blob_texts`, kept in the object cache by commit),
+    then, for those with a tag, the merge base (`prbatch.merge_bases`, one REST comparison per head,
+    cached) and the folder at both commits (`LayoutCheck`, kind "tags"). The rule fails towards
+    reviewing: a folder any of these reads did not answer for is not tags-only, and is planned as before.
+    `skip`: (pull request, folder) pairs that are not asked about (a review round of the present head names
+    the folder: its verdict counts, whatever the change), and for which nothing is read."""
+    active = ctx.cfg.roadmap.active_dir.strip("/")
+    heads = {int(e["pr"]): str(e.get("head") or "") for e in listed}
+    candidates: dict[int, list[str]] = {}
+    for entry in listed:
+        number = int(entry["pr"])
+        folders, why = plans.get(number, ({}, ""))
+        if why or not folders or not heads[number]:
+            continue
+        prefixes = [f"{active}/{folder}/" for folder in folders]
+        paths = [str(x) for f in entry.get("files") or [] for x in (f.get("path"), f.get("previous")) if x]
+        if not paths or not all(any(path.startswith(prefix) for prefix in prefixes) for path in paths):
+            continue                     # it changes something outside its planned folders
+        for folder, prefix in zip(folders, prefixes):
+            mine = [f for f in entry.get("files") or [] if str(f.get("path", "")).startswith(prefix)
+                    or str(f.get("previous") or "").startswith(prefix)]
+            listed_change = [(f.get("path"), f.get("change"), f.get("previous")) for f in mine]
+            if listed_change == [(f"{prefix}README.md", "modified", None)] and (number, folder) not in skip:
+                candidates.setdefault(number, []).append(folder)
+    if not candidates:
+        return {}
+    path_of = {folder: f"{active}/{folder}" for fs in candidates.values() for folder in fs}
+    texts = prbatch.blob_texts(ctx.gh, repo, [(heads[n], f"{path_of[f]}/README.md") for n, fs in candidates.items()
+                                              for f in fs], batch)
+    tagged = {n: [f for f in fs if sectiontags.has_tags(texts.get((heads[n], f"{path_of[f]}/README.md")) or "")]
+              for n, fs in candidates.items()}
+    tagged = {n: fs for n, fs in tagged.items() if fs}
+    if not tagged:
+        return {}
+    bases = prbatch.merge_bases(ctx.gh, repo, ctx.cfg.project.branch, [heads[n] for n in tagged])
+    check = LayoutCheck(ctx.gh, repo, batch, tags=True)
+    pairs = {n: [(bases[heads[n]], heads[n], path_of[f]) for f in fs] for n, fs in tagged.items() if heads[n] in bases}
+    found = check.same([pair for ps in pairs.values() for pair in ps])
+    out = {}
+    for n, ps in pairs.items():
+        only = {f for f, pair in zip(tagged[n], ps, strict=True)
+                if found.get(pair) and check.kinds.get(pair) == "tags"}
+        if only:
+            out[n] = only
+    return out
+
+
 AGGREGATE_MARK = "tauceti-roadmap-aggregate"
 AGGREGATE_RE = re.compile(r"<!--\s*" + AGGREGATE_MARK + r"\b(.*?)-->", re.DOTALL)
 
@@ -1928,7 +2359,9 @@ def aggregate_recorded(events, trusted: set[str]) -> dict[str, set[str]]:
 
 def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[str, list[tuple[int, str]]],
                     ids: dict[tuple[str, str], str | None], settled: set[int],
-                    undecided: set[int], recorded: dict[str, set[str]] | None = None) -> tuple[bool | None, str]:
+                    undecided: set[int], recorded: dict[str, set[str]] | None = None,
+                    unreviewed: dict[int, set[str]] | None = None,
+                    held: set[int] = frozenset()) -> tuple[bool | None, str]:
     """What its members say of an aggregate pull request (`[prreview] aggregate_prs`) at `head`:
     (True, how many folders) when every roadmap folder in `folders` holds there the files a settled
     member holds at its own head; (False, why) when a folder does not; (None, why) when that cannot be
@@ -1937,11 +2370,20 @@ def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[s
     for a folder that is not there, no entry for one GitHub did not answer for); `settled`: the
     members the AI review accepts at their current heads and that carry the label after this run;
     `undecided`: the members whose label this run leaves as it is (a review of the head is being
-    finished, or GitHub did not answer). A folder whose files a member holds only at a head that is
-    not accepted counts against the aggregate; one whose member is undecided, or was not read, is
-    not told. `recorded`: folder -> the object ids the aggregate's own records name (`aggregate_recorded`):
+    finished, or GitHub did not answer; with `[prreview] label_waits_for_checks` a member whose label waits
+    is `held` instead, a review of its head being finished or not). A folder whose files a member holds
+    only at a head that is not accepted counts against the aggregate; one whose member is undecided, or
+    was not read, is not told. `held`: the members whose label waits for their review rounds (`[prreview]
+    label_waits_for_checks`: a round under way, a check of the text due), whatever those rounds are doing: a
+    folder whose files such a member holds counts against the aggregate, which says so.
+    `recorded`: folder -> the object ids the aggregate's own records name (`aggregate_recorded`):
     a folder that no other open pull request carries is accepted while it holds recorded files (its
-    member was accepted with them, and is closed since); while a member is open, the member decides."""
+    member was accepted with them, and is closed since); while a member is open, the member decides.
+    `unreviewed`: member -> its folders that left its plan as changed in their section tags only
+    (`tags_only_folders`) and that no accepting review of the member stands behind: a settled member does
+    not settle those, so that the aggregate gets nothing from the exemption it would not have without it.
+    The folders are compared by git tree id: a folder whose files differ from a member's in their section
+    tags alone differs from it."""
     waiting, unknown, kept = [], [], 0
     for folder in sorted(folders):
         path = path_of[folder]
@@ -1955,10 +2397,13 @@ def aggregate_state(head: str, folders, path_of: dict[str, str], members: dict[s
                 unread = True
             elif mine is not None and ids[(their_head, path)] == mine:
                 same.append(number)
-        if any(n in settled for n in same):
+        if any(n in settled and folder not in (unreviewed or {}).get(n, ()) for n in same):
             continue
         if unread or any(n in undecided for n in same):
             unknown.append(folder)
+        elif any(n in held for n in same):
+            waiting.append(f"{folder}: #{next(n for n in same if n in held)} holds these files and waits for its "
+                           "reviews to come")
         elif same:
             waiting.append(f"{folder}: #{same[0]} holds these files and is not accepted")
         elif members.get(folder):
@@ -2149,8 +2594,10 @@ def supersede(ctx, job: Job, note: str, expect: str = "available",
               closing: str = "This review is no longer needed") -> bool:
     """Close a job nobody has taken (still in state `expect`) as done, its issue labelled `superseded`
     with `note` and `closing`: it stays a job of the board (its round and head count), and is never
-    taken. False when a worker took it meanwhile (it is left to finish)."""
-    if not ctx.board.set_state(job, "done", expect=expect):
+    taken. False when a worker took it meanwhile (it is left to finish). The label goes on in the same
+    write as `state:done`, so a job whose issue could not be closed after it is known by them
+    (`sync_pr_reviews` closes such a review round on a later pass)."""
+    if not ctx.board.set_state(job, "done", expect=expect, labels=(board.SUPERSEDED_LABEL,)):
         return False
     ctx.board.close(job, f"{note}. {closing}; closed by the board.", board.SUPERSEDED_LABEL)
     return True
@@ -2435,21 +2882,31 @@ class LayoutCheck:
     top-level sections (`[prreview] carry_layout`): the folder's entries at both commits
     (`prbatch.tree_entries`) agree except `README.md`, and the two READMEs (`prbatch.blob_texts`) hold
     the same opening and the same sections, each byte for byte, in any order
-    (`layout.section_permutation`). Any other difference, however small, is a change. Read through
-    GraphQL, each pair once per run (`same`), and only for a pair whose folder trees differ: the
-    callers ask when an earlier head's acceptance or settlement would otherwise be lost."""
+    (`layout.section_permutation`). With `tags` (`[prreview] tags_only`) the READMEs may also differ in
+    the anchors of their section tags alone (`sectiontags.tags_only`, kind "tags"), and are compared
+    without those anchors (`sectiontags.strip_tags`): an anchor added to a unit, or moved with it, changes
+    nothing a review reads, while a README at `b` that lacks a tag the one at `a` carries is a change
+    (`sectiontags.keeps_tags`). Any other difference, however small, is a change. Read through GraphQL,
+    each pair once per run (`same`), and only for a pair whose folder trees differ: the carried acceptance
+    asks when an earlier head's acceptance or settlement would otherwise be lost, and, with `[prreview]
+    tags_only`, the review plan (`tags_only_folders`) asks every run for each folder of a pull request
+    whose one change is a README that carries a tag at the head (the object cache keeps the answers)."""
 
-    def __init__(self, gh, repo: str, batch: int):
-        self.gh, self.repo, self.batch = gh, repo, batch
+    def __init__(self, gh, repo: str, batch: int, tags: bool = False):
+        self.gh, self.repo, self.batch, self.tags = gh, repo, batch, tags
         self.known: dict[tuple[str, str, str], bool | None] = {}
-        # "order": only the order of the sections changed; "overview": an overview pass
-        # (`layout.rewrite_problems`: the opening rewritten as well, a guide folded into it, direction
-        # words swapped in the sections that moved), which counts only with its record (`overview_recorded`)
+        # "tags": only anchors of section tags were added or moved; "order": only the order of the sections
+        # changed (and anchors were added or moved, for the pairs in `retagged`); "overview": an overview pass
+        # (`layout.rewrite_problems`: the opening rewritten as well, a guide folded into it, direction words
+        # swapped in the sections that moved), which counts only with its record (`overview_recorded`).
+        # "tags" and "order" need no record.
         self.kinds: dict[tuple[str, str, str], str] = {}
+        self.retagged: set[tuple[str, str, str]] = set()
 
     def same(self, pairs) -> dict[tuple[str, str, str], bool | None]:
         """(commit a, commit b, folder path) -> whether the folder at `b` is the folder at `a` up to the
-        order of its README's sections; None when GitHub did not give what the answer needs."""
+        order of its README's sections and its section tags; None when GitHub did not give what the answer
+        needs."""
         todo = [x for x in dict.fromkeys(pairs) if x not in self.known]
         if todo:
             entries = prbatch.tree_entries(self.gh, self.repo, [(sha, path) for a, b, path in todo for sha in (a, b)],
@@ -2475,27 +2932,48 @@ class LayoutCheck:
                     self.known[(a, b, path)] = None
                 elif texts[old] is None or texts[new] is None:
                     self.known[(a, b, path)] = False
-                elif layout.section_permutation(texts[old], texts[new]):
+                elif not self.tags:                   # (section tags not understood: the texts as they are)
+                    kind = ("order" if layout.section_permutation(texts[old], texts[new])
+                            else "overview" if not layout.rewrite_problems(texts[old], texts[new]) else "")
+                    self.known[(a, b, path)] = bool(kind)
+                    if kind:
+                        self.kinds[(a, b, path)] = kind
+                elif not sectiontags.keeps_tags(texts[old], texts[new]):
+                    self.known[(a, b, path)] = False
+                elif sectiontags.tags_only(texts[old], texts[new]):
+                    self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "tags"
+                elif layout.section_permutation(*(sectiontags.strip_tags(texts[x]) for x in (old, new))):
                     self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "order"
-                elif not layout.rewrite_problems(texts[old], texts[new]):
+                    if not layout.section_permutation(texts[old], texts[new]):
+                        self.retagged.add((a, b, path))
+                elif not layout.rewrite_problems(*(sectiontags.strip_tags(texts[x]) for x in (old, new))):
                     self.known[(a, b, path)], self.kinds[(a, b, path)] = True, "overview"
                 else:
                     self.known[(a, b, path)] = False
         return {x: self.known[x] for x in pairs}
 
     def kind(self, pairs) -> str:
-        """"overview" when one of the pairs `same` found equal is an overview pass, else "order"."""
-        return "overview" if any(self.kinds.get(x) == "overview" for x in pairs) else "order"
+        """"overview" when one of the pairs `same` found equal is an overview pass, else "order" when one
+        is a reordering, else "tags" when every one changed section tags only ("order" for none)."""
+        found = {self.kinds.get(x) for x in pairs}
+        return ("overview" if "overview" in found else "tags" if found == {"tags"} else "order")
+
+    def tags_changed(self, pairs) -> bool:
+        """Whether section tags changed in one of the pairs `same` found equal (kind "tags", or a reordering
+        that added or moved an anchor as well)."""
+        return any(x in self.retagged or self.kinds.get(x) == "tags" for x in pairs)
 
 
 LAYOUT_MARK = "tauceti-roadmap-layout"
 LAYOUT_RE = re.compile(r"<!--\s*" + LAYOUT_MARK + r"\b(.*?)-->", re.DOTALL)
 
 
-def layout_note(source: str, head: str, folders, kind: str = "order") -> str:
+def layout_note(source: str, head: str, folders, kind: str = "order", tags: bool = False) -> str:
     """The housekeeping note on a pull request whose head differs from an accepted head only in the
-    order of its READMEs' sections (`kind` "order"), or by an overview pass (`kind` "overview": the
-    opening rewritten as well, `overview`), with its record (`layout_record`). It opens with a
+    order of its READMEs' sections (`kind` "order"; with `tags`, anchors of section tags were added or
+    moved as well), by an overview pass (`kind` "overview": the opening rewritten as well, `overview`),
+    or in the anchors of their section tags alone (`kind` "tags"), with its record (`layout_record`). It
+    opens with a
     housekeeping prefix and says that no further change is needed, so that no reading of the timeline
     takes it for a review (`replies.is_review`), whoever posts it."""
     folders = list(folders)
@@ -2508,10 +2986,16 @@ def layout_note(source: str, head: str, folders, kind: str = "order") -> str:
                 "of the layers is unchanged: every other section reads as it did there, word for word, apart "
                 "from direction words such as \"below\" in the sections that moved, and every other file of the "
                 f"roadmap folder{rest} is unchanged")
+    elif kind == "tags":
+        what = (f"only the section tags of the README changed in {names} since `{source[:7]}` (anchors "
+                "`<a id=\"...\"></a>` added to its units or moved with them, none removed). With those anchors "
+                f"taken out the README reads as it did there, word for word, and every other file of the roadmap "
+                f"folder{rest} is unchanged")
     else:
         what = (f"only the order of the README's sections changed in {names} since `{source[:7]}`. Every section "
-                f"reads as it did there, word for word, and every other file of the roadmap folder{rest} is "
-                "unchanged")
+                "reads as it did there, word for word" + (" apart from its section tags (anchors added to its units "
+                                                          "or moved with them, none removed)" if tags else "")
+                + f", and every other file of the roadmap folder{rest} is unchanged")
     return (f"Housekeeping at `{head[:7]}`: {what}, so the AI review's acceptance of `{source[:7]}` holds for "
             "this head: no further change is needed and no new review is filed.\n\n"
             f"<!-- {LAYOUT_MARK} {json.dumps(data, sort_keys=True)} -->\n")
@@ -2557,12 +3041,12 @@ def layout_record(body: str) -> dict | None:
 def layout_words(kind: str, folders) -> str:
     """The clause of a log line on a carry across a layout change of `folders`' READMEs."""
     what = ("the opening overview and the order of the README sections" if kind == "overview"
-            else "the order of the README sections")
+            else "the section tags of the README" if kind == "tags" else "the order of the README sections")
     return f", up to {what} of " + ", ".join(folders)
 
 
 def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, threads: dict, batch: int,
-                kind: str = "order") -> str:
+                kind: str = "order", tags: bool = False) -> str:
     """The housekeeping note of a layout-only change (`layout_note`) on the pull request, once per head:
     '' when a comment records it already (the command that made the change posts it), else what was
     done. A note GitHub refuses (a token that cannot write to the content repository) is reported."""
@@ -2577,10 +3061,12 @@ def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, th
         return ""
     try:
         ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": layout_note(source, head, folders,
-                                                                                          kind)})
+                                                                                          kind, tags)})
     except GHError as exc:
         return f"#{number}: layout note not posted ({str(exc).splitlines()[0][:160]})"
-    return f"#{number}: layout note posted ({head[:7]} only reorders the README sections of {source[:7]})"
+    what = ("only changes the section tags of the README of" if kind == "tags"
+            else "only reorders the README sections of")
+    return f"#{number}: layout note posted ({head[:7]} {what} {source[:7]})"
 
 
 REVIEWED_HEADS = 3            # earlier heads a moved head is compared with (`unchanged_acceptance`), per source
@@ -2648,7 +3134,8 @@ def unchanged_folders(ctx, repo: str, head: str, folders, jobs: list[Job], small
             ok = recorded() if recorded is not None else False
             if ok is None:
                 return {}, False
-            same = same if ok else [f for f in same if layout_check.kinds.get((moved[f], head, path_of[f])) == "order"]
+            same = same if ok else [f for f in same
+                                    if layout_check.kinds.get((moved[f], head, path_of[f])) in ("order", "tags")]
         out.update({f: moved[f] for f in same})
     return out, True
 
@@ -2662,8 +3149,9 @@ def unchanged_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: 
     merge of the base branch, a push outside the folders) and the earlier head was accepted: every
     folder accepted there by its review, or the head settled by `carry_accept` or `carry_minor`. The
     earlier heads tried are the last `REVIEWED_HEADS` at which every folder has a finished review, the
-    heads P3-only repairs left (`carry_minor`), and, on a labelled pull request, the heads its carried
-    records name (`carry_accept`). A finished review of `head` itself that does not accept stands: then
+    heads P3-only repairs left (`carry_minor`), and, on a pull request whose carried records count
+    (`labelled`: its label is on, or `sync_pr_reviews`'s `standing` holds), the heads its carried records
+    name (`carry_accept`). A finished review of `head` itself that does not accept stands: then
     nothing is carried. So does the latest finished review of a folder, when it read the files `head`
     holds and did not accept them: an acceptance is not carried past a later review of the same files.
     ('', False) when GitHub did not give the trees: nothing is known, and the caller leaves the pull
@@ -2718,7 +3206,7 @@ def unchanged_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: 
             if not verdict or verdict.get("status") != "accepted":
                 return "", True
     known = True
-    check = LayoutCheck(ctx.gh, repo, batch) if p.carry_layout else None
+    check = LayoutCheck(ctx.gh, repo, batch, tags=p.tags_only) if p.carry_layout else None
 
     def accepted(source: str) -> bool:
         return bool(folders_accepted(ctx, folders, jobs, source, texts)[0]
@@ -2767,6 +3255,7 @@ def unchanged_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: 
                     return "", True
         if how is not None:
             how["layout"], how["kind"] = differ, kind
+            how["tags"] = check.tags_changed([(source, head, path_of[f]) for f in differ])
         return source, True
     return "", known
 
@@ -2827,7 +3316,8 @@ def next_review_round(reviews, leaf: str) -> int:
     return 1 + max((board.parse_job_id(j.id).round for j in reviews if j.name == leaf), default=0)
 
 
-def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, batch: int) -> set[str]:
+def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, batch: int,
+                   layout_check: LayoutCheck | None = None) -> set[str]:
     """With `[prreview] carry_unchanged_folders` and passes before the final review: the roadmap folders
     of a pull request (`jobs`: its PRREVIEW jobs) whose latest finished review is a pass that asked for
     nothing (`PASSED`), read at an earlier head, and which hold at `head` the files that pass read (one
@@ -2835,7 +3325,10 @@ def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, b
     branch, so the pass left this folder where it was: its next round is the final review, as it is
     when the head itself stays. 2026-11-24: on a pull request of 92 roadmap folders every folder was
     getting a second and a third pass on files a pass had accepted, because another folder's repair had
-    moved the head. A tree GitHub did not give names no folder: that folder gets another pass."""
+    moved the head. A tree GitHub did not give names no folder: that folder gets another pass. With
+    `layout_check` (`[prreview] carry_layout`), a folder whose README differs from the one the pass read
+    in its section tags alone, every other file the same (`LayoutCheck`, kind "tags"), holds those files
+    too."""
     found: dict[str, str] = {}
     for folder in folders:
         done = [j for j in jobs if board.prreview_folder(j) == folder and j.state == "done"
@@ -2854,8 +3347,16 @@ def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, b
     path_of = {folder: f"{base}/{str(folder).strip('/')}" for folder in found}
     ids = prbatch.tree_ids(ctx.gh, repo, [(sha, path_of[folder]) for folder, start in found.items()
                                           for sha in (head, start)], batch)
-    return {folder for folder, start in found.items()
-            if ids.get((head, path_of[folder])) and ids.get((head, path_of[folder])) == ids.get((start, path_of[folder]))}
+    out = {folder for folder, start in found.items()
+           if ids.get((head, path_of[folder])) and ids.get((head, path_of[folder])) == ids.get((start,
+                                                                                                path_of[folder]))}
+    tagged = [(start, head, path_of[folder]) for folder, start in found.items() if folder not in out
+              and ids.get((head, path_of[folder])) and ids.get((start, path_of[folder]))]
+    if tagged and layout_check is not None:
+        same = layout_check.same(tagged)
+        out |= {folder for folder, start in found.items() if same.get((start, head, path_of[folder]))
+                and layout_check.kinds.get((start, head, path_of[folder])) == "tags"}
+    return out
 
 
 def outside_unchanged(ctx, repo: str, pairs, batch: int) -> dict[tuple[str, str], bool]:
@@ -2899,7 +3400,9 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
     heads either (`outside_unchanged`): across a merge of the base branch the review's repair could not
     be carried onto the branch (`PRReviewLane.carry`), so such a round is closed and filed again at the
     new head (2026-11-24: rounds kept across a merge of main reviewed, repaired, and could not push).
-    A round GitHub gave no tree for is left as it is for this run: nothing is known."""
+    A round GitHub gave no tree for is left as it is for this run: nothing is known. The folders are
+    compared by tree id only: across a change of section tags alone the round is closed and filed again,
+    since its repair is carried onto the branch only when the folder holds the files it read."""
     if not moved:
         return set(), set()
     base = ctx.cfg.roadmap.active_dir.strip("/")
@@ -2924,7 +3427,101 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
     return kept, unknown
 
 
-def sync_pr_reviews(ctx) -> list[str]:
+def review_pr(job: Job) -> int:
+    """The pull request a PRREVIEW job reviews (its `pr` input), 0 when it names none."""
+    try:
+        return int(job.inputs.get("pr") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def read_verdict(ctx, jobs: list[Job], head: str, texts: dict) -> tuple[bool, dict | None]:
+    """(whether it is known, the verdict) of the latest finished review of `head` among `jobs`, as
+    `latest_verdict` finds it, from `texts` alone: not known when the verdict of a review it would read
+    is not among them."""
+    for job in sorted(finished_reviews(jobs, head), key=lambda j: board.parse_job_id(j.id).round, reverse=True):
+        if board.prreview_verdict_path(ctx.cfg.board.packages_dir, job) not in texts:
+            return False, None
+        found = prreview_verdicts(ctx, job.name, [job], head, texts)
+        if job.id in found:
+            return True, found[job.id]
+    return True, None
+
+
+def rounds_due(ctx, entry: dict, folders, jobs: list[Job], texts: dict, settled: bool = False) -> bool:
+    """Whether a pass may close or file a review round of the pull request `entry` (`jobs`: its PRREVIEW
+    jobs; `folders`: the roadmap folders a pass may file rounds for, none when it files none for this
+    pull request; `settled`: its review label is on, so that a review of its head is not disputed). It
+    follows the filing rule of `sync_pr_reviews` on what the board says and reads nothing: whatever
+    needs a read (a carried acceptance, a folder's files at an earlier head, a reply on the pull
+    request, its text, a verdict not in `texts`) counts as what may file. Due: a round nobody took of
+    another head (it is closed); with `[prreview] carry_unchanged` or `carry_unchanged_folders`, a
+    round nobody took of the head of a pull request with a finished review (the label rule closes it
+    when the folders hold files a review settled, `close_untaken`, or the files of an accepted head,
+    `unchanged_acceptance`); or a folder with no round under way and
+    - no round of the head: a new folder, a head that moved, the rounds of an earlier head over;
+    - a pass before the final review that left the head where it was (the final review reads it);
+    - an unsettled head whose latest review does not accept it, or whose verdict is not read yet, while
+      it may still get a dispute round (no round for a rewritten text since its latest check) or one
+      for a rewritten text (fewer than `TEXT_ROUNDS`, and the verdict records the text it read)."""
+    head = str(entry.get("head") or "")
+    if not head:
+        return False
+    if any(j.state == "available" and j.inputs.get("head") != head for j in jobs):
+        return True
+    p = ctx.cfg.prreview
+    if (p.carry_unchanged or p.carry_unchanged_folders) and any(
+            j.state == "available" and j.inputs.get("head") == head and not j.inputs.get("text_check")
+            and not j.inputs.get("operator_check") for j in jobs) and any(
+            j.state == "done" and board.SUPERSEDED_LABEL not in j.labels and j.inputs.get("head") for j in jobs):
+        return True
+    for folder in folders:
+        ours = [j for j in jobs if board.prreview_folder(j) == folder]
+        if any(j.under_way(OPEN_ROUND) for j in ours):
+            continue
+        same = [j for j in ours if j.inputs.get("head") == head]
+        if not same:
+            return True
+        if settled:
+            continue
+        read_here = finished_reviews(same, head)
+        if read_here and max(read_here, key=round_key).inputs.get("pre"):
+            return True
+        checks = [j for j in same if j.inputs.get("text_check")]
+        if checks:
+            since = round_key(max(checks, key=round_key))
+            same = [j for j in same if round_key(j) >= since]
+        rounds = sum(1 for j in same if j.inputs.get("text_rereview"))
+        known, verdict = read_verdict(ctx, same, head, texts)
+        if rounds >= TEXT_ROUNDS or (known and (not verdict or verdict.get("status") == "accepted")):
+            continue
+        if not known or not rounds or verdict.get("text"):
+            return True
+    return False
+
+
+def pass_order(ctx, listed: list[dict], filed: dict[int, dict], jobs: list[Job], texts: dict) -> list[dict]:
+    """The order in which a pass of `sync_pr_reviews` takes the pull requests of `listed`: first those whose
+    rounds are due (`rounds_due`; `filed`: per pull request, the roadmap folders the pass may file rounds
+    for; `jobs`: the PRREVIEW jobs; `texts`: the verdicts read), the most recently pushed first (`pushed`:
+    the date of the head commit, which a push of a new commit, a rebase or a merge of the base branch
+    sets; one the listing gives no date for after those it does), then the others, whose label alone is
+    read again. The oldest pull request first among those of one date, and among the others."""
+    mine: dict[int, list[Job]] = {}
+    for job in jobs:
+        mine.setdefault(review_pr(job), []).append(job)
+    label = ctx.cfg.prreview.label
+    ordered = sorted(listed, key=lambda e: int(e["pr"]))
+    due = [e for e in ordered if rounds_due(ctx, e, filed.get(int(e["pr"]), {}), mine.get(int(e["pr"]), []), texts,
+                                            settled=bool(label) and label in e.get("labels", []))]
+    taken = {int(e["pr"]) for e in due}
+    due.sort(key=lambda e: str(e.get("pushed") or ""), reverse=True)        # a stable sort: oldest first per date
+    return due + [e for e in ordered if int(e["pr"]) not in taken]
+
+
+def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
+                    settle: float | dict[str, float] = 0.0, last_filed: dict[str, float | None] | None = None
+                    ) -> list[str]:
     """`board sync`, with `[prreview] enabled`: the AI review of every roadmap folder an open pull
     request of the content repository adds or edits, whoever opened it, drafts included.
 
@@ -2944,7 +3541,32 @@ def sync_pr_reviews(ctx) -> list[str]:
     * `[prreview] label` is on a pull request exactly when an AI review of its current head accepts
       every roadmap folder it adds or edits (`folders_accepted`, from the verdicts on the board's
       main): added when the last folder's verdict lands, removed otherwise; while a review of that
-      head is being finished (claimed or submitted) it is left as it is.
+      head is being finished (claimed or submitted) it is left as it is, except with the setting below,
+      which takes a label that is on off then.
+      With `[prreview] label_waits_for_checks` (the default) it is on only when, besides, nothing of the pull
+      request is still to be reviewed, and this step alone puts it on, in a run whose token can write the
+      content repository's labels (the review lane leaves it here): one accepted by any of the routes below
+      does not get it, and loses it with the approval label, while a PRREVIEW round of it is under way
+      (`OPEN_ROUND`, of whatever head, one of the head being finished included) or one of its roadmap folders
+      is due a check of the title and description (`checks_due`, the test `file_text_checks` makes, which has
+      at least one place a run: `text_room`). That holds for exactly the pull requests such checks are filed
+      for, in this run or a later one (`waits_on`): not for a head a human approved, `operator_prs`, or
+      `text_per_run` or `per_run` 0. A pull request whose text could not be read keeps its label as it is for
+      the run, unless a round of it is under way. When the last check accepts, the label goes on in that run
+      or the next with no further round. Meanwhile `carry_accept` counts a carried record on an unlabelled
+      pull request whose folders' latest reviews all settle it (`standing`), so that an acceptance carried to
+      the head holds and its checks are filed; the wait files no review of that head, though a run that falls
+      while a review of the head is being finished decides nothing for it and may file one for a folder the
+      carried repairs changed, as without the setting. The log says what the label waits for when that
+      changes: `#N: <label> removed (waits: ...)` in the run that takes it off, and `#N: <label> waits (...)`
+      after the first check that run files for a pull request without it; and every run names, in one line,
+      the pull requests whose label waits (`held`), and, while the checks are paused, those without it whose
+      acceptance rests on a carried record that only this setting counts and that a review of their head being
+      finished keeps this run from labelling (`resting`): the setting is switched off only after a run that
+      names none (docs/OPERATORS.md). A run that cannot take a waiting label off files no check for that pull
+      request (`stuck`): filed beside the label, they would run while both labels say that a human approval is
+      all it needs. An aggregate one of whose members waits does not carry the label either
+      (`aggregate_state`, `held`).
       A layout request that stands on this host (`layoutask.holds`: an author was asked to bring the
       READMEs into the README layout, and a README at the head still lacks what was asked) keeps the
       label off whatever the reviews say; the reviews go on, and the label follows them again when the
@@ -2955,9 +3577,9 @@ def sync_pr_reviews(ctx) -> list[str]:
       answered; the reviews and the rounds go on as if the label were there (an accepted head stays
       accepted, a carried acceptance stays carried: with `carry_accept` a carried record counts on a pull
       request such a review may have taken the label off, `errors_reviewed`). The reviews, issue comments
-      and inline comments are read for the pull requests the rule may need them for, in one batch the first
-      time one is (`prbatch.PullReader`); a pull request GitHub did not give them for keeps its label as
-      it is, and does not get it.
+      and inline comments are read with the pull requests of a slice (below) in one batch
+      (`prbatch.PullReader`); a pull request GitHub did not give them for keeps its label as it is, and
+      does not get it.
       With `[prreview] carry_unchanged`, a head that only moved (a rebase, a merge of the base
       branch: every roadmap folder's git tree is that of an accepted earlier head) counts as that
       head does (`unchanged_acceptance`): the label stays or is put back, the reviews of the new head
@@ -2978,67 +3600,252 @@ def sync_pr_reviews(ctx) -> list[str]:
       pull request whose authors
       `[prreview] authors` and `skip_authors` admit, unless a review of that folder of that pull
       request names this head or is open, or a gate round of the pull request is open (it is about to
-      move the head): at most `[prreview] per_run` jobs per run, oldest pull request first, every
-      folder of one pull request before the next. Any operator may take it except the author
-      (`PRReviewLane.eligible`).
+      move the head): at most `[prreview] per_run` jobs per run, in the order the pass takes the pull
+      requests (below), every folder of one pull request, then those of the next. Any operator may take
+      it except the author (`PRReviewLane.eligible`). The count is the step's own: a step a full pass
+      does for a run that asked (below) stands for that run, which would file up to `per_run` if it did
+      the step itself, so its rounds count against neither the pass's `per_run` nor another's.
     A label the token cannot change (a hosted board run's token may not write to the content
-    repository) is reported, not raised."""
+    repository) is reported, not raised.
+
+    Order. A pass takes the pull requests in the order of `pass_order`: those whose rounds are due
+    (`rounds_due`: what the filing rule may file or close, on what the board says), the most recently
+    pushed first, then those whose label alone is read again, oldest first. It reads the listing, the
+    board and the verdicts at its start, and closes the rounds of the pull requests the listing does not
+    show (closed), so that a pass cut off later has closed them; then it finishes the pull requests in
+    slices of `[board] graphql_batch` (`PASS_SLICE` when that is 0), one after another: a slice's batch
+    read (`prbatch.PullReader`), its superseded rounds closed, its labels set, its rounds filed. The
+    aggregates are labelled and the checks of accepted texts filed after the last slice; the pull requests
+    due a check are read again first, in one batch, and one whose head moved since its slice was read, or
+    that was closed or cannot be read, gets no check (`#N: text not checked (...)`). Lines are appended
+    to `out` (the caller's list, when given) as they come, so that a caller keeps those of the slices
+    done when a later one raises.
+
+    The invariant: no round is filed or closed, and no label set or removed, for a pull request unless
+    this run, holding the reviews lock continuously since, has read that pull request's head, its review
+    label and the board's rounds for it. How it is kept:
+    - Every caller takes the lock ahead of the step's first read and gives it up after its last write
+      (`locked_pr_reviews`, `cli._reviews_only`, `cli._reviews_of_one`), renews it meanwhile
+      (`holding`), and fences every write of the step with it: once it is lost, nothing more is
+      written. A pass keeps the lock from its first read to its last write, so its reads of the
+      listing, the board and each slice all fall in one tenure.
+    - Only a holder of the lock files or closes a round or sets the label, so the rounds read change
+      meanwhile only by the workers' own moves (a round claimed or finished), which the step meets as
+      it always has: a round is closed only while still untaken (`supersede` reads its state again),
+      and one under way holds a new one back.
+    - A slice's batch read (`prbatch.PullReader`), made after the listing and ahead of the slice's
+      writes, gives each pull request's head, state and labels as they are then, from its node whether
+      or not that node holds every review and comment (`PullReader.current`); a pull request the batch
+      returned no node for (`[board] graphql_batch` 0, a query that failed) is read by its number
+      (`pulls/N`). One that moved since the listing (a push, its review label added or taken off by
+      someone else, closed), or that could not be read, is left to the next run (`#N: left to the
+      next run (...)`) and is undecided for its aggregates. So no pull request is decided on the
+      listing's head: a push made before its slice is read changes no decision of the pass.
+    - A round is numbered by its name (`next_review_round`), and the board's listing may not show the
+      last rounds the previous holder of the lock filed yet: one it does not show would be filed again
+      under the same id. So the board is read no earlier than `settle` after the step starts: seconds,
+      or name -> seconds ('' for every name), what is left of `SETTLE` since the last round of that
+      name was filed, as the previous holder handed it over (`settle_for`); the step's own rounds are
+      recorded in `last_filed` for the record the caller leaves when it gives the lock up
+      (`hand_over`). A pass waits for every name before its listing; a run for one pull request waits
+      for '' before it reads its pull request, and for the names of that pull request's folders once
+      it has read them, and then reads it again: it never decides on a read made before a wait.
+    - The step done for a run that asked (`serve`, below) reads that pull request by its number and the
+      board again, in the same tenure and after the request was listed; the rounds it files count for
+      the numbering of the pass's next ones, and the pass leaves that pull request alone afterwards,
+      since what it decided of it earlier rests on an older read.
+
+    Runs for one pull request. `only` (`board sync --reviews-only --pr N`): this step for pull request
+    N alone, read afresh (one query by its number, `openroadmaps.inventory`) and decided by the same
+    rules: its superseded rounds, its label, its new rounds (and the check of its text), its layout
+    request alone. An aggregate is left to a full pass, since its label follows its members. Such a run
+    that finds the lock held asks for a turn (`turn_key`) and waits. A full pass that holds the lock
+    (`lock`, the lock it holds) looks for those requests at its start, between two slices (at most
+    every `TURN_CHECK` seconds) and ahead of its last steps (`turn_requests`), and does the step for each
+    pull request asked for itself, from reads it makes then, under the lock it never gives up; then it
+    deletes the requests it listed for it, which tells their runs that the step was done after they
+    asked. That pull request is left alone for the rest of the pass, the rounds filed for it count for
+    the numbering of the next, and it is undecided for its aggregates. A request for an aggregate is
+    answered with no step of its own (`#N: not handled alone (...); the request answered`): the pass
+    labels the aggregate after its members. A request is deleted by the oid the listing gave it, so a
+    request written again meanwhile stands for a step of its own (`ask_for_turn` gives each request an oid
+    of its own). A request whose step fails (GitHub did not answer, any other error, or a label write of
+    the step was refused or failed), or whose step left its pull request to the next run (it moved
+    since it was read, or could not be read again), stays for its run, which takes the lock itself once
+    it is free and does the step with its own token, and is not tried again in that pass; one that has
+    expired by then (its run has stopped waiting) is deleted. The loss of the lock, and GitHub refusing
+    the account or its rate limit spent (`GHHalt`, `GHRateLimited`), stop the pass as they stop any
+    step."""
+    out = [] if out is None else out
+    if ctx.cfg.prreview.enabled:
+        _pr_reviews(ctx, out, only, lock, settle=settle, last_filed=last_filed)
+    return out
+
+
+def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = None,
+                settle: float | dict[str, float] = 0.0, last_filed: dict[str, float | None] | None = None
+                ) -> tuple[list[Job], list[Job], list[str], set[int]] | None:
+    """The step of `sync_pr_reviews`, its lines appended to `out`. Returns (the PRREVIEW jobs as the step
+    leaves them, those it filed, why each label write it could not make failed, the pull requests it left
+    to the next run), None when it read no board. `known`: for the step done for a run that asked
+    (`serve`), the rounds the pass it is done in filed, which a listing may not show yet: they count with
+    those of its read of the board. `settle`: how long from the start of the step the board is not read,
+    for every name of a round or by name (`sync_pr_reviews`); `last_filed`: name -> when the creation of
+    the step's last round of that name answered (`hand_over`)."""
     cfg = ctx.cfg
     p = cfg.prreview
-    if not p.enabled:
-        return []
-    repo = cfg.repositories.content
-    listed = sorted(openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True),
-                    key=lambda x: int(x["pr"]))
-    # Aggregate pull requests carry folders their members are reviewed in: no review is filed for them, and
-    # their label follows the members (below, once this run has decided the members' labels).
-    aggregates = [x for x in listed if int(x["pr"]) in set(p.aggregate_prs)]
-    listed = [x for x in listed if int(x["pr"]) not in set(p.aggregate_prs)]
-    live = {int(x["pr"]): x for x in listed}
+    repo, batch, pr_of = cfg.repositories.content, cfg.board.graphql_batch, review_pr
+    begun = time.monotonic()
+    until = {leaf: begun + max(0.0, left) for leaf, left in (settle.items() if isinstance(settle, dict)
+                                                              else (("", settle),))}
+
+    def wait_settle(leaves=None) -> bool:
+        """Sleeps until `settle` has passed for the rounds named `leaves` (every name when None, '' alone
+        when empty, '' standing for every name); True when it slept."""
+        pause = max((at for leaf, at in until.items() if leaves is None or leaf == "" or leaf in leaves),
+                    default=0.0) - time.monotonic()
+        if pause > 0:
+            time.sleep(pause)
+        return pause > 0
+    reviews: list[Job] = []
+    filed: list[Job] = []           # the rounds this step filed, and those filed for the runs that asked
+    unlabelled: list[str] = []      # why each label write this step could not make failed
+    served: set[int] = set()        # pull requests this pass did the step for, for runs that asked
+    answered: set[tuple[str, str]] = set()  # the requests (key, oid) so answered: one whose deletion failed is
+    #                                         listed again, and deleted again
+    failed: set[tuple[str, str]] = set()    # the requests whose step failed in this pass: left to their runs
+    looked: list[float] = []
+
+    def serve(force: bool = False) -> None:
+        """The step for each pull request a run waits for (above), when this is a full pass holding `lock`."""
+        if lock is None or only:
+            return
+        at = time.monotonic()
+        if looked and not force and at - looked[0] < TURN_CHECK:
+            return
+        looked[:] = [at]
+        try:
+            asked = turn_requests(lock, cfg.project.name)
+        except (OSError, subprocess.SubprocessError) as exc:
+            out.append(f"pull-request reviews: the requests for a turn not read ({str(exc).splitlines()[0][:160]}); "
+                       "looked for again later")
+            return
+        for number, keys in sorted(asked.items()):
+            listed_now = set(keys.items())
+            pending = listed_now - answered - failed
+            if pending and number in set(p.aggregate_prs):
+                answered.update(listed_now)
+                out.append(f"#{number}: not handled alone (an aggregate: its label follows its members, which this "
+                           "pass reads); the request answered")
+            elif pending:
+                why = ""
+                try:
+                    now = time.monotonic()
+                    done = _pr_reviews(ctx, out, number, None, known=list(filed), last_filed=last_filed,
+                                       settle={leaf: max(0.0, at - now) for leaf, at in until.items()})
+                except (claims.LeaseLost, GHHalt, GHRateLimited):
+                    raise
+                except Exception as exc:  # noqa: BLE001 - any error: the pass goes on, the request stays for its run
+                    done = None
+                    why = (("GitHub did not answer: " if isinstance(exc, GHError) else f"{type(exc).__name__}: ")
+                           + (str(exc).splitlines() or [""])[0][:160])
+                if done is not None:
+                    jobs, new, refused, left_it = done
+                    filed.extend(new)        # (they count for this pass's read of the board too, below)
+                    ids = {j.id for j in reviews}
+                    reviews[:] = sorted([j for j in reviews if pr_of(j) != number]
+                                        + [j for j in jobs if pr_of(j) == number or j.id not in ids],
+                                        key=lambda j: j.number or 0)
+                    if refused:
+                        why = f"its label could not be written: {refused[0]}"
+                    elif number in left_it:
+                        why = "the step left it to the next run"
+                if not why:
+                    served.add(number)
+                    answered.update(listed_now)
+                    out.append(f"#{number}: done for the run that asked for it")
+                else:
+                    if done is not None:
+                        served.add(number)   # (what this pass decided of it rests on an older read than its step's)
+                    failed.update(pending)
+                    out.append(f"#{number}: not done for the run that asked for it ({why}); left to that run")
+                    now = int(time.time())
+                    for key, oid in sorted(pending):
+                        lease = lock.read(key)
+                        if lease and not claims.lease_live(lease, now) and lock.release(key, force=True, expect=oid):
+                            out.append(f"#{number}: the request of a run that has stopped waiting deleted (it expired)")
+            for key, oid in sorted(listed_now & answered):
+                lock.release(key, force=True, expect=oid)
+
+    serve()
+    if only and only in set(p.aggregate_prs):
+        out.append(f"#{only}: not handled alone (an aggregate: its label follows its members, which a full "
+                   "pass reads)")
+        return None
+    # The board is read once `settle` has passed (`sync_pr_reviews`): a pass waits for every name ahead of its
+    # listing; a run for one pull request for '' ahead of its read, and for its folders' names after it.
+    wait_settle(() if only else None)
+    aggregates: list[dict] = []
+    if only:
+        listed = openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True, numbers=[only])
+    else:
+        listed = sorted(openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True),
+                        key=lambda x: int(x["pr"]))
+        # Aggregate pull requests carry folders their members are reviewed in: no review is filed for them,
+        # and their label follows the members (below, once this run has decided the members' labels).
+        aggregates = [x for x in listed if int(x["pr"]) in set(p.aggregate_prs)]
+        listed = [x for x in listed if int(x["pr"]) not in set(p.aggregate_prs)]
     on_main = openroadmaps.readme_folders(ctx.gh, repo, cfg.project.branch, cfg.roadmap.active_dir) if listed else set()
     plans = {int(x["pr"]): review_plan(x, cfg, on_main) for x in listed}
-    reviews = sorted(ctx.board.kind_jobs("prreview"), key=lambda j: j.number)
+    while only and wait_settle({folder.rsplit("/", 1)[-1] for folders, _why in plans.values() for folder in folders}):
+        # (no decision rests on a read made before a wait: the pull request is read again after it)
+        listed = openroadmaps.inventory(ctx.gh, repo, (cfg.roadmap.active_dir,), any_file=True, numbers=[only])
+        plans = {int(x["pr"]): review_plan(x, cfg, on_main) for x in listed}
+    if only and not listed:
+        out.append(f"#{only}: not among the open roadmap pull requests")
+    live = {int(x["pr"]): x for x in listed}
+    # The board's rounds, and those filed in this run that its read may not show yet (`known`, and those
+    # filed for the runs that asked ahead of this read): they count for the numbering of the next ones.
+    found = ctx.board.kind_jobs("prreview")
+    ids = {j.id for j in found}
+    for job in [*(known or []), *filed]:
+        if job.id not in ids:
+            found.append(job)
+            ids.add(job.id)
+    reviews[:] = sorted(found, key=lambda j: j.number or 0)
     gate_rounds = ctx.board.kind_jobs("gate", "open")
-    out = []
 
-    def pr_of(job: Job) -> int:
-        try:
-            return int(job.inputs.get("pr") or 0)
-        except (TypeError, ValueError):
-            return 0
+    # With `[prreview] tags_only`: a roadmap folder whose whole change against the merge base is anchors of
+    # section tags (`tags_only_folders`) is not reviewed and holds no label back. It leaves the plan, for the
+    # label rule and the filing below alike, unless a review round of the present head names it, open or
+    # ended: then it is planned as any folder and its verdict counts. A pull request all of whose folders are
+    # such (`tags_whole`) is filed nothing; its label follows the acceptance of an earlier head carried to
+    # this one, as for any head. `plans_all`, the plan before, names the folders of a pull request in its
+    # review jobs (`roadmaps`), decides who is a member of an aggregate, and is the label rule's plan for a
+    # pull request in `tags_whole`. Off, nothing of this runs and nothing is read for it.
+    plans_all = dict(plans)
+    tags_whole: dict[int, int] = {}
+    tags_part: dict[int, list[str]] = {}
+    reviewed_here = {(pr_of(j), board.prreview_folder(j)) for j in reviews if pr_of(j) in live
+                     and j.inputs.get("head") == live[pr_of(j)].get("head") and board.SUPERSEDED_LABEL not in j.labels}
+    tags_found = tags_only_folders(ctx, repo, listed, plans, batch, skip=reviewed_here) if p.tags_only else {}
+    for number, tagged in tags_found.items():
+        folders, why = plans[number]
+        plans[number] = ({f: c for f, c in folders.items() if f not in tagged}, why)
+        if plans[number][0]:
+            tags_part[number] = sorted(tagged)
+        else:
+            tags_whole[number] = len(folders)
 
-    batch = cfg.board.graphql_batch
     available = [j for j in reviews if j.state == "available"]
-    unlisted = prbatch.PullReader(ctx.gh, repo, {pr_of(j) for j in available if pr_of(j) not in live}, batch)
     # The untaken rounds of a head their pull request has left, whose folder may hold the same files still.
     kept_rounds, untold = unmoved_rounds(ctx, repo, [
         (j, live[pr_of(j)]["head"]) for j in available
         if p.carry_unchanged_folders and pr_of(j) in live and folder_round(j)
         and live[pr_of(j)].get("head") and live[pr_of(j)]["head"] != j.inputs.get("head")], batch)
-    for job in available:
-        number, entry = pr_of(job), live.get(pr_of(job))
-        if entry is not None:
-            head, state = entry.get("head", ""), "open"
-        else:
-            try:     # not in the listing: closed, or no longer touching a roadmap folder
-                data = unlisted.pull(number)
-            except GHError as exc:
-                out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
-                continue
-            head, state = (data.get("head") or {}).get("sha", ""), data.get("state") or "?"
-        if state != "open":
-            note = f"Closed: #{number} is closed"
-        elif head != job.inputs.get("head"):
-            if job.id in kept_rounds or job.id in untold:
-                continue             # its folder holds the same files there, or GitHub did not say this run
-            note = f"Superseded: #{number} is at {head[:7]}"
-        else:
-            continue
-        if supersede(ctx, job, note):
-            out.append(f"#{number}: {job.id} superseded")
 
-    # The verdicts the label rule may read, all at once (`prbatch.verdict_texts`; REST for the rest).
-    wanted = [j for entry in listed if plans[int(entry["pr"])][0]
+    # The verdicts the label rule and the order may read, all at once (`prbatch.verdict_texts`; REST for the rest).
+    wanted = [j for entry in listed if plans_all[int(entry["pr"])][0]
               for j in finished_reviews([j for j in reviews if pr_of(j) == int(entry["pr"])], entry.get("head", ""))]
     if p.carry_minor or p.carry_unchanged_folders:      # and each folder's latest finished review, which may have
         # ended at an earlier head
@@ -3053,12 +3860,16 @@ def sync_pr_reviews(ctx) -> list[str]:
     if p.carry_unchanged:        # and the reviews of the heads a moved head may be compared with
         have = {w.id for w in wanted}
         for entry in listed:
-            folders, head = plans[int(entry["pr"])][0], entry.get("head", "")
+            folders, head = plans_all[int(entry["pr"])][0], entry.get("head", "")
             mine = [j for j in reviews if pr_of(j) == int(entry["pr"])]
             if not folders or not head or finished_reviews(mine, head):
                 continue
             for earlier in reviewed_heads(folders, mine, head)[:REVIEWED_HEADS]:
                 wanted += [j for j in finished_reviews(mine, earlier) if j.id not in have]
+    if p.text_per_run:          # and the checks of the text, whose verdicts record the writes `own_rewrites` reads
+        have = {w.id for w in wanted}
+        wanted += [j for j in reviews if j.inputs.get("text_check") and j.state == "done" and j.id not in have
+                   and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
     texts = prbatch.verdict_texts(ctx.gh, cfg.repositories.packages_repo(), [
         board.prreview_verdict_path(cfg.board.packages_dir, j) for j in wanted], batch)
     minor: dict[int, set[str]] = {}
@@ -3072,7 +3883,7 @@ def sync_pr_reviews(ctx) -> list[str]:
         return minor[number]
 
     kept: dict[int, tuple[dict[str, str], bool]] = {}
-    layout_check = LayoutCheck(ctx.gh, repo, batch) if p.carry_layout else None
+    layout_check = LayoutCheck(ctx.gh, repo, batch, tags=p.tags_only) if p.carry_layout else None
 
     def kept_folders(number: int, folders, mine: list[Job], head: str) -> tuple[dict[str, str], bool]:
         """The folders of #number that need no review at `head`, each with the head its latest review
@@ -3084,6 +3895,24 @@ def sync_pr_reviews(ctx) -> list[str]:
                                              p.carry_minor, layout_check,
                                              lambda: overview_recorded(ctx, repo, number, head, threads, batch))
         return kept[number]
+
+    def close_moved(entry: dict) -> None:
+        """Closes the rounds of #N nobody took that name a head it has left (the rule above)."""
+        number, head = int(entry["pr"]), entry.get("head", "")
+        for job in [j for j in reviews if j.state == "available" and pr_of(j) == number]:
+            if head == job.inputs.get("head"):
+                continue
+            if board.prreview_folder(job) in tags_found.get(number, ()):
+                # (a round of an earlier head, for a folder the plan leaves out: its change is in the
+                # section tags alone, whether or not it held the same files there)
+                note = (f"Superseded: #{number} is at {head[:7]}, where {board.prreview_folder(job)} changed in "
+                        "its section tags only and needs no review")
+            elif job.id in kept_rounds or job.id in untold:
+                continue             # its folder holds the same files there, or GitHub did not say this run
+            else:
+                note = f"Superseded: #{number} is at {head[:7]}"
+            if supersede(ctx, job, note):
+                out.append(f"#{number}: {job.id} superseded")
 
     def close_untaken(number: int, mine: list[Job], head: str, still: dict[str, str]) -> None:
         """Closes the reviews of `head` nobody took (and those kept from an earlier head, `kept_rounds`)
@@ -3117,30 +3946,78 @@ def sync_pr_reviews(ctx) -> list[str]:
         return pr_texts.get(number)
 
     from . import layoutask
-    layout_held, lines = layoutask.holds(ctx, repo, listed, batch) if p.label else ({}, [])
-    out += lines
+    layout_held, lines = (layoutask.holds(ctx, repo, listed, batch, only={only} if only else None) if p.label
+                          else ({}, []))
+    out.extend(lines)
 
-    # The reviews and comments of the pull requests the label rule may read them for (`errors_hold`).
-    wanting = [int(e["pr"]) for e in listed if e.get("head") and (
-        p.label in e.get("labels", []) or plans[int(e["pr"])][0] or (plans[int(e["pr"])][1] and p.chore_review))]
-    wanting += [int(e["pr"]) for e in aggregates if e.get("head")]
+    # The reviews and comments of the pull requests of the slice under way (`errors_hold`), and then those
+    # of the aggregates, each read in one batch with their heads and labels (`unmoved`).
+    readers: list[prbatch.PullReader] = []
     timelines: dict[int, list[replies.Event] | None] = {}
-    pulls: list[prbatch.PullReader] = []
+    moved: set[int] = set()                 # pull requests that moved since the listing: left to the next run
 
     def events_of(number: int) -> list[replies.Event] | None:
         """The reviews, issue comments and inline comments of #number as events (`events_from_api`), None
-        when GitHub did not give them; those of every pull request in `wanting` are read in one batch the
-        first time one is asked for."""
+        when GitHub did not give them, from the batch read of its slice."""
         if number not in timelines:
-            if not pulls:
-                pulls.append(prbatch.PullReader(ctx.gh, repo, wanting, batch))
+            if not readers:
+                readers.append(prbatch.PullReader(ctx.gh, repo, [number], batch))
             try:
-                got = pulls[0].get(number)
+                got = readers[-1].get(number)
                 timelines[number] = events_from_api(got.reviews, got.comments, got.inline)
             except GHError as exc:
                 timelines[number] = None
                 out.append(f"#{number}: reviews and comments not read ({str(exc).splitlines()[0][:160]})")
         return timelines[number]
+
+    def unmoved(entry: dict) -> bool:
+        """Whether a read of #N made under the lock after the listing finds it open, at the head of the
+        listing and with its review label as the listing gave it (`PullReader.current`: the node the
+        slice's batch read returned for it, whether or not it holds every review and comment; one REST
+        read when the batch returned none, as with `[board] graphql_batch` 0 or a query that failed). One
+        that moved, or that could not be read, is left to the next run."""
+        number = int(entry["pr"])
+        if not readers:
+            readers.append(prbatch.PullReader(ctx.gh, repo, [number], batch))
+        try:
+            pull = readers[-1].current(number)
+        except GHError as exc:
+            pull, failure = {}, str(exc).splitlines()[0][:160]
+        else:
+            failure = "GitHub gave nothing"
+        if not pull:
+            moved.add(number)
+            out.append(f"#{number}: left to the next run (it could not be read again: {failure})")
+            return False
+        head = str((pull.get("head") or {}).get("sha") or "")
+        labelled = p.label in {str(x.get("name") or "") for x in pull.get("labels") or []}
+        if pull.get("state") != "open":
+            why = "it was closed"
+        elif head != entry.get("head"):
+            why = f"its head moved to {head[:7]}"
+        elif p.label and labelled != (p.label in entry.get("labels", [])):
+            why = f"{p.label} was {'added' if labelled else 'taken off'}"
+        else:
+            return True
+        moved.add(number)
+        out.append(f"#{number}: left to the next run ({why} since this run listed it)")
+        return False
+
+    def still_at(reader: prbatch.PullReader, number: int, head: str) -> bool:
+        """Whether a read of #number made at this point (`PullReader.current`) finds it open at `head`; else
+        says why its text is not checked."""
+        try:
+            pull, failure = reader.current(number), "GitHub gave nothing"
+        except GHError as exc:
+            pull, failure = {}, str(exc).splitlines()[0][:160]
+        now_at = str(((pull or {}).get("head") or {}).get("sha") or "")
+        why = ("" if pull and pull.get("state") == "open" and now_at == head
+               else f"it could not be read again: {failure}" if not pull
+               else "it was closed since its slice was read" if pull.get("state") != "open"
+               else f"its head moved to {now_at[:7]} since its slice was read")
+        if why:
+            out.append(f"#{number}: text not checked ({why})")
+        return not why
 
     def errors_at(number: int, author: str) -> str | None:
         """`errors_hold` of #number: '' or why a review keeps the label off; None when it is not known."""
@@ -3150,22 +4027,103 @@ def sync_pr_reviews(ctx) -> list[str]:
     def standing(number: int, author: str, labelled: bool) -> bool:
         """Whether the carried records of #number count (`carry_accept`): its label is on, or a review that
         points out errors may have taken it off (`errors_reviewed`), so that the acceptance it carried
-        comes back with the answer, and no review of the carried head is filed meanwhile."""
+        comes back with the answer, and no review of the carried head is filed meanwhile. With
+        `label_waits_for_checks` they also count while the latest finished review of every roadmap folder of
+        #number settles it (`settled_all`), label or no label: the wait may have taken the label off, and the
+        acceptance it carried comes back once the rounds it waits for accept, so that its checks of the text
+        are filed and the wait files no review of the carried head. Whatever `text_per_run`, `per_run`,
+        `operator_prs` or a human approval say: when they end the wait (the checks paused, the pull request
+        handed to the operator or approved), the label comes back on that acceptance instead of the head
+        being reviewed again. A folder whose latest review refused (a head in between that was reviewed and
+        not accepted) keeps the old rule: only a label that is on lets a record carry past it."""
         if labelled or not p.carry_accept:
             return labelled
+        if p.label_waits_for_checks and settled_all(number):
+            return True
         events = events_of(number)
         return bool(events) and errors_reviewed(cfg, author, events)
 
+    settles: dict[int, bool] = {}
+
+    def settled_all(number: int) -> bool:
+        """Whether the latest finished review of every planned roadmap folder of #number, of whatever head,
+        settles it (`settle_points`: it accepted, or with `carry_minor` found P3 points only and had its
+        repair), read once. A done round whose verdict is not on the board's main is passed over, as the
+        acceptance itself passes over it."""
+        if number not in settles:
+            folders = (plans_all if number in tags_whole else plans)[number][0]
+            # (a done round with no verdict on the board's main reviewed nothing, as for `latest_reviewed`)
+            mine = [j for j in reviews if pr_of(j) == number
+                    and (j.state != "done" or j.id in prreview_verdicts(ctx, j.name, [j], "", texts))]
+            at, _steps = settle_points(ctx, folders, mine, p.small_change_lines, texts, p.carry_minor)
+            settles[number] = bool(folders) and set(folders) <= set(at)
+        return settles[number]
+
+    def waits_on(entry: dict) -> bool:
+        """Whether `[prreview] label_waits_for_checks` holds the label of #N (`entry`) back: exactly the pull
+        requests `file_for` files checks of the text for, in this run or a later one (`text_per_run` and
+        `per_run` above 0, roadmap folders to review, an author `authors` and `skip_authors` admit, none of
+        `operator_prs`, the operator's to file, and no human approval, which a push would dismiss: no check is
+        filed for it, and the human has decided). An open gate round only puts the checks off to a later run."""
+        number = int(entry["pr"])
+        return bool(p.label_waits_for_checks and min(p.text_per_run, p.per_run) > 0 and entry.get("head")
+                    and not plans[number][1] and number not in tags_whole and number not in p.operator_prs
+                    and author_reviewed(p, entry.get("author", "")) and not entry.get("approved"))
+
+    def under_way(mine: list[Job]) -> str:
+        """The review rounds of a pull request under way (`OPEN_ROUND`) among `mine`, in words; '' for none."""
+        busy = sum(1 for j in mine if j.under_way(OPEN_ROUND))
+        return f"{busy} round{'s' if busy != 1 else ''} under way" if busy else ""
+
+    def waits_for(number: int, entry: dict, mine: list[Job]) -> tuple[str, bool]:
+        """(what the label of the accepted pull request #number waits for, '' for nothing; whether that is
+        known): its review rounds under way, and its roadmap folders due a check of the title and description
+        by the test `file_text_checks` makes (`checks_due`, against the heads `accepted_at` names). A text that
+        could not be read says nothing of the checks: unknown, unless a round is under way."""
+        got = pull_text(number)
+        due = (len(checks_due(ctx, entry.get("head", ""), accepted_at[number], mine, got, texts))
+               if got is not None else 0)
+        what = "; ".join(x for x in (f"{due} roadmap folder(s) await a check of the title and description" if due
+                                     else "", under_way(mine)) if x)
+        return what, got is not None or bool(what)
+
     label_on: dict[int, bool] = {}          # the label of each pull request as this run leaves it
     undecided: set[int] = set()             # ... left as it was: a review is being finished, or GitHub did not answer
-    for entry in listed:
+    held: set[int] = set()                  # ... off because it waits for its rounds (`label_waits_for_checks`)
+    wait_notes: dict[int, str] = {}         # ... and what for, said with the first check this run files for it
+    told: set[int] = set()                  # those whose title and description the label rule found unreadable
+    stuck: set[int] = set()                 # ... whose label waits and could not be taken off: no check by this run
+    resting: set[int] = set()               # ... without it, a review of the head being finished, the acceptance
+    #                                         resting on a carried record the setting alone counts (checks paused)
+
+    def label_off(entry: dict, why: str) -> bool:
+        """Takes the label off #N (`entry`) for `why`, and the approval label with it, as every removal does; a
+        write that fails is reported, and #N is undecided. Whether the label is off."""
+        number = int(entry["pr"])
+        try:
+            ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+            label_on[number] = False
+            out.append(f"#{number}: {p.label} removed ({why})")
+            if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
+                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
+        except GHError as exc:
+            undecided.add(number)
+            unlabelled.append(str(exc).splitlines()[0][:160])
+            out.append(f"#{number}: {p.label} on {repo} not removed ({str(exc).splitlines()[0][:160]})")
+        return not label_on[number]
+
+    def label_one(entry: dict) -> None:
+        """The label rule for one pull request of the slice under way (the rule above)."""
         number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
         labelled = p.label in entry.get("labels", [])
         label_on[number] = labelled
-        folders, why = plans[number]
+        # (a pull request whose folders all changed in their section tags only is filed no round; its label
+        # follows the rule of any head on its whole plan: an earlier head's acceptance carried to this one)
+        folders, why = plans_all[number] if number in tags_whole else plans[number]
         chore = bool(why) and not folders and p.chore_review
         if not head or not (labelled or folders or chore):
-            continue
+            return
         asked = layout_held.get(number, "")
         # A review that points out errors and waits for an answer (`errors_hold`): read here for a labelled
         # pull request, and below, before the label is added, for the others.
@@ -3179,15 +4137,17 @@ def sync_pr_reviews(ctx) -> list[str]:
                 ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed ({asked or errors})")
                 labelled = label_on[number] = False
-                if p.approval_label and p.approval_label in entry.get("labels", []):
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             except GHError as exc:
+                unlabelled.append(str(exc).splitlines()[0][:160])
                 out.append(f"#{number}: {p.label} on {repo} not removed ({str(exc).splitlines()[0][:160]})")
         mine = [j for j in reviews if pr_of(j) == number]
         if any(j.under_way(("claimed", "submitted")) and j.inputs.get("head") == head for j in mine):
-            # being finished: its lane labels, or a later run does. Its other folders get no review of a
-            # head that only moved (`unchanged_acceptance`): the review under way decides for its own.
+            # being finished: its lane labels, or a later run does (that run alone, with `label_waits_for_checks`).
+            # Its other folders get no review of a head that only moved (`unchanged_acceptance`): the review under
+            # way decides for its own.
             if folders and p.carry_unchanged:
                 source, known = unchanged_acceptance(ctx, repo, number, head, folders, mine, texts, p, threads,
                                                      batch, standing(number, author, labelled))
@@ -3197,13 +4157,24 @@ def sync_pr_reviews(ctx) -> list[str]:
             if known:
                 close_untaken(number, mine, head, still)
             undecided.add(number)
-            continue
+            # (`label_waits_for_checks`: whatever that review finds, it is still to come; the label is off, and an
+            # aggregate is told so, as for a round that is available)
+            if waits_on(entry) and (not labelled or label_off(entry, f"waits: {under_way(mine)}")):
+                undecided.discard(number)
+                held.add(number)
+            elif (not labelled and p.label_waits_for_checks and p.carry_accept and folders and settled_all(number)
+                  and carried_acceptance(ctx, repo, number, head, folders, mine, texts, p, threads, batch)[0]):
+                # (the checks paused: its acceptance rests on a carried record that counts without the label only
+                # with this setting, and this run cannot give the label back. Named in the run's line, so that the
+                # setting is not switched off before a run gives it back: docs/OPERATORS.md)
+                resting.add(number)
+            return
         accepted, reason = (folders_accepted(ctx, folders, mine, head, texts) if folders
                             else chore_accepted(ctx, repo, number, head, why, p, threads, batch) if chore
                             else (False, f"not reviewed: {why}" if why else "no roadmap folder to review"))
         if accepted and folders:
             accepted_at[number] = dict.fromkeys(folders, head)
-        carried_note = ""
+        carried_note = kept_line = ""       # (the line of a label that stays: said below, once nothing holds it back)
         if not accepted and folders and p.carry_accept and standing(number, author, labelled):
             source, lines = carried_acceptance(ctx, repo, number, head, folders, mine, texts, p, threads, batch)
             if source:
@@ -3213,7 +4184,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 carried_note = (f"the acceptance of {source[:7]} carries to {head[:7]}: {lines} lines of repairs "
                                 "inside the roadmap folders")
                 if labelled:
-                    out.append(f"#{number}: {p.label} kept ({carried_note}, no review filed)")
+                    kept_line = f"#{number}: {p.label} kept ({carried_note}, no review filed)"
         carried = False
         if not accepted and folders and set(folders) <= minor_settled(number, folders, mine, head):
             accepted, carried = True, True
@@ -3227,7 +4198,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 undecided.add(number)
                 out.append(f"#{number}: {p.label} not checked (the roadmap folders at {head[:7]} could not be "
                            "compared with those of an earlier head)")
-                continue
+                return
             if source:
                 accepted, unchanged[number] = True, source
                 accepted_at[number] = acceptance_sources(ctx, repo, number, source, folders, mine, texts, p, threads,
@@ -3245,14 +4216,14 @@ def sync_pr_reviews(ctx) -> list[str]:
                     # the note): say so on the pull request, once.
                     reordered[number] = (source, list(how["layout"]), how.get("kind", "order"))
                     line = note_layout(ctx, repo, number, source, head, how["layout"], threads, batch,
-                                       how.get("kind", "order"))
+                                       how.get("kind", "order"), bool(how.get("tags")))
                     if line:
                         out.append(line)
                 if labelled:
-                    out.append(f"#{number}: {p.label} kept (the roadmap folders at {head[:7]} are those of "
-                               f"{source[:7]}" + (layout_words(how.get("kind", "order"), how["layout"])
-                                                  if how.get("layout") else "")
-                               + ", whose acceptance stands: the head only moved, no review filed)")
+                    kept_line = (f"#{number}: {p.label} kept (the roadmap folders at {head[:7]} are those of "
+                                 f"{source[:7]}" + (layout_words(how.get("kind", "order"), how["layout"])
+                                                    if how.get("layout") else "")
+                                 + ", whose acceptance stands: the head only moved, no review filed)")
         if not accepted and folders and p.carry_unchanged_folders:
             still, known = kept_folders(number, folders, mine, head)
             if not known:
@@ -3260,7 +4231,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 undecided.add(number)
                 out.append(f"#{number}: {p.label} not checked (the roadmap folders at {head[:7]} could not be "
                            "compared with those their last reviews read)")
-                continue
+                return
             close_untaken(number, mine, head, still)
             if set(folders) <= set(still):
                 accepted = True
@@ -3268,12 +4239,36 @@ def sync_pr_reviews(ctx) -> list[str]:
                 by_folder.add(number)
                 carried_prs.add(number)
                 if labelled:
-                    out.append(f"#{number}: {p.label} kept (every roadmap folder at {head[:7]} holds the files "
-                               "its last review settled: no review filed)")
+                    kept_line = (f"#{number}: {p.label} kept (every roadmap folder at {head[:7]} holds the files "
+                                 "its last review settled: no review filed)")
         if accepted:
             accepted_prs.add(number)
         if accepted and not labelled and not asked and not checked:
             errors = errors_at(number, author)        # before the label goes on: a review may keep it off
+        # `label_waits_for_checks`: an accepted head whose label would be on waits while a round of it is under way
+        # or one of its folders is due a check of its text; its label comes off, or is not added. Said when it
+        # changes: the run that takes the label off, or, on a pull request without it, the run that files the first
+        # check of the wait (`file_check`; nothing of the wait on the board yet: no round of it under way, no check
+        # of its head's text). A run that files nothing for it says nothing.
+        wait, known = (waits_for(number, entry, mine) if accepted and folders and not asked and errors == ""
+                       and waits_on(entry) else ("", True))
+        if not known:
+            undecided.add(number)                     # nothing is known of its text this run: the label as it is
+            told.add(number)                          # (one line: no check of that text is filed either)
+            out.append(f"#{number}: {p.label} not checked (its title and description could not be read)")
+            return
+        if wait:
+            if not labelled or label_off(entry, f"waits: {wait}"):
+                held.add(number)
+            else:
+                stuck.add(number)                     # (a run whose token can take the label off files its checks)
+            if not labelled and not under_way(mine) and not any(
+                    j.inputs.get("text_check") and j.inputs.get("head") == head
+                    and board.SUPERSEDED_LABEL not in j.labels for j in mine):
+                wait_notes[number] = wait
+            return
+        if kept_line:
+            out.append(kept_line)
         try:
             if accepted and asked:
                 pass                                      # accepted, and waiting for the layout: no label yet
@@ -3301,65 +4296,15 @@ def sync_pr_reviews(ctx) -> list[str]:
                 ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 label_on[number] = False
                 out.append(f"#{number}: {p.label} removed ({reason})")
-                if p.approval_label and p.approval_label in entry.get("labels", []):
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     # no accepted head, so a human approval is not all it needs: `roadmaps
                     # dependency-labels`, which keeps this label, would take it off only at its next run
                     ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
         except GHError as exc:
             undecided.add(number)
+            unlabelled.append(str(exc).splitlines()[0][:160])
             out.append(f"#{number}: {p.label} on {repo} not {'added' if accepted else 'removed'} "
-                       f"({str(exc).splitlines()[0][:160]})")
-
-    # Aggregate pull requests (`[prreview] aggregate_prs`): the label is on exactly when every roadmap folder
-    # the aggregate adds holds the files a member holds at a head the AI review accepts, or, for a folder no
-    # other open pull request carries, the files a record of such an acceptance names (`aggregate_state`,
-    # `aggregate_note`); a review that points out errors on the aggregate itself keeps it off, as on any
-    # pull request.
-    base = cfg.roadmap.active_dir.strip("/")
-    settled = {n for n in accepted_prs if label_on.get(n)}
-    for entry in aggregates if p.label else []:
-        number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
-        folders = review_plan(entry, cfg, on_main)[0]
-        if not head or not folders:
-            continue
-        labelled = p.label in entry.get("labels", [])
-        path_of = {folder: f"{base}/{str(folder).strip('/')}" for folder in folders}
-        members = {folder: [(int(e["pr"]), e.get("head", "")) for e in listed
-                            if e.get("head") and folder in plans[int(e["pr"])][0]] for folder in folders}
-        ids = prbatch.tree_ids(ctx.gh, repo, [(head, path_of[f]) for f in folders]
-                               + [(h, path_of[f]) for f in folders for _n, h in members[f]], batch)
-        events = events_of(number)
-        recorded = aggregate_recorded(events, layout_trusted(cfg))
-        state, note = aggregate_state(head, folders, path_of, members, ids, settled, undecided, recorded)
-        errors = errors_at(number, author) if state else ""
-        # Accepted: the record of the folders' files is kept current, so that the acceptance outlives the members.
-        mine = {str(folder): ids.get((head, path_of[folder])) for folder in folders}
-        if state and errors == "" and events is not None and any(
-                not oid or oid not in recorded.get(folder, ()) for folder, oid in mine.items()) and all(mine.values()):
-            try:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": aggregate_note(head, mine)})
-                out.append(f"#{number}: acceptance recorded for {len(mine)} roadmap folder"
-                           f"{'s' if len(mine) != 1 else ''} at {head[:7]} (aggregate)")
-            except GHError as exc:
-                out.append(f"#{number}: acceptance record not posted ({str(exc).splitlines()[0][:160]})")
-        try:
-            if state is None or (state and errors is None):
-                out.append(f"#{number}: {p.label} not checked (aggregate: "
-                           + (note if state is None else "its reviews and comments could not be read") + ")")
-            elif state and not errors and not labelled:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
-                out.append(f"#{number}: {p.label} added (aggregate: {note})")
-            elif labelled and (not state or errors):
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
-                out.append(f"#{number}: {p.label} removed (aggregate: {errors or note})")
-                if p.approval_label and p.approval_label in entry.get("labels", []):
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
-                    out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
-            elif state and errors:
-                out.append(f"#{number}: {p.label} not added (aggregate: {errors})")
-        except GHError as exc:
-            out.append(f"#{number}: {p.label} on {repo} not {'added' if state else 'removed'} "
                        f"({str(exc).splitlines()[0][:160]})")
 
     made, waiting = 0, 0
@@ -3372,7 +4317,8 @@ def sync_pr_reviews(ctx) -> list[str]:
         if not p.carry_unchanged_folders or p.pre_passes <= 0:
             return set()
         if number not in passed:
-            passed[number] = passed_folders(ctx, repo, head, folders, mine, texts, batch)
+            passed[number] = passed_folders(ctx, repo, head, folders, mine, texts, batch,
+                                            layout_check if p.tags_only else None)
         return passed[number]
 
     def file_round(number: int, entry: dict, folder: str, ours: list[Job], mine: list[Job], extra: dict,
@@ -3386,8 +4332,10 @@ def sync_pr_reviews(ctx) -> list[str]:
         head, author = entry.get("head", ""), entry.get("author", "")
         leaf = folder.rsplit("/", 1)[-1]
         inputs = {"pr": number, "head": head, "owner": author, "name": leaf, "folder": folder}
-        if len(plans[number][0]) > 1:
-            inputs["roadmaps"] = list(plans[number][0])
+        if len(plans_all[number][0]) > 1:
+            inputs["roadmaps"] = list(plans_all[number][0])     # every folder, those changed in their tags alone too
+        if number in tags_part:
+            inputs["tags_only"] = list(tags_part[number])
         inputs.update(rereview_inputs(ours))
         if dispute:
             inputs.update({"rereview": False, "dispute_rereview": True})
@@ -3419,9 +4367,14 @@ def sync_pr_reviews(ctx) -> list[str]:
                 inputs["not_worker"] = worker
         job = board.new_job(board.make_id("prreview", leaf, next_review_round(reviews, leaf)), inputs=inputs,
                             **pinned)
+        if last_filed is not None:
+            last_filed[leaf] = None      # (a creation that does not answer counts as made when the lock is given up)
         issue = ctx.board.create(job)
+        if last_filed is not None:
+            last_filed[leaf] = time.monotonic()
         job.number, job.state = issue, "available"
         reviews.append(job)
+        filed.append(job)
         mine.append(job)
         made += 1
         if stage == "pre" and not note:
@@ -3432,38 +4385,64 @@ def sync_pr_reviews(ctx) -> list[str]:
             out.append(f"#{number}: {job.id} created{note}")
         return True
 
-    for entry in listed:
+    def files_rounds(entry: dict) -> dict:
+        """The roadmap folders `file_for` may file rounds for, by its conditions on the pull request (the
+        order of the pass, `pass_order`): none for a chore, a pull request whose folders changed in their
+        tags only, an author `[prreview] authors` and `skip_authors` leave out, a human approval, one of
+        `operator_prs`, or one a gate round of which is open."""
+        number = int(entry["pr"])
+        folders, why = plans[number]
+        if (why or number in tags_whole or not entry.get("head") or not author_reviewed(p, entry.get("author", ""))
+                or entry.get("approved") or number in p.operator_prs
+                or any(pr_of(g) == number and g.state in OPEN_ROUND for g in gate_rounds)):
+            return {}
+        return folders
+
+    def file_for(entry: dict) -> None:
+        """The rounds of one pull request of the slice under way, one roadmap folder after another, at most
+        `per_run` in the run (the rule above)."""
+        nonlocal waiting
         number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
         settled = number in accepted_prs or p.label in entry.get("labels", [])     # an accepted head: no dispute
         folders, why = plans[number]
         if why:
             out.append(f"#{number}: not reviewed ({why})")
-            continue
+            return
+        if number in tags_whole:
+            n = tags_whole[number]
+            out.append(f"#{number}: tags only: {n} roadmap folder{'s' if n != 1 else ''}")
+            return
+        if number in tags_part:
+            out.append(f"#{number}: not reviewed (tags only): " + ", ".join(tags_part[number]))
         if not folders or not author_reviewed(p, author) or not head:
-            continue
+            return
         if entry.get("approved"):
             # A human has approved this head. A round that ends in a repair pushes to the branch, and
             # the content repository dismisses an approval on any push (2026-11-15: seventeen pull
             # requests were approved in forty minutes while checks of their text were queued).
             out.append(f"#{number}: no round filed: a human approval stands at {head[:7]}")
-            continue
+            return
         if number in p.operator_prs:
             out.append(f"#{number}: rounds filed by the operator (prreview.operator_prs)")
-            continue
+            return
         if any(pr_of(g) == number and g.state in OPEN_ROUND for g in gate_rounds):
-            continue
+            return
         mine = [j for j in reviews if pr_of(j) == number]
-        if number in accepted_at and p.text_per_run and not any(j.under_way(OPEN_ROUND) for j in mine):
+        if number in stuck:
+            # (filed while the label is on, the checks would run beside both labels until a run that can label)
+            out.append(f"#{number}: no check of its text filed ({p.label} could not be taken off; left to a run "
+                       "that can)")
+        elif number in accepted_at and p.text_per_run and not any(j.under_way(OPEN_ROUND) for j in mine):
             # An accepted pull request: its text may not be what the reviews of its folders read.
             text_due.append((number, entry, accepted_at[number], mine))
         if number in carried_prs:
-            continue             # small repairs on an accepted head: the acceptance carries, no round
+            return             # small repairs on an accepted head: the acceptance carries, no round
         # (an accepted head needs no comparison: its folders are reviewed there, or settled by P3-only repairs)
         still, known = ({}, True) if number in accepted_prs else kept_folders(number, folders, mine, head)
         if not known:
             out.append(f"#{number}: no review filed (the roadmap folders at {head[:7]} could not be compared "
                        "with those their last reviews read)")
-            continue
+            return
         for folder in folders:
             ours = [j for j in mine if board.prreview_folder(j) == folder]
             if any(j.under_way(OPEN_ROUND) for j in ours):
@@ -3474,7 +4453,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 continue         # settled at an earlier head, and the folder holds the files it held there
             same = [j for j in ours if j.inputs.get("head") == head]
             dispute = text_round = False
-            moved = ""
+            moved_text = ""
             if same and settled:
                 continue
             read_here = finished_reviews(same, head)
@@ -3499,7 +4478,7 @@ def sync_pr_reviews(ctx) -> list[str]:
                 # 2026-11-17: whatever the records say, a title or description that is not the one the head's
                 # latest review read (and did not accept) gets a round of the same kind (`text_moved`): an
                 # author outside the pool leaves no record. `TEXT_ROUNDS` of them at one head, counted from its
-                # latest check, and then the head is settled until it moves.
+                # latest check, and then the head is settled until it moves. (`rounds_due` follows this rule.)
                 checks = [j for j in same if j.inputs.get("text_check")]
                 if checks:
                     since = round_key(max(checks, key=round_key))
@@ -3522,28 +4501,188 @@ def sync_pr_reviews(ctx) -> list[str]:
                 if not pending:
                     # (the texts are read only for a head whose unaccepting review recorded the text it read)
                     if rounds < TEXT_ROUNDS and verdict and verdict.get("status") != "accepted" and verdict.get("text"):
-                        moved = text_moved(same, verdict, pull_text(number))
-                    if not moved:
+                        moved_text = text_moved(same, verdict, pull_text(number))
+                    if not moved_text:
                         if twice:
                             at_rest(out, number, folder, head, same, verdict)
                         continue
-                dispute, text_round = pending and not twice, twice or bool(moved)
+                dispute, text_round = pending and not twice, twice or bool(moved_text)
             if made >= p.per_run:
                 waiting += 1
                 continue
-            extra = {"text_rereview": True, **({"text_digest": moved} if moved else {})} if text_round else {}
+            extra = {"text_rereview": True, **({"text_digest": moved_text} if moved_text else {})} if text_round else {}
             file_round(number, entry, folder, ours, mine, extra, dispute,
                        answered=max(same, key=round_key).id if same and (dispute or text_round) else "",
                        final=after_pass)
+
+    # The rounds an earlier pass set done as superseded but could not close (`supersede`): each is read by its
+    # number first (a listing may still show one closed a moment ago as open), and closed only while it is open,
+    # `state:done` and `superseded`.
+    for job in [j for j in reviews if j.state == "done" and not j.closed and board.SUPERSEDED_LABEL in j.labels
+                and pr_of(j) not in served and (not only or pr_of(j) == only)]:
+        try:
+            issue = ctx.board.issue(job.number)
+            carried = [label["name"] for label in issue.get("labels", [])]
+            if (issue.get("state") != "open" or board.SUPERSEDED_LABEL not in carried
+                    or board.state_labels(carried) != ["done"]):
+                job.closed = job.closed or issue.get("state") == "closed"
+                continue
+            ctx.board.close(job, "Set done as superseded by an earlier run; closed by the board.",
+                            board.SUPERSEDED_LABEL)
+        except GHError as exc:
+            out.append(f"#{pr_of(job)}: {job.id} set done, not closed ({str(exc).splitlines()[0][:160]})")
+            continue
+        out.append(f"#{pr_of(job)}: {job.id} closed (set done as superseded by an earlier run)")
+
+    # The untaken rounds of the pull requests the listing does not show (closed, or touching no roadmap
+    # folder), ahead of the slices: a pass cut off in a slice has closed them.
+    gone = [j for j in reviews if j.state == "available" and pr_of(j) not in live and pr_of(j) not in served
+            and (not only or pr_of(j) == only)]
+    unlisted = prbatch.PullReader(ctx.gh, repo, {pr_of(j) for j in gone}, batch)
+    for job in gone:
+        number = pr_of(job)
+        try:
+            data = unlisted.pull(number)
+        except GHError as exc:
+            out.append(f"#{number}: {job.id} not checked ({str(exc).splitlines()[0][:160]})")
+            continue
+        head, state = (data.get("head") or {}).get("sha", ""), data.get("state") or "?"
+        if state != "open":
+            note = f"Closed: #{number} is closed"
+        elif head != job.inputs.get("head"):
+            note = f"Superseded: #{number} is at {head[:7]}"
+        else:
+            continue
+        try:
+            closed = supersede(ctx, job, note)
+        except GHError as exc:              # (one round that cannot be closed holds up no other, nor the slices)
+            out.append(f"#{number}: {job.id} " + ("set done, not closed" if job.state == "done" else "not checked")
+                       + f" ({str(exc).splitlines()[0][:160]})")
+            continue
+        if closed:
+            out.append(f"#{number}: {job.id} superseded")
+
+    # The slices of the pass, the pull requests whose rounds are due first (`pass_order`).
+    order = pass_order(ctx, listed, {int(e["pr"]): files_rounds(e) for e in listed}, reviews, texts)
+    for part in prbatch.chunks(order, batch if batch > 0 else PASS_SLICE):
+        serve()
+        part = [e for e in part if int(e["pr"]) not in served]
+        if not part:
+            continue
+        readers[:] = [prbatch.PullReader(ctx.gh, repo, [int(e["pr"]) for e in part], batch)]
+        threads.update({number: got.comments for number, got in readers[-1].found.items()})    # read with them
+        part = [e for e in part if unmoved(e)]
+        for entry in part:
+            close_moved(entry)
+        for entry in part:
+            label_one(entry)
+        for entry in part:
+            file_for(entry)
+    serve(force=True)
+    # The pull requests decided by a later read than this pass's, or left to the next run: their labels are
+    # not what this pass decided, so an aggregate of theirs is not told.
+    left = served | moved
+    undecided.update(left)
+    accepted_prs.difference_update(left)
+
+    # Aggregate pull requests (`[prreview] aggregate_prs`): the label is on exactly when every roadmap folder
+    # the aggregate adds holds the files a member holds at a head the AI review accepts, or, for a folder no
+    # other open pull request carries, the files a record of such an acceptance names (`aggregate_state`,
+    # `aggregate_note`); a review that points out errors on the aggregate itself keeps it off, as on any
+    # pull request.
+    base = cfg.roadmap.active_dir.strip("/")
+    settled = {n for n in accepted_prs if label_on.get(n)}
+    # A member's folder that left its plan as changed in its section tags only settles an aggregate only when
+    # the member's last finished review of it accepted (or the member's acceptance covers it): no aggregate
+    # gets a label or a record of acceptance that no review stands behind.
+    unreviewed: dict[int, set[str]] = {}
+    for number, tagged in (tags_found.items() if aggregates and p.label else ()):
+        for folder in sorted(set(tagged) - set(accepted_at.get(number, {}))):
+            done = [j for j in reviews if pr_of(j) == number and board.prreview_folder(j) == folder
+                    and j.state == "done" and board.SUPERSEDED_LABEL not in j.labels and j.inputs.get("head")]
+            last = max(done, key=round_key) if done else None
+            verdict = latest_verdict(ctx, [last], str(last.inputs["head"]), texts) if last else None
+            if not verdict or verdict.get("status") != "accepted":
+                unreviewed.setdefault(number, set()).add(folder)
+    if aggregates and p.label:
+        readers[:] = [prbatch.PullReader(ctx.gh, repo, [int(e["pr"]) for e in aggregates if e.get("head")], batch)]
+    for entry in aggregates if p.label else []:
+        number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
+        folders = review_plan(entry, cfg, on_main)[0]
+        if not head or not folders or not unmoved(entry):
+            continue
+        labelled = p.label in entry.get("labels", [])
+        path_of = {folder: f"{base}/{str(folder).strip('/')}" for folder in folders}
+        members = {folder: [(int(e["pr"]), e.get("head", "")) for e in listed
+                            if e.get("head") and folder in plans_all[int(e["pr"])][0]] for folder in folders}
+        ids = prbatch.tree_ids(ctx.gh, repo, [(head, path_of[f]) for f in folders]
+                               + [(h, path_of[f]) for f in folders for _n, h in members[f]], batch)
+        events = events_of(number)
+        recorded = aggregate_recorded(events, layout_trusted(cfg))
+        state, note = aggregate_state(head, folders, path_of, members, ids, settled, undecided, recorded,
+                                      unreviewed, held)
+        errors = errors_at(number, author) if state else ""
+        # Accepted: the record of the folders' files is kept current, so that the acceptance outlives the members.
+        mine = {str(folder): ids.get((head, path_of[folder])) for folder in folders}
+        if state and errors == "" and events is not None and any(
+                not oid or oid not in recorded.get(folder, ()) for folder, oid in mine.items()) and all(mine.values()):
+            try:
+                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": aggregate_note(head, mine)})
+                out.append(f"#{number}: acceptance recorded for {len(mine)} roadmap folder"
+                           f"{'s' if len(mine) != 1 else ''} at {head[:7]} (aggregate)")
+            except GHError as exc:
+                out.append(f"#{number}: acceptance record not posted ({str(exc).splitlines()[0][:160]})")
+        try:
+            if state is None or (state and errors is None):
+                out.append(f"#{number}: {p.label} not checked (aggregate: "
+                           + (note if state is None else "its reviews and comments could not be read") + ")")
+            elif state and not errors and not labelled:
+                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
+                out.append(f"#{number}: {p.label} added (aggregate: {note})")
+            elif labelled and (not state or errors):
+                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                out.append(f"#{number}: {p.label} removed (aggregate: {errors or note})")
+                if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
+                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
+            elif state and errors:
+                out.append(f"#{number}: {p.label} not added (aggregate: {errors})")
+        except GHError as exc:
+            out.append(f"#{number}: {p.label} on {repo} not {'added' if state else 'removed'} "
+                       f"({str(exc).splitlines()[0][:160]})")
+
     if waiting:
         out.append(f"{waiting} review job(s) wait ([prreview] per_run = {p.per_run})")
-    if text_due and p.text_per_run:
-        file_text_checks(ctx, listed, text_due, texts, file_round, lambda: made, out, pr_texts)
-    for number in sorted({pr_of(j) for j in available if j.id in kept_rounds and j.state == "available"}):
-        count = sum(1 for j in available if j.id in kept_rounds and j.state == "available" and pr_of(j) == number)
+    due = [d for d in text_due if d[0] not in left]
+    if due and text_room(p, made) > 0:
+        # Read again, in one batch: one whose head moved since its slice was read gets no check of the text for
+        # the head it left.
+        fresh = prbatch.PullReader(ctx.gh, repo, [d[0] for d in due], batch)
+        due = [d for d in due if still_at(fresh, d[0], d[1].get("head", ""))]
+
+    def file_check(number: int, entry: dict, folder: str, ours: list[Job], mine: list[Job], extra: dict, **kw) -> bool:
+        """`file_round` for a check of the text; the first one filed for a pull request whose label waits, with
+        nothing of the wait on the board before, says what the label waits for (`wait_notes`)."""
+        filed_it = file_round(number, entry, folder, ours, mine, extra, **kw)
+        if filed_it and number in wait_notes:
+            out.append(f"#{number}: {p.label} waits ({wait_notes.pop(number)})")
+        return filed_it
+
+    if due and p.text_per_run:
+        file_text_checks(ctx, listed, due, texts, file_check, lambda: made, out, pr_texts, told)
+    named = (held | resting) - left
+    if named:
+        # (one line a run, as for the rounds that wait for `per_run`: a wait for a round under way alone, or for
+        # checks put off, has no line of its own; and while the checks are paused, the pull requests whose label
+        # a run cannot give back yet)
+        out.append(f"{len(named)} pull request(s) without {p.label} wait for their review rounds: "
+                   + ", ".join(f"#{n}" for n in sorted(named)))
+    kept_here = [j for j in available if j.id in kept_rounds and j.state == "available" and pr_of(j) not in left]
+    for number in sorted({pr_of(j) for j in kept_here}):
+        count = sum(1 for j in kept_here if pr_of(j) == number)
         out.append(f"#{number}: {count} review{'s' if count != 1 else ''} nobody took kept at "
                    f"{live[number]['head'][:7]} (the folder holds the files of the head the job names)")
-    return out
+    return reviews, filed, unlabelled, set(moved)
 
 
 def dependency_depths(listed: list[dict], bodies: dict[int, dict | None], label: str) -> dict[int, int]:
@@ -3579,7 +4718,36 @@ def dependency_depths(listed: list[dict], bodies: dict[int, dict | None], label:
     return depth
 
 
-def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict) -> tuple[bool, str]:
+def own_rewrites(ctx, jobs: list[Job], texts: dict) -> dict[str, set[str]]:
+    """The writes of a pull request's title and description that its own checks of the text made, among
+    `jobs` (its PRREVIEW jobs): the digest of the text a write replaced -> the digests of the texts such
+    writes left (`rewrote` of a check's verdict, `summary.text_digest`). A check that accepts the text and
+    applies its own small corrections to the description records its write (`PRReviewLane.close_round`);
+    no other writer leaves such a record, so an edit by an author or by anyone else is never one."""
+    out: dict[str, set[str]] = {}
+    for job in jobs:
+        if not job.inputs.get("text_check"):
+            continue
+        wrote = (prreview_verdicts(ctx, job.name, [job], "", texts).get(job.id) or {}).get("rewrote")
+        if isinstance(wrote, dict) and wrote.get("from") and wrote.get("to"):
+            out.setdefault(str(wrote["from"]), set()).add(str(wrote["to"]))
+    return out
+
+
+def rewritten(start: str, rewrites: dict[str, set[str]]) -> set[str]:
+    """The texts the pull request's own writes (`own_rewrites`) lead to from the text whose digest is
+    `start`, one after another, `start` included."""
+    seen, todo = {start}, [start]
+    while todo:
+        for after in rewrites.get(todo.pop(), ()):
+            if after not in seen:
+                seen.add(after)
+                todo.append(after)
+    return seen
+
+
+def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict,
+              rewrites: dict[str, set[str]] | None = None) -> tuple[bool, str]:
     """(whether a review of one roadmap folder read the pull request's text whose digest is `digest`, the
     digest the latest review read). `ours` are the folder's PRREVIEW jobs, `head` the pull request's
     current head and `at` the head reviewed for the folder (`head`, or the earlier head an acceptance
@@ -3590,53 +4758,87 @@ def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict
     round started), whatever the round was filed for. When that verdict records none and the review
     is a check of the text filed for `digest`, it finished on a worker of an older build, which records
     none: it counts as having read that text, so that it is not filed again on every run. An older
-    check never overrides a newer verdict's digest."""
+    check never overrides a newer verdict's digest. A text the pull request's own checks of the text
+    wrote over the text read, one write after another (`rewrites`, from `own_rewrites`), counts as read
+    too: the check that wrote it read the whole text, and nothing but those writes changed it since."""
     found = [latest_reviewed(ctx, [j for j in ours if j.inputs.get("head") == h], h, texts)
              for h in dict.fromkeys((head, at))]
     found = [(j, v) for j, v in found if v is not None]
     job, verdict = max(found, key=lambda x: round_key(x[0]), default=(None, None))
     reviewed = str((verdict or {}).get("text") or "")
     if reviewed:
-        return reviewed == digest, reviewed
-    return bool(job and job.inputs.get("text_check") and job.inputs.get("text_digest") == digest), ""
+        return digest in rewritten(reviewed, rewrites or {}), reviewed
+    checked = str(job.inputs.get("text_digest") or "") if job and job.inputs.get("text_check") else ""
+    return bool(checked) and digest in rewritten(checked, rewrites or {}), ""
+
+
+def text_room(p, made: int) -> int:
+    """How many checks of the text a run may still file once it has filed `made` other rounds (`p`: `[prreview]`):
+    at most `text_per_run`, within what `per_run` leaves; with `label_waits_for_checks`, at least one while
+    `text_per_run` and `per_run` are above 0, beyond `per_run` if need be, so that the checks a label waits for
+    are not put off for as long as other rounds fill `per_run`."""
+    room = min(p.text_per_run, p.per_run - made)
+    return max(room, 1) if p.label_waits_for_checks and min(p.text_per_run, p.per_run) > 0 else room
+
+
+def checks_due(ctx, head: str, heads: dict[str, str], mine: list[Job], got: dict, texts: dict
+               ) -> list[tuple[str, str, str]]:
+    """(folder, the digest of the text, why) for each roadmap folder of an accepted pull request that is due a
+    check of its title and description (`file_text_checks`): no review of it read the text `got`
+    ({title, body}) (`text_read`, against the head reviewed for it in `heads`, with the pull request's own
+    rewrites, `own_rewrites`). `mine`: its PRREVIEW jobs; `head`: its current head."""
+    digest = summary.text_digest(got["title"], got["body"])
+    rewrites = own_rewrites(ctx, mine, texts)
+    due = []
+    for folder, at in heads.items():
+        read, reviewed = text_read(ctx, [j for j in mine if board.prreview_folder(j) == folder], at, head,
+                                   digest, texts, rewrites)
+        if not read:
+            due.append((folder, digest, "changed since its review" if reviewed else "its review did not record it"))
+    return due
 
 
 def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round, made, out: list[str],
-                     read: dict[int, dict | None] | None = None) -> None:
+                     read: dict[int, dict | None] | None = None, told: set[int] = frozenset()) -> None:
     """The check rounds of accepted pull requests' title and description (`[prreview] text_per_run`),
-    filed by `sync_pr_reviews` after its other rounds, within `[prreview] per_run`.
+    filed by `sync_pr_reviews` after its other rounds, within `[prreview] per_run` (`text_room`: with
+    `label_waits_for_checks`, at least one a run whatever the other rounds took). `told`: the pull requests
+    whose unreadable text the label rule has already reported in this run (one line for the two).
 
     `due` holds the pull requests an AI review accepts, by any of `sync_pr_reviews`'s routes, with no
     round under way: (number, listing entry, {roadmap folder: the head reviewed for it}, PRREVIEW
     jobs). Their titles and descriptions are read in batches (`prbatch.pull_texts`). A review reads
     the text against its own folder's change only, so each folder is checked on its own: a folder is
     due when no review of it read the current text (`text_read`, `summary.text_digest`), because the
-    text changed since or the review predates the record. A due folder gets one incremental round
-    (`text_check`, with the digest as `text_digest`). The folders due are taken least deep in the
+    text changed since or the review predates the record. A change the pull request's own checks of the
+    text made (`own_rewrites`: a check that accepted the text and applied its small corrections to the
+    description) counts as read for every folder whose review read the text it replaced: else one
+    folder's correction makes every other folder due, and their corrections make it due again. A change
+    by anyone else is read by no review yet. A due folder gets one incremental round
+    (`text_check`, with the digest as `text_digest`). With `[prreview] label_waits_for_checks` a pull
+    request with a folder due (`checks_due`, the test made here, which the label rule of `sync_pr_reviews`
+    makes too) does not carry `[prreview] label`, nor while its checks are under way: the label goes on
+    once the last of them accepts, with no further round. The folders due are taken least deep in the
     dependency graph first (`dependency_depths`: a pull request that waits for nothing, then one
     waiting only for those, and so on), then `awaiting-review` before the rest, non-drafts before
     drafts, oldest first, the folders of one pull request together, so that the pull requests
     closest to merging have their text checked first. The worker whose reply answered the folder's
     latest review at this head may not take its check (`file_round`'s `answered`)."""
     cfg, p = ctx.cfg, ctx.cfg.prreview
-    room = min(p.text_per_run, p.per_run - made())
+    room = text_room(p, made())
     if room <= 0:
         return
     bodies = read or prbatch.pull_texts(ctx.gh, cfg.repositories.content, [int(e["pr"]) for e in listed],
                                         cfg.board.graphql_batch)
     ready = []
     for number, entry, heads, mine in due:
-        got, head = bodies.get(number), entry.get("head", "")
+        got = bodies.get(number)
         if got is None:
-            out.append(f"#{number}: text not checked (its title and description could not be read)")
+            if number not in told:            # (`told`: the label rule has said so for this run)
+                out.append(f"#{number}: text not checked (its title and description could not be read)")
             continue
-        digest = summary.text_digest(got["title"], got["body"])
-        for folder, at in heads.items():
-            read, reviewed = text_read(ctx, [j for j in mine if board.prreview_folder(j) == folder], at, head,
-                                       digest, texts)
-            if not read:
-                ready.append((number, entry, folder, digest, mine,
-                              "changed since its review" if reviewed else "its review did not record it"))
+        ready += [(number, entry, folder, digest, mine, why)
+                  for folder, digest, why in checks_due(ctx, entry.get("head", ""), heads, mine, got, texts)]
     if not ready:
         return
     depths = dependency_depths(listed, bodies, p.dependency_label)

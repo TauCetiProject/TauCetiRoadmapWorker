@@ -34,6 +34,13 @@ dropped when the cache is opened. Whatever goes wrong with the file (it cannot b
 process holds its lock longer than `CACHE_TIMEOUT` seconds, it is corrupt, the disk is full) leaves the
 read or write concerned to GitHub: the cache never raises and never changes an answer. Without a
 `use_cache` call there is no cache, and nothing is written.
+
+`merge_bases` reads the merge base of a head with the base branch (REST, one comparison per head) and
+keeps it in the same cache under the head's sha. It is not strictly immutable: it moves when the
+branch takes part of the head (a commit of it merged by another pull request). A cached one is then
+older than the true one; a comparison against it usually sees more change (the commits the branch
+took), and can see less (a commit the branch took that the head later reverts). The one caller,
+`intake.tags_only_folders`, asks for it only to exempt a README whose change is anchors alone.
 """
 
 from __future__ import annotations
@@ -136,9 +143,9 @@ def from_node(node: dict) -> PullData:
     return PullData(pull, reviews, comments, sorted(inline, key=lambda c: c["id"] or 0))
 
 
-def rest(gh, repo: str, number: int) -> PullData:
-    """The four REST reads of one pull request."""
-    return PullData(gh.api(f"repos/{repo}/pulls/{number}") or {},
+def rest(gh, repo: str, number: int, pull: dict | None = None) -> PullData:
+    """The four REST reads of one pull request (three when `pull`, its `pulls/N` read already, is given)."""
+    return PullData(pull if pull is not None else gh.api(f"repos/{repo}/pulls/{number}") or {},
                     gh.api(f"repos/{repo}/pulls/{number}/reviews?per_page=100", paginate=True) or [],
                     gh.api(f"repos/{repo}/issues/{number}/comments?per_page=100", paginate=True) or [],
                     gh.api(f"repos/{repo}/pulls/{number}/comments?per_page=100", paginate=True) or [])
@@ -151,10 +158,14 @@ def chunks(items: list, size: int) -> list[list]:
 class PullReader:
     """The pull requests `numbers` of `repo`, read `batch` at a time by GraphQL when it is created (0:
     none), and the rest by REST when asked for (`get`): those with more than a page of anything, and
-    those of a batch whose query failed. `queries` and `rest_reads` count what it did."""
+    those of a batch whose query failed. `queries` and `rest_reads` count what it did. `heads`: the
+    pull request alone (`PullData.pull`: head, state, labels) of every node a query returned with all
+    its labels, complete or not, and of each pull request `current` read by REST."""
 
     def __init__(self, gh, repo: str, numbers, batch: int):
         self.gh, self.repo, self.found, self.queries, self.rest_reads = gh, repo, {}, 0, 0
+        self.heads: dict[int, dict] = {}
+        self.by_rest: set[int] = set()        # the pull requests of `heads` read by REST (`pulls/N`)
         wanted = sorted({int(n) for n in numbers})
         if batch <= 0 or not wanted or not hasattr(gh, "graphql"):
             return
@@ -168,15 +179,35 @@ class PullReader:
             nodes = (data or {}).get("repository") or {}
             for n in chunk:
                 node = nodes.get(f"p{n}")
-                if node and complete(node):
-                    self.found[n] = from_node(node)
+                if not isinstance(node, dict) or not node:
+                    continue
+                got = from_node(node)
+                if not _more(node.get("labels")):
+                    self.heads[n] = got.pull
+                if complete(node):
+                    self.found[n] = got
+
+    def current(self, number: int) -> dict:
+        """The pull request alone, as `pulls/N` gives its head, state and labels, read after this reader
+        was created: the batch's node, complete or not, when it gave every label; else one REST read
+        (`pulls/N`), which `get` then uses. Raises `GHError` when REST does not answer."""
+        number = int(number)
+        if number in self.found:
+            return self.found[number].pull
+        if number not in self.heads:
+            self.rest_reads += 1
+            self.heads[number] = self.gh.api(f"repos/{self.repo}/pulls/{number}") or {}
+            self.by_rest.add(number)
+        return self.heads[number]
 
     def get(self, number: int) -> PullData:
-        """Everything of the pull request: the batch's, else its four REST reads."""
+        """Everything of the pull request: the batch's, else its four REST reads (three when `current`
+        read `pulls/N` already)."""
         number = int(number)
         if number not in self.found:
-            self.rest_reads += 1
-            self.found[number] = rest(self.gh, self.repo, number)
+            if number not in self.by_rest:
+                self.rest_reads += 1
+            self.found[number] = rest(self.gh, self.repo, number, self.heads[number] if number in self.by_rest else None)
         return self.found[number]
 
     def pull(self, number: int) -> dict:
@@ -501,3 +532,22 @@ def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> dict
                 continue
     _keep("blob_text", repo, out, [pair for pair in pending if pair not in failed])
     return out
+
+
+def merge_bases(gh, repo: str, branch: str, heads) -> dict[str, str]:
+    """head -> the merge base of `branch` and that head, read by REST (`compare/<branch>...<head>`, one
+    request each) and kept in the object cache (kind `merge_base`, the branch as the path); a head
+    GitHub gave no merge base for is left out (nothing is known about it)."""
+    out: dict = {}
+    read = []
+    for head, path in _cached("merge_base", repo, [(str(h), branch) for h in heads if h], out):
+        try:
+            compared = gh.api(f"repos/{repo}/compare/{branch}...{head}") or {}
+        except GHError:
+            continue
+        sha = (compared.get("merge_base_commit") or {}).get("sha") if isinstance(compared, dict) else None
+        if isinstance(sha, str) and sha:
+            out[(head, path)] = sha
+            read.append((head, path))
+    _keep("merge_base", repo, out, read)          # (only what was read: a cached row is not written again)
+    return {head: sha for (head, _path), sha in out.items()}

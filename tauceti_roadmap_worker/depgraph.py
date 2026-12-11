@@ -40,6 +40,8 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from . import sectiontags
+
 EXCL = re.compile(
     r"consumed by|consumer|(?i:downstream)|\bNo\b[^.]{0,80}\binput\b|not an input|not a prerequisite|supplies to|"
     r"exports? to|\b(?:It|it|This|this|this result|which|that|section|layer|roadmap) supplies\b|supplies [A-Z][a-z]+[A-Z]|"
@@ -55,6 +57,21 @@ NAME = re.compile(r"\b([A-Z][A-Za-z0-9]+(?:PartII|PartIII|PartIV)?)\b")
 LIBRARY_ROOTS = frozenset({"TauCeti", "Mathlib", "Batteries", "Std", "Lean", "Aesop", "Qq", "Plausible"})
 PATH_BEFORE = re.compile(r"[\w./]+$")
 HEADING = re.compile(r"(#{1,6})(?:\s|$)")
+# A line that says it names suppliers (`_units`).
+SUPPLY_LINE = re.compile(r"\*Needs:\*|^\s*Needs:|Supplied by|\| *Supplied|supplies|supplier"
+                         r"|prerequisites? (?:are|is|:)")
+
+
+def _path_before(text: str, end: int) -> str:
+    """What `PATH_BEFORE` finds in `text[:end]` ('' when nothing): the word characters, dots and slashes that
+    end there (or before a newline that ends it, where `$` also matches), read backwards from `end` rather
+    than searched for from the start of the text at every name."""
+    if end and text[end - 1] == "\n":
+        end -= 1
+    start = end
+    while start and (text[start - 1].isalnum() or text[start - 1] in "_./"):
+        start -= 1
+    return text[start:end]
 
 
 def cited_names(unit: str) -> set[str]:
@@ -66,8 +83,8 @@ def cited_names(unit: str) -> set[str]:
     for m in NAME.finditer(unit):
         if unit.startswith(".lean", m.end()):
             continue
-        before = PATH_BEFORE.search(unit[:m.start()])
-        if before and re.split(r"[./]", before.group(0).lstrip("./"), maxsplit=1)[0] in LIBRARY_ROOTS:
+        before = _path_before(unit, m.start())
+        if before and re.split(r"[./]", before.lstrip("./"), maxsplit=1)[0] in LIBRARY_ROOTS:
             continue
         out.add(m.group(1))
     return out
@@ -123,9 +140,10 @@ def declared_consumers(text: str, name: str = "") -> set[str]:
             m = LISTED.match(line)
             if m:
                 found.add(m.group(1) or m.group(2))
-        found.update(CONSUMES.findall(line))
-        for group in CONSUMED_BY.findall(line):
-            found.update(NAME.findall(group))
+        if "consume" in line:                     # what CONSUMES and CONSUMED_BY match has it
+            found.update(CONSUMES.findall(line))
+            for group in CONSUMED_BY.findall(line):
+                found.update(NAME.findall(group))
     return found - {name}
 
 
@@ -178,8 +196,9 @@ def _units(text: str, name: str = ""):
                         yield start, sent, False
                 buf = []
             continue
-        if re.search(r"\*Needs:\*|^\s*Needs:|Supplied by|\| *Supplied|supplies|supplier|prerequisites? (?:are|is|:)", line) \
-                and "*Needs:*" not in line and not opening:
+        # (every alternative of SUPPLY_LINE has one of these words, which most lines lack)
+        if ("suppl" in line or "Supplied" in line or "Needs:" in line or "prerequisite" in line) \
+                and SUPPLY_LINE.search(line) and "*Needs:*" not in line and not opening:
             if re.match(r"\s*\|", line) or EXCL.search(line):
                 yield i + 1, line, True       # a table row, or a line EXCL refuses: judged whole
             else:
@@ -187,7 +206,7 @@ def _units(text: str, name: str = ""):
                 keep = [s for s in _sentences(line) if s.strip() and not (set(CONSUMES.findall(s)) - {name})]
                 if keep:
                     yield i + 1, " ".join(keep), True
-        m = re.search(r"\*Needs:\*", line)
+        m = re.search(r"\*Needs:\*", line) if "*Needs:*" in line else None
         if m:
             clause, j = line[m.end():], i + 1
             while (j < len(lines) and lines[j].strip() and not re.match(r"\s*(#|\*\*|- |\* |\d+\. |\|)", lines[j])
@@ -217,13 +236,15 @@ def supplier_edges(readmes: dict[str, str], known: set[str] | None = None,
     """Edges consumer -> supplier -> README line numbers, among the roadmaps in `readmes` (and
     `known`, if given). Roadmaps already on main that are being extended (`main_extended`) are
     suppliers for everyone and never consumers. A roadmap the README declares as its consumer is
-    not taken from a prose line (see the module docstring)."""
+    not taken from a prose line (see the module docstring). Each README is read without its section
+    tags (`sectiontags.strip_tags`): the same edges, at the same line numbers, as its untagged twin."""
     ours = set(readmes) - set(main_extended)
     names = ours | set(known or ())
     graph: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
     for consumer, text in readmes.items():
         if consumer in main_extended:
             continue
+        text = sectiontags.strip_tags(text or "")
         declared = declared_consumers(text, consumer)
         for line_no, unit, prose in _units(text, consumer):
             if EXCL.search(unit):

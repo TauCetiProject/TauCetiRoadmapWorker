@@ -53,3 +53,14 @@ def test_a_jsonl_list(tmp_path):
     path = tmp_path / "targets.jsonl"
     path.write_text("# phantom suppliers\n" + json.dumps({"name": "Alpha", "statement": "s", "why": "w"}) + "\n\n")
     assert targets.read_list(path) == [{"name": "Alpha", "statement": "s", "why": "w"}]
+
+
+def test_a_body_over_the_limit_is_reported_and_not_filed():
+    gh = GH()
+    ctx = bot_context(gh=gh, board=FakeBoard(jobs=[]))
+    entries = [{"name": "TooLong", "statement": "s" * targets.BODY_LIMIT, "why": "w"},
+               {"name": "Fits", "statement": "s", "why": "w"}]
+    for yes in (False, True):
+        out = targets.file_many(ctx, entries, yes=yes)
+        assert out[0].startswith("TooLong: the issue body would be ") and out[0].endswith("; skipped")
+    assert out[1] == "Fits: filed #41 '[Target] Fits'" and len(gh.writes) == 1
