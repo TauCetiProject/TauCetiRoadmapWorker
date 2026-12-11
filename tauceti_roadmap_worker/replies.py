@@ -5,9 +5,9 @@ Ported from the maintainer's label-sync.sh, review-batch.sh and mk-reply.py:
 * `classify` sorts a pull request's timeline (reviews and issue comments) into reviews and our
   replies. A comment counts as a review when it comes from someone else, or when it is ours but
   names an AI review tool in its first 60 characters (a review we posted on a reviewer's behalf).
-  One of ours that opens with an attribution line (`*🤖 Written by Claude*`) is read from the text
-  after that line (`judged_text`). Approvals and "findings addressed" notes are not reviews that
-  need an answer.
+  One of ours that opens with an attribution line (`*🤖 Written by Claude*`) or a speaker prefix
+  (`:robot: Claude says:`) is read from the text after it (`judged_text`). Approvals and "findings
+  addressed" notes are not reviews that need an answer.
 * `is_maintainer_review`: the maintainer may act as the same login as the workers, so a worker's
   pull request can carry the maintainer's own review under the owner's login. A review or comment
   by a configured maintainer login that opens with the maintainer-review prefix is read as another
@@ -21,7 +21,8 @@ Ported from the maintainer's label-sync.sh, review-batch.sh and mk-reply.py:
   (`answered_marker`), and acknowledges those only: feedback that arrives or is edited while the
   agent works stays unanswered. A reply without the record (posted before it existed) acknowledges
   everything older than itself, as every reply used to; once a pull request has a recorded reply,
-  later replies without one acknowledge nothing.
+  later replies without one acknowledge nothing, except in reply form (everything older) or where
+  they address a login as `@login` (that login's older reviews and comments: `addressed`).
 * `open_feedback`: a request a gate round could not carry out is left to the operator: the reply's
   record names it under `operator`, never under `answered`. No gate round answers it again, and it keeps
   the pull request awaiting its author until the author's side speaks after the reply.
@@ -76,6 +77,13 @@ THANKS = re.compile(r"^(?:Thank you|Thanks)")
 ATTRIBUTION = re.compile(r"(?:(?:written|drafted|generated)\s+(?:by|with)|posted\s+by|posted\s+for\s+\S.*?\s+by)\s+\S",
                          re.IGNORECASE)
 ATTRIBUTION_MAX = 100
+# A speaker prefix: an opening that only names who speaks, `<name> says:` (`:robot: Claude says:`, `**Codex
+# says:**`), read after emoji, shortcodes and emphasis marks; the name at most `SPEAKER_WORDS` words, no sentence
+# (`SENTENCE_END`: "Fixed. Claude says:" is none) and naming no review (`NAMES_REVIEW`), the colon required. The
+# text it introduces follows on its line or after blank lines.
+SPEAKER = re.compile(r"([^\n:]{1,80}?)[ \t*_]{1,6}says[*_]*[ \t]*:[*_]*", re.IGNORECASE)
+SPEAKER_WORDS = 4
+SENTENCE_END = re.compile(r"[.!?;,](?:\s|$)")
 NAMES_REVIEW = re.compile(r"review|verdict", re.IGNORECASE)     # "review", "re-review", "verdict"
 EMPHASIS = re.compile(r"[*_]+")
 BLANK_LINES = re.compile(r"(?:[ \t\r]*\n)*")
@@ -113,18 +121,24 @@ def _markers_re(markers: list[str]) -> re.Pattern:
     return re.compile("|".join(re.escape(m) for m in markers)) if markers else re.compile(r"(?!)")
 
 
-def undecorated(body: str) -> str:
-    """The text after any leading whitespace and emoji (characters or `:shortcode:`)."""
+def _text_start(body: str, marks: str = "") -> int:
+    """Where a comment's text starts: after any leading whitespace, emoji (characters or `:shortcode:`) and
+    characters of `marks`."""
     i = 0
     while i < len(body):
         m = SHORTCODE.match(body, i)
         if m:
             i = m.end()
-        elif body[i].isspace() or unicodedata.category(body[i]) in DECORATION:
+        elif body[i].isspace() or body[i] in marks or unicodedata.category(body[i]) in DECORATION:
             i += 1
         else:
             break
-    return body[i:]
+    return i
+
+
+def undecorated(body: str) -> str:
+    """The text after any leading whitespace and emoji (characters or `:shortcode:`)."""
+    return body[_text_start(body):]
 
 
 def board_review(e: Event) -> bool:
@@ -151,7 +165,7 @@ def speaks_for_author(e: Event, ours: set[str], owner: str = "") -> bool:
     return bool(REPLY_FORM.search(e.body or ""))
 
 
-def _attribution(body: str) -> tuple[str, str]:
+def _attribution_line(body: str) -> tuple[str, str]:
     """(the comment's attribution line, the text after it with its leading blank lines skipped); ('', body)
     for a comment that does not open with one (`ATTRIBUTION`)."""
     line, _, rest = body.lstrip().partition("\n")
@@ -162,21 +176,53 @@ def _attribution(body: str) -> tuple[str, str]:
     return line, rest[BLANK_LINES.match(rest).end():]
 
 
+def _speaker(body: str) -> tuple[str, str]:
+    """(the comment's speaker prefix, the text after it: the rest of its line, else what follows the blank lines
+    after it); ('', body) for a comment that does not open with one (`SPEAKER`)."""
+    m = SPEAKER.match(body, _text_start(body, "*_"))
+    name = EMPHASIS.sub("", m.group(1)).strip() if m else ""
+    if not name or len(name.split()) > SPEAKER_WORDS or SENTENCE_END.search(name) or NAMES_REVIEW.search(name):
+        return "", body
+    rest = body[m.end():].lstrip(" \t")
+    return body[:m.end()].strip(), rest[BLANK_LINES.match(rest).end():]
+
+
+def _attribution(body: str) -> tuple[str, str]:
+    """(the attribution a comment opens with, the text after it): its attribution line (`_attribution_line`), else
+    its speaker prefix (`_speaker`); ('', body) for a comment that opens with neither."""
+    line, rest = _attribution_line(body)
+    return (line, rest) if line else _speaker(body)
+
+
 def opening_attribution(body: str) -> str:
-    """The attribution line a comment opens with (`ATTRIBUTION`), stripped; '' when it opens with none."""
+    """The attribution a comment opens with, stripped: its attribution line (`ATTRIBUTION`), or its speaker prefix
+    (`SPEAKER`) without the text after it on its line; '' when it opens with neither. `judged_text` reads a comment
+    of the author's side from after it."""
     return _attribution(body or "")[0]
 
 
-def judged_text(e: Event, ours: set[str], owner: str = "") -> str:
+def judged_text(e: Event, ours: set[str], owner: str = "", markers: list[str] | tuple[str, ...] = ()) -> str:
     """The text a comment is judged by where its opening is read for a review marker or for thanks (`is_review`,
     `is_reply`): for a comment of an answerer speaking for the author (`speaks_for_author`) that opens with an
-    attribution line (`opening_attribution`), the text after that line, its leading blank lines skipped; else
-    the whole comment. A review marker in the line says which tool wrote the comment, not that it is a review;
+    attribution (`opening_attribution`: an attribution line or a speaker prefix), the text after it, on the
+    prefix's line or after the blank lines that follow ('' for a comment that is only the attribution); else the
+    whole comment. A review marker in the attribution says which tool wrote the comment, not that it is a review;
     one in the text after it (`🤖 AI-assisted review`, the board's `🤖 AI review (`) still makes it one. An
     author's replies under `*🤖 Written by Claude (Opus 5.5)*` that opened with thanks were read as unanswered
-    reviews once the author joined the pool, and five accepted pull requests lost the acceptance label."""
+    reviews once the author joined the pool, and five accepted pull requests lost the acceptance label; an author
+    whose agent opens every answer with `:robot: Claude says:` left eight pull requests awaiting the author's
+    answer to the author's own replies. A speaker prefix whose name is one of `markers` (`ChatGPT says:`, after
+    the emoji that open it) is a review tool speaking: such a comment relays a review and is judged whole."""
     body = e.body or ""
-    return _attribution(body)[1] if speaks_for_author(e, ours, owner) else body
+    if not speaks_for_author(e, ours, owner):
+        return body
+    line, rest = _attribution_line(body)
+    if line:
+        return rest
+    prefix, rest = _speaker(body)
+    if prefix and not _markers_re(list(markers)).search(prefix[_text_start(prefix, "*_"):]):
+        return rest
+    return body
 
 
 def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = frozenset(),
@@ -196,7 +242,7 @@ def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = f
     verdict = "Verdict: APPROVE " if e.approved else ""
     body = verdict + (e.body or "")
     mine = speaks_for_author(e, ours, owner) and not is_maintainer_review(e, maintainers, maintainer_prefix)
-    opening = verdict + judged_text(e, ours, owner)
+    opening = verdict + judged_text(e, ours, owner, markers)
     if mine and not (_markers_re(markers).search(opening[:60]) and not THANKS.match(opening)):
         return False
     if APPROVE_VERDICT.search(body):
@@ -212,7 +258,7 @@ def is_reply(e: Event, ours: set[str], markers: list[str], housekeeping: list[st
     (`judged_text`), and no housekeeping note."""
     if not speaks_for_author(e, ours, owner) or is_maintainer_review(e, maintainers, maintainer_prefix):
         return False
-    if _markers_re(markers).search(judged_text(e, ours, owner)[:40]):
+    if _markers_re(markers).search(judged_text(e, ours, owner, markers)[:40]):
         return False
     return not any((e.body or "").startswith(p) for p in housekeeping)
 
@@ -350,16 +396,41 @@ def operator_by(body: str) -> dict[str, str]:
     return {str(k): str(v) for k, v in left.items()} if isinstance(left, dict) else {}
 
 
+# An `@login` mention: an `@` that does not stand inside a word or an e-mail address, then a login (letters, digits
+# and single hyphens); an app account's `[bot]` or punctuation after it ends it.
+MENTION = re.compile(r"(?<![\w.+-])@([A-Za-z0-9](?:-?[A-Za-z0-9])*)(?:\[bot\])?(?![\w-])")
+
+
+def login_key(login: str) -> str:
+    """A login as a mention names it: in lower case, without an app account's `[bot]`."""
+    return login.lower().removesuffix("[bot]")
+
+
+def addressed(body: str) -> set[str]:
+    """The logins a comment addresses (`login_key`): each `@login` (`MENTION`) in its `prose`, never one in a code
+    span, a fenced block, a quoted line or an HTML comment."""
+    return {login_key(m) for m in MENTION.findall(prose(body or ""))}
+
+
 def acknowledged(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
-                 maintainers: set[str] = frozenset(),
-                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> tuple[set[tuple[str, str]], str]:
-    """What our replies acknowledge: the (ref, version) pairs their records name, and the time up to
-    which the replies without a record acknowledge everything older. Once a recorded reply exists,
-    an unrecorded one counts so only in reply form (a reply written by hand or by the operator's
-    scripts): the author's other notes answer nothing. An inline comment is never a reply."""
+                 maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
+                 owner: str = "") -> tuple[set[tuple[str, str]], str, dict[str, str]]:
+    """What our replies acknowledge: the (ref, version) pairs their records name; the time up to
+    which the replies without a record acknowledge everything older; and, login (`login_key`) by
+    login, the time up to which they acknowledge that login's reviews and comments. Once a recorded
+    reply exists, an unrecorded one counts so only in reply form (a reply written by hand or by the
+    operator's scripts): the author's other notes answer nothing, except that one which addresses a
+    login as `@login` in its prose (`addressed`) acknowledges that login's reviews and comments,
+    inline comments included, older than itself, and nothing of anyone else's nor any of the board's own
+    AI reviews posted under that login (`_open`) (a contributor's
+    review that the author's agent answered with `@<login>, all three findings are fixed` after a gate
+    round's recorded reply kept the pull request awaiting its author). Such a reply acknowledges by
+    time alone, as the other replies without a record do: a review or comment of that login posted
+    after it waits; one edited after it does not. An inline comment is never a reply."""
     ours = {o.lower() for o in ours}
     seen: set[tuple[str, str]] = set()
     before, recorded = "", False
+    to: dict[str, str] = {}
     for e in sorted(events, key=lambda e: e.t):
         if e.ref.startswith("inline-") or not is_reply(e, ours, markers, housekeeping, maintainers, maintainer_prefix,
                                                         owner):
@@ -370,7 +441,10 @@ def acknowledged(events: list[Event], ours: set[str], markers: list[str], housek
             seen |= set(answered.items())
         elif not recorded or REPLY_FORM.search(e.body or ""):
             before = max(before, e.t)
-    return seen, before
+        else:
+            for login in addressed(e.body):
+                to[login] = max(to.get(login, ""), e.t)
+    return seen, before, to
 
 
 def feedback(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
@@ -443,8 +517,9 @@ def unanswered(events: list[Event], ours: set[str], markers: list[str], housekee
                maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
     """Every review and comment no reply acknowledges, oldest first (not only the latest), a
     maintainer's review under the owner's login included. An inline comment counts when the review
-    it belongs to does, or on its own terms (`feedback`). An acknowledged review edited since is
-    unanswered again. One a reply left to the operator is not (`open_feedback`)."""
+    it belongs to does, or on its own terms (`feedback`). A review edited since the record that
+    acknowledged it is unanswered again, unless a reply without a record acknowledges it by time
+    (`acknowledged`). One a reply left to the operator is not (`open_feedback`)."""
     return open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)[0]
 
 
@@ -453,7 +528,7 @@ def _open(events: list[Event], ours: set[str], markers: list[str], housekeeping:
           maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
     """The reviews and comments no reply acknowledges (`unanswered` before the operator's are set apart)."""
     ours_l = {o.lower() for o in ours}
-    seen, before = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
+    seen, before, to = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
     # The board's own AI reviews supersede one another, roadmap folder by roadmap folder: only the
     # latest review of each folder (whatever its verdict) can still wait for an answer; an earlier one
     # of that folder, of an older head or of a disputed head reviewed again, is settled by the review
@@ -469,7 +544,10 @@ def _open(events: list[Event], ours: set[str], markers: list[str], housekeeping:
     of_heads = [e for e in ai if not CARRIED_REVIEW.match(undecorated(e.body or ""))]
     superseded = superseded_reviews(of_heads) | {e.ref for e in carried[:-1]}
     return [e for e in feedback(events, ours_l, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
-            if (e.ref, e.version) not in seen and e.t > before and e.ref not in superseded]
+            if (e.ref, e.version) not in seen and e.t > before and e.ref not in superseded
+            # a reply that addresses a login answers that person, never one of the board's own AI reviews posted
+            # under the login: those wait for a record, a reply in reply form or the review that supersedes them
+            and (e.t > to.get(login_key(e.user), "") or board_review(e))]
 
 
 def superseded_reviews(reviews: list[Event]) -> set[str]:
@@ -602,7 +680,10 @@ def unanswered_errors(events: list[Event], ours: set[str], markers: list[str], h
     An inline comment of an approving review counts for nothing. Empty when there is none: the
     predicate holds exactly when the list is not empty. Every review it returns is one `unanswered`
     returns, so on a pull request the workers manage it comes with `awaiting-author` (unless a configured
-    approver approved the head, which clears both awaiting labels).
+    approver approved the head, which clears both awaiting labels). A review or inline comment a reply
+    acknowledges (`acknowledged`: a record, a reply by time, a reply that addresses its author as
+    `@login`) is none of them, a change request and an inline thread with no answer included: otherwise
+    it would hold the label with no gate round filed to answer it.
 
     On a pull request whose author is the only answerer (an author outside the pool), the author's own later
     comment answers a review, whatever its first words (`spoke_since`): such an author writes in their own

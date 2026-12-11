@@ -478,7 +478,8 @@ claude_hook = true
 # A comment counts as a review when it comes from someone else, or when one of these markers
 # appears in its first 60 characters. A reply must never name a marker in its first 40 characters.
 # A comment of the author's side that opens with an attribution line (`*🤖 Written by Claude*`,
-# `Drafted with ...`, `Posted for ... by ...`) is read from the text after that line.
+# `Drafted with ...`, `Posted for ... by ...`) or a speaker prefix (`:robot: Claude says:`) is read
+# from the text after it.
 review_markers = ["ChatGPT", "GPT-", "Astra", "🤖", ":robot:", "AI-assisted", "Deep re-review", "Deep review"]
 # Logins whose APPROVED review at the current head clears both labels (the human merger).
 approvers = []
