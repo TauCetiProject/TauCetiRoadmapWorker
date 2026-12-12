@@ -293,6 +293,12 @@ per_run = 3
 # no open pull request their description names), then by how deep the open pull requests they wait for
 # go, `awaiting-review` before the rest, non-drafts before drafts, oldest first. 0: none.
 text_per_run = 10
+# Supplier gaps and merged suppliers. Every round filed for a roadmap folder that declares supplier gaps
+# (the `gaps` of its plan on the board) records the suppliers on the base branch then and reads what the
+# folder says of them (contracts, `*Needs:*` lines, what `Suggested.lean` calls not statable). An accepted
+# folder with a gap supplier on the base branch that no round of its accepted head recorded gets one check
+# round against it, within `text_per_run`: once for each such supplier when the setting is first switched on.
+supplier_checks = false
 # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request does
 # not get it, and loses it with `approval_label`, while a review round of it is under way or one of its
 # roadmap folders is due such a check of the text. Only a `board sync` run that can write the content

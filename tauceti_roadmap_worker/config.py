@@ -359,6 +359,12 @@ class PRReview:
     # text is not the text its review read (`summary.text_digest`), filed after the other rounds, least
     # deep in the dependency graph first (0: none).
     text_per_run: int = 10
+    # Every round filed for a roadmap folder that declares supplier gaps (the `gaps` of its plan on the
+    # board) records the suppliers on the base branch then and reads what the folder says of them; an
+    # accepted folder with a gap supplier on the base branch that no round of its accepted head recorded
+    # gets one such check round against the merged supplier (`intake.suppliers_due`), counted within
+    # `text_per_run`. Off: none is filed and nothing is recorded.
+    supplier_checks: bool = False
     # `label` is on only when nothing of the pull request is still to be reviewed: an accepted pull request
     # does not get it, and loses it with `approval_label`, while a review round of it is under way (available,
     # claimed or submitted) or one of its roadmap folders is due such a check of the text, which a run files

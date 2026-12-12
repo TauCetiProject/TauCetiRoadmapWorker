@@ -767,12 +767,21 @@ def test_a_head_reviewed_twice_gets_a_check_round_only_for_a_rewritten_descripti
     assert run(answer("PRREVIEW-Foo~2", text=True), [first, second], status="accepted")[1].created == []
 
 
-def verdict_read(job, status, head, text):
-    """A verdict record that says which text of the pull request its review read (`text`)."""
+def verdict_read(job, status, head, text, **more):
+    """A verdict record that says which text of the pull request its review read (`text`), and the
+    worker's other records given (`suppliers_read`, say)."""
     files = verdict_file(job, status, head)
     [(path, raw)] = files.items()
     data = json.loads(raw)
-    data["review"]["text"] = text
+    data["review"].update(text=text, **more)
+    return {path: json.dumps(data)}
+
+
+def verdict_recording(job, status, head, suppliers):
+    """`verdict_file` with the worker's record of the gap suppliers its review read (`suppliers_read`)."""
+    [(path, raw)] = verdict_file(job, status, head).items()
+    data = json.loads(raw)
+    data["review"]["suppliers_read"] = suppliers
     return {path: json.dumps(data)}
 
 
@@ -3377,6 +3386,26 @@ def test_a_nested_review_writes_its_folder_under_the_head_line_and_in_its_verdic
     assert json.loads(path.read_text())["review"]["text"] == ws.extra["pr_text_digest"]
 
 
+def test_the_worker_records_the_gap_suppliers_its_brief_had_the_review_read(review_env):
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    inputs = {"pr": 905, "head": H1, "owner": "carol", "name": "Foo", "previous_head": H1, "rereview": True}
+
+    def recorded(**more):
+        job = new_job("PRREVIEW-Foo~2", inputs={**inputs, **more})
+        lane, ws = finished_ws(review_env, ctx, job, "accepted")
+        path = lane.verdict_file(job, ctx, ws)
+        data = json.loads(path.read_text())
+        data["review"]["suppliers_read"] = ["Forged"]                 # the agent's own, which never counts
+        path.write_text(json.dumps(data))
+        lane.scrub_outputs(job, ctx, ws)
+        return json.loads(path.read_text())["review"].get("suppliers_read")
+    # Every supplier the job names, in whatever mode it runs: those it was told to check besides those the
+    # round it follows recorded, which an incremental round inherits.
+    assert recorded(suppliers_read=["Sup", "Later"], supplier_check=["Later"]) == ["Later", "Sup"]
+    assert recorded(suppliers_read=["Sup"]) == ["Sup"]
+    assert recorded() is None
+
+
 def test_an_acceptance_labels_the_pull_request_only_once_its_other_folders_accept(review_env):
     gh = LabelGH()
     ctx = lane_ctx(review_env, gh=gh)
@@ -5894,3 +5923,261 @@ def test_two_insertions_at_one_place_keep_a_shared_sentence_once():
     assert lane_prreview.both_insertions(["x", "m"], ["n", "m"]) == ["x", "n", "m"]
     assert lane_prreview.both_insertions(["x"], ["x"]) == ["x"]
 
+
+# --- a supplier of a declared gap reaches the base branch after the acceptance ----------------------------
+
+def plan_file(name, *suppliers):
+    return {f"packages/{name}/design/plan.json": json.dumps(
+        {"roadmap": name, "gaps": [{"slug": f"gap-{n}", "supplier": s, "section": "1.1", "needs": "a class"}
+                                   for n, s in enumerate(suppliers)]})}
+
+
+def test_an_accepted_folder_is_checked_against_a_gap_supplier_that_merged_since_its_review():
+    done = review_job(40, 1, 12, H1, "done")
+    pulls = text_pr(12)
+    digest = summary.text_digest("Roadmap: Foo", pulls[12]["body"])
+    listing = [node(12, H1, labels=["ai-found-no-errors", "awaiting-review"])]
+    read = verdict_read(done, "accepted", H1, digest)
+    on = {"text_per_run": 10, "supplier_checks": True}
+    # The supplier is not on main yet, or the roadmap declares no gap (or has no plan): nothing.
+    assert sync(ContentGH(listing, pulls=pulls, files={**read, **plan_file("Foo", "Sup")}), [done], **on)[1].created == []
+    assert sync(ContentGH(listing, pulls=pulls, files={**read, **plan_file("Foo")}, tree=["Sup"]), [done], **on)[1].created == []
+    assert sync(ContentGH(listing, pulls=pulls, files=read, tree=["Sup"]), [done], **on)[1].created == []
+    # The supplier of a gap is on main and no review of the folder read it there: one check round, which
+    # names the supplier and records what it reads. A gap with no owner (`none`) names no supplier.
+    files = {**read, **plan_file("Foo", "Sup", "Later", "none", "Sup")}
+    out, fake = sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup", "Other"]), [done], **on)
+    [(job, _s, _p)] = fake.created
+    assert job.inputs == {"pr": 12, "head": H1, "owner": "carol", "name": "Foo", "folder": "Foo", "rereview": True,
+                          "previous_head": H1, "previous_job": "PRREVIEW-Foo~1", "text_check": True,
+                          "text_digest": digest, "supplier_check": ["Sup"], "suppliers_read": ["Sup"]}
+    assert out == ["#12: PRREVIEW-Foo~2 created (a check against a supplier now on main: Sup; dependency depth 0)"]
+    # That round, open or finished, read it: no second one. Once another supplier merges, a round for that one.
+    job.number, job.state = 41, "available"
+    assert sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done, job], **on)[1].created == []
+    # Closed by hand before it ran, it read nothing: the next run files another.
+    job.closed = True
+    [(again, _s, _p)] = sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done, job], **on)[1].created
+    assert again.inputs["supplier_check"] == ["Sup"]
+    job.closed = False
+    job.state, job.labels = "done", ["roadmap-job", "kind:prreview", "state:done"]
+    # Finished by a worker whose build predates the record: its brief named no supplier, and the verdict
+    # records none. The supplier its job names is still due.
+    legacy = {**files, **verdict_read(job, "accepted", H1, digest)}
+    [(redo, _s, _p)] = sync(ContentGH(listing, pulls=pulls, files=legacy, tree=["Sup"]), [done, job], **on)[1].created
+    assert redo.inputs["supplier_check"] == ["Sup"]
+    # Finished by a worker that records what its review read of the suppliers: no second round.
+    finished = {**files, **verdict_read(job, "accepted", H1, digest, suppliers_read=["Sup"])}
+    assert sync(ContentGH(listing, pulls=pulls, files=finished, tree=["Sup"]), [done, job], **on)[1].created == []
+    out, fake = sync(ContentGH(listing, pulls=pulls, files=finished, tree=["Sup", "Later"]), [done, job], **on)
+    [(later, _s, _p)] = fake.created
+    assert later.inputs["supplier_check"] == ["Later"] and later.inputs["suppliers_read"] == ["Later", "Sup"]
+    # A round closed as superseded read nothing; a plan GitHub did not serve leaves the folder as it is;
+    # and nothing is filed, or recorded, with the setting off.
+    job.labels = [*job.labels, board.SUPERSEDED_LABEL]
+    assert len(sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done, job], **on)[1].created) == 1
+
+    class Unserved(ContentGH):
+        def raw_file(self, repo, path, ref=""):
+            if path.endswith("plan.json"):
+                raise GHError(f"gh api repos/{repo}/contents/{path}: HTTP 502: Bad Gateway")
+            return super().raw_file(repo, path, ref)
+    assert sync(Unserved(listing, pulls=pulls, files=files, tree=["Sup"]), [done], **on)[1].created == []
+    assert sync(ContentGH(listing, pulls=pulls, files=files, tree=["Sup"]), [done], text_per_run=10)[1].created == []
+
+
+def test_a_full_review_records_the_gap_suppliers_on_main_and_needs_no_check_of_them():
+    files = plan_file("Foo", "Sup", "Later")
+    out, fake = sync(ContentGH([node(12, H1)], files=files, tree=["Sup"]), supplier_checks=True)
+    [(first, _s, _p)] = fake.created
+    assert first.inputs == {"pr": 12, "head": H1, "owner": "carol", "name": "Foo", "folder": "Foo", "rereview": False,
+                            "suppliers_read": ["Sup"]}
+    recorded = {first.id: {"Sup"}}
+    assert intake.suppliers_due([first], ["Sup"], H1, H1, recorded) == ["Sup"]        # filed, not yet read
+    first.state = "done"
+    assert intake.suppliers_due([first], ["Sup"], H1, H1, recorded) == []
+    assert intake.suppliers_due([first], ["Later", "Sup"], H1, H1, recorded) == ["Later"]
+    assert intake.suppliers_due([first], ["Sup"], H1, H1, {}) == ["Sup"]              # its verdict records none
+    # No supplier on main, or the setting off: the job is as it was.
+    for gh, over in ((ContentGH([node(12, H1)], files=files), {"supplier_checks": True}),
+                     (ContentGH([node(12, H1)], files=files, tree=["Sup"]), {})):
+        [(plain, _s, _p)] = sync(gh, **over)[1].created
+        assert "suppliers_read" not in plain.inputs
+
+
+def test_the_plans_of_the_accepted_pull_requests_are_read_in_one_batched_pass():
+    class Plans(ContentGH):
+        """Serves the board's files by the batch query (`prbatch.verdict_texts`) and counts those that ask for a plan."""
+        plan_queries, plan_paths = 0, 0
+
+        def graphql(self, query, **variables):
+            asked = re.findall(r'(f\d+): object\(expression: "main:([^"]+)"\) \{ \.\.\. on Blob \{ text \} \}', query)
+            if not asked:
+                return super().graphql(query, **variables)
+            plans = [path for _alias, path in asked if path.endswith("/design/plan.json")]
+            self.plan_queries += bool(plans)
+            self.plan_paths += len(plans)
+            return {"repository": {alias: ({"text": self.files[path]} if path in self.files else None)
+                                   for alias, path in asked}}
+
+        def raw_file(self, repo, path, ref=""):
+            assert not path.endswith("plan.json"), "a plan read one by one"
+            return super().raw_file(repo, path, ref)
+
+    names = [f"Roadmap{chr(65 + k // 26)}{chr(65 + k % 26)}" for k in range(120)]
+    jobs, files, listing, pulls = [], {}, [], {}
+    for k, name in enumerate(names):
+        number = 100 + k
+        done = review_job(1000 + k, 1, number, H1, "done", name=name)
+        done.inputs["suppliers_read"] = ["Sup"]
+        pulls.update(text_pr(number, title=f"Roadmap: {name}"))
+        digest = summary.text_digest(f"Roadmap: {name}", pulls[number]["body"])
+        files.update(verdict_read(done, "accepted", H1, digest, suppliers_read=["Sup"]))
+        files.update(plan_file(name, "Sup"))
+        listing.append(node(number, H1, paths=(f"TauCetiRoadmap/{name}/README.md",),
+                            labels=["ai-found-no-errors", "awaiting-review"]))
+        jobs.append(done)
+    gh = Plans(listing, pulls=pulls, files=files, tree=["Sup"])
+    out, fake = sync(gh, jobs, text_per_run=10, supplier_checks=True)
+    assert fake.created == []
+    batch = example_config().board.graphql_batch
+    assert gh.plan_paths == 120 and gh.plan_queries <= -(-120 // (max(batch, 1) * 4))
+
+
+SCOPE = "counts as changed text, never as untouched text"
+
+
+def test_every_round_records_the_gap_suppliers_on_main_and_an_incremental_one_is_told_the_new_ones():
+    files = plan_file("Foo", "Sup", "Later")
+    on = {"supplier_checks": True, "review_changes_of_merged": True}
+    # A first review records them whatever the lane will make of it: on main or not, stacked or not.
+    for tree in (["Sup"], ["Sup", "Foo"]):
+        [(first, _s, _p)] = sync(ContentGH([node(12, H1)], files=files, tree=tree), **on)[1].created
+        assert first.inputs["suppliers_read"] == ["Sup"] and "supplier_check" not in first.inputs
+    # A re-review of a repaired head: what the verdict of the round it follows records needs no second
+    # reading in an incremental round; a supplier that reached main since does.
+    first.number, first.state, first.labels = 40, "done", ["roadmap-job", "kind:prreview", "state:done"]
+    refused = verdict_recording(first, "needs_changes", H1, ["Sup"])
+    [(same, _s, _p)] = sync(ContentGH([node(12, H2)], files={**files, **refused}, tree=["Sup"]), [first], **on)[1].created
+    assert same.inputs["rereview"] and same.inputs["suppliers_read"] == ["Sup"] and "supplier_check" not in same.inputs
+    [(more, _s, _p)] = sync(ContentGH([node(12, H2)], files={**files, **refused}, tree=["Sup", "Later"]), [first], **on)[1].created
+    assert more.inputs["suppliers_read"] == ["Later", "Sup"] and more.inputs["supplier_check"] == ["Later"]
+    # A round that follows one whose verdict records none reads all of them: that round predates the
+    # setting, or a worker of an older build ran it on a brief that named no supplier, whatever its job says.
+    legacy = verdict_file(first, "needs_changes", H1)
+    [(old, _s, _p)] = sync(ContentGH([node(12, H2)], files={**files, **legacy}, tree=["Sup"]), [first], **on)[1].created
+    assert old.inputs["supplier_check"] == ["Sup"]
+    del first.inputs["suppliers_read"]
+    [(older, _s, _p)] = sync(ContentGH([node(12, H2)], files={**files, **refused}, tree=["Sup"]), [first], **on)[1].created
+    assert older.inputs["supplier_check"] == ["Sup"]
+
+
+def test_the_brief_puts_the_recorded_suppliers_in_scope_in_the_mode_the_round_runs_in():
+    cfg = example_config()
+    extra = {"previous_report": "r.md", "changes": "c.md", "change_lines": 0, "pr_text": "t.md",
+             "base_ref": "main", "base_lines": 2, "merge_base": H2}
+
+    def brief(mode, **inputs):
+        job = new_job("PRREVIEW-Foo~2", inputs={"pr": 12, "head": H1, "previous_head": H1, "rereview": True, **inputs})
+        return lane_prreview.mode_text(mode, job, cfg, extra)
+    # A check round filed for a supplier that merged: it says so, and reads that supplier, in every mode.
+    check = {"text_check": True, "supplier_check": ["Sup"], "suppliers_read": ["Later", "Sup"]}
+    text = brief("incremental", **check)
+    assert "merged since its review" in text and "reached the base branch: Sup." in text and SCOPE in text
+    assert "`t.md`" in text and "checks the pull request's title and description" not in text
+    assert "merged since its review" in brief("change", **check) and "reached the base branch: Later, Sup." in brief("change", **check)
+    # An ordinary round: incremental, only the suppliers the round it follows did not record; a review of
+    # the change, and a full review, every one its job records.
+    plain = {"suppliers_read": ["Later", "Sup"]}
+    assert SCOPE not in brief("incremental", **plain)
+    assert "reached the base branch: Later." in brief("incremental", supplier_check=["Later"], **plain)
+    assert "merged since its review" not in brief("incremental", supplier_check=["Later"], **plain)
+    assert "reached the base branch: Later, Sup." in brief("change", **plain) and SCOPE in brief("change", **plain)
+    assert "reached the base branch: Later, Sup. Read every passage" in " ".join(brief("full", **plain).split())
+    # No record: the briefs are as they were, and a check of the text alone keeps its paragraph.
+    assert all("base branch:" not in brief(mode) for mode in ("incremental", "change", "full"))
+    assert "checks the pull request's title and description" in brief("incremental", text_check=True)
+
+
+def test_a_review_of_the_change_and_its_repair_have_one_scope():
+    cfg = example_config()
+    extra = {"previous_report": "r.md", "changes": "c.md", "change_lines": 0, "pr_text": "t.md",
+             "base_ref": "main", "base_lines": 2, "merge_base": H2}
+
+    def scope(**inputs):
+        job = new_job("PRREVIEW-Foo~2", inputs={"pr": 12, "head": H1, "previous_head": H1, "rereview": True, **inputs})
+        review = " ".join(lane_prreview.mode_text("change", job, cfg, extra).split())
+        return review, [lane_prreview.remarks_brief(status, 150, "change", lane_prreview.scoped_suppliers(job, "change"))
+                        for status in ("accepted", "needs_changes")]
+    review, repairs = scope(suppliers_read=["Later", "Sup"])
+    assert "the base branch: Later, Sup." in review
+    for repair in repairs:
+        assert "does not change it: Later, Sup." in repair
+        for passage in ("cites one of them", "states a contract with it", "names it in a `*Needs:*` line",
+                        "says that a statement cannot be written without it"):
+            assert passage in review and passage in repair, passage
+        # An untouched Theorem 2 that applies a Lemma 1 the change narrowed: the review raises it, and the
+        # supplier paragraph leaves its repair in scope.
+        assert "every untouched passage the change affects" in review and "text the change affects" in repair
+        assert repair.endswith("Every other passage the pull request neither changes nor affects stays as it is.")
+    # No supplier in the review's scope: the repair has no paragraph on them.
+    review, repairs = scope()
+    assert "base branch:" not in review and all("Suppliers on the base branch" not in r for r in repairs)
+
+
+def test_a_supplier_record_counts_only_for_the_files_whose_acceptance_stands():
+    def job(round_, head, previous="", **inputs):
+        made = review_job(40 + round_, round_, 12, head, "done")
+        made.inputs.update({"rereview": bool(previous), **({"previous_head": previous} if previous else {}), **inputs})
+        return made
+    def due(jobs, at, head):                                 # each verdict records what its job names
+        return intake.suppliers_due(jobs, ["Sup"], at, head, {j.id: set(j.inputs.get("suppliers_read") or []) for j in jobs})
+    first = job(1, H1)                                       # accepted before the supplier merged
+    second = job(2, H2, H1)                                  # a revision of the contracts, filed before it too
+    check = job(3, H2, H2, text_check=True, supplier_check=["Sup"], suppliers_read=["Sup"])
+    assert due([first, second], H2, H2) == ["Sup"]
+    assert due([first, second, check], H2, H2) == []
+    # H3 restores the files of H1, whose acceptance is carried to it: the check of H2 read other files.
+    assert due([first, second, check], H1, H3) == ["Sup"]
+    # A later head is credited by its own round, which recorded what its brief had it read, never by a
+    # round of another head, whatever chain of re-reviews joins them.
+    assert due([first, second, check, job(4, H3, H2)], H3, H3) == ["Sup"]
+    assert due([first, second, check, job(4, H3, H2, suppliers_read=["Sup"])], H3, H3) == []
+    superseded = job(4, H3, H2, suppliers_read=["Sup"])
+    superseded.labels = [*superseded.labels, board.SUPERSEDED_LABEL]
+    assert due([first, second, check, superseded], H3, H3) == ["Sup"]
+
+
+@needs_git
+def test_a_re_review_that_falls_back_to_the_change_against_the_base_still_reads_its_suppliers(dry_ctx, tmp_path, monkeypatch):  # noqa: F811
+    # 2026-11-24: main holds Foo with a stale supplier contract; the head a supplier check accepted had
+    # repaired it; the next head restores it among other lines, and its re-review is too large to be
+    # incremental, so the lane reviews the change against main, where the contract is untouched text.
+    # The scheduler's job, taken through the lane's own choice of mode, must still read the supplier.
+    repo, main, first, second = merged_repo(tmp_path)
+    merged_git_in(repo, monkeypatch)
+    done = review_job(40, 1, 905, first, "done")
+    done.inputs.update(text_check=True, supplier_check=["Sup"], suppliers_read=["Sup"], rereview=False)
+    on = {"supplier_checks": True, "review_changes_of_merged": True}
+    files = {**plan_file("Foo", "Sup"), **verdict_recording(done, "accepted", first, ["Sup"])}
+    [(job, _s, _p)] = sync(ContentGH([node(905, second)], files=files, tree=["Sup", "Foo"]), [done], **on)[1].created
+    assert job.inputs["rereview"] and job.inputs["previous_head"] == first and job.inputs["suppliers_read"] == ["Sup"]
+    assert "supplier_check" not in job.inputs               # the round it follows read Sup
+    job.number = 8
+    lane = lane_for(job)
+    ctx = rereview_ctx(dry_ctx, second, 15)                 # sixteen lines changed since `first`: not incremental
+    ctx.cfg.prreview.review_changes_of_merged = True
+    ws = lane.prepare(job, ctx)
+    assert ws.extra["mode"] == "change" and ws.extra["change_lines"] == 16
+    brief = flat_brief(lane, job, ctx, ws)
+    assert "**A review of a change to a roadmap on `main`.**" in brief
+    assert "**Suppliers on the base branch.**" in brief and "reached the base branch: Sup." in brief and SCOPE in brief
+    # Its acceptance at this head therefore stands for Sup, by the record its worker writes: no check
+    # follows. Had its verdict recorded nothing, one would.
+    job.state, job.labels = "done", ["roadmap-job", "kind:prreview", "state:done"]
+    assert lane_prreview.supplier_record(job) == ["Sup"]
+    assert intake.suppliers_due([done, job], ["Sup"], second, second, {job.id: {"Sup"}}) == []
+    assert intake.suppliers_due([done, job], ["Sup"], second, second, {}) == ["Sup"]
+    # A small repair stays incremental and reads what changed since the round it follows, which read Sup.
+    ws = lane.prepare(job, rereview_ctx(dry_ctx, second, 16))
+    assert ws.extra["mode"] == "incremental" and "**Suppliers on the base branch.**" not in flat_brief(lane, job, ctx, ws)

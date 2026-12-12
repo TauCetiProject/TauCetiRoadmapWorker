@@ -3870,6 +3870,10 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         have = {w.id for w in wanted}
         wanted += [j for j in reviews if j.inputs.get("text_check") and j.state == "done" and j.id not in have
                    and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
+    if p.supplier_checks:       # and the reviews filed with gap suppliers, whose verdicts record what was read of them
+        have = {w.id for w in wanted}
+        wanted += [j for j in reviews if j.inputs.get("suppliers_read") and j.state == "done" and j.id not in have
+                   and board.SUPERSEDED_LABEL not in j.labels and pr_of(j) in live]
     texts = prbatch.verdict_texts(ctx.gh, cfg.repositories.packages_repo(), [
         board.prreview_verdict_path(cfg.board.packages_dir, j) for j in wanted], batch)
     minor: dict[int, set[str]] = {}
@@ -4308,6 +4312,17 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                        f"({str(exc).splitlines()[0][:160]})")
 
     made, waiting = 0, 0
+    main_leaves = {str(f).rsplit("/", 1)[-1] for f in on_main}
+    gap_plans: dict[str, set[str] | None] = {}
+
+    def merged_suppliers(leaves: list[str]) -> dict[str, list[str] | None]:
+        """With `[prreview] supplier_checks`: for each roadmap, the suppliers of its declared gaps that are
+        on the base branch (`gap_suppliers`, read once a run), None when its plan could not be read."""
+        if not p.supplier_checks:
+            return {}
+        gap_suppliers(ctx, [x for x in leaves if x not in gap_plans], batch, gap_plans)
+        return {x: None if gap_plans.get(x) is None else sorted(gap_plans[x] & main_leaves) for x in leaves}
+
     text_due: list[tuple[int, dict, list[str], str, list[Job]]] = []
     passed: dict[int, set[str]] = {}
 
@@ -4340,6 +4355,18 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         if dispute:
             inputs.update({"rereview": False, "dispute_rereview": True})
         inputs.update(extra)
+        # The suppliers of the folder's declared gaps that are on the base branch now (`supplier_checks`):
+        # every round is filed with them (`suppliers_read`), and its brief puts what the folder says of them
+        # in scope in whatever mode the lane then runs it (`lanes.prreview.supplier_scope`). A review of the
+        # whole folder or of its change against the base reads all of them; an incremental re-review reads
+        # what changed since the round it follows, so it is told to read as well the suppliers whose reading
+        # that round's verdict does not record (`supplier_check`, `supplier_records`).
+        if on_now := merged_suppliers([leaf]).get(leaf):
+            inputs["suppliers_read"] = on_now
+            before = next((j for j in ours if j.id == inputs.get("previous_job")), None)
+            unread = set(on_now) - (supplier_records(ctx, [before], texts).get(before.id, set()) if before else set())
+            if inputs["rereview"] and (unread or extra.get("supplier_check")):
+                inputs["supplier_check"] = sorted(unread | set(extra.get("supplier_check") or []))
         # A pass before the final review, or the final review after the passes: a full review on the
         # review models, whatever the passes changed (`review_stage`; `final`: a pass left this head).
         passes = [j for j in ours if j.inputs.get("pre") and board.SUPERSEDED_LABEL not in j.labels]
@@ -4669,7 +4696,7 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         return filed_it
 
     if due and p.text_per_run:
-        file_text_checks(ctx, listed, due, texts, file_check, lambda: made, out, pr_texts, told)
+        file_text_checks(ctx, listed, due, texts, file_check, lambda: made, out, pr_texts, told, merged_suppliers)
     named = (held | resting) - left
     if named:
         # (one line a run, as for the rounds that wait for `per_run`: a wait for a round under way alone, or for
@@ -4772,6 +4799,71 @@ def text_read(ctx, ours: list[Job], at: str, head: str, digest: str, texts: dict
     return bool(checked) and digest in rewritten(checked, rewrites or {}), ""
 
 
+def gap_suppliers(ctx, names: list[str], batch: int, known: dict[str, set[str] | None]) -> None:
+    """Records in `known`, for each roadmap of `names`, the suppliers its plan on the board's main
+    declares gaps against (`design/plan.json`, `gaps[].supplier`; none for a roadmap without a plan,
+    which is any roadmap the board did not write), or None when GitHub did not serve the plan this run.
+    The plans are read in batches (`prbatch.verdict_texts`), one REST read for each the batch left out."""
+    repo = ctx.cfg.repositories.packages_repo()
+    paths = {name: f"{board.package_dir(ctx.cfg.board.packages_dir, name)}/design/plan.json" for name in dict.fromkeys(names)}
+    got = prbatch.verdict_texts(ctx.gh, repo, list(paths.values()), batch) if paths else {}
+    for name, path in paths.items():
+        text = got.get(path)
+        if path not in got:
+            try:
+                text = ctx.gh.raw_file(repo, path)
+            except GHError as exc:
+                if "404" not in str(exc):
+                    known[name] = None
+                    continue
+                text = None
+        try:
+            plan = json.loads(text) if text else {}
+        except ValueError:
+            plan = {}
+        gaps = plan.get("gaps") if isinstance(plan, dict) else None
+        known[name] = {str(g["supplier"]).strip() for g in gaps or [] if isinstance(g, dict)
+                       and str(g.get("supplier") or "").strip().lower() not in ("", "none")}
+
+
+def supplier_records(ctx, jobs: list[Job], texts: dict) -> dict[str, set[str]]:
+    """Job id -> the gap suppliers whose passages its review read, as the verdict records them
+    (`suppliers_read`, the worker's own record, `lanes.prreview.supplier_record`), for the finished
+    reviews among `jobs` filed with any. The job's inputs say only what the round was filed to read: a
+    worker whose build predates the record may have run it on a brief that named none of them, and its
+    verdict records none."""
+    out: dict[str, set[str]] = {}
+    for job in jobs:
+        if job.inputs.get("suppliers_read") and job.state == "done" and board.SUPERSEDED_LABEL not in job.labels:
+            got = (prreview_verdicts(ctx, job.name, [job], "", texts).get(job.id) or {}).get("suppliers_read")
+            out[job.id] = {str(s) for s in got} if isinstance(got, list) else set()
+    return out
+
+
+def suppliers_due(ours: list[Job], on_main: list[str], at: str, head: str, recorded: dict[str, set[str]]) -> list[str]:
+    """The suppliers of a roadmap folder's declared gaps that are on the base branch (`on_main`) and that
+    no review read there in the files whose acceptance stands. Every round filed for a folder is filed
+    with the gap suppliers on the base branch at that moment, and its brief has it read what the folder
+    says of them, in whatever mode it runs (`lanes.prreview.supplier_scope`); the worker that ran it
+    records them in its verdict (`recorded`, from `supplier_records`), and only that record counts: a
+    worker of an older build ran the round on a brief that named none. A record counts
+    for the files its round read and no others: those of the head the folder's acceptance comes from
+    (`at`) and those of the pull request's head now (`head`, a check filed there since). A review of
+    another head does not count, whatever followed it: when a head restores the files of an earlier
+    acceptance, which is carried to it, a check made on the revision in between says nothing of the
+    restored contracts. Only a finished round counts (`finished_reviews`): one closed as superseded, or
+    closed by hand before it ran, read nothing, and one still open keeps the pull request from being
+    filed again (`OPEN_ROUND`) without counting as read. A folder whose rounds at those heads have no
+    record (they predate it, or the supplier merged after they were filed) is due for every supplier on
+    the base branch.
+    2026-11-13: a roadmap accepted two days before its only gap supplier merged kept saying that its
+    definitions could not be stated for want of that supplier, through a check of its text and two
+    housekeeping pushes, until it merged."""
+    heads = {str(h) for h in (at, head) if h}
+    read = {s for h in heads for j in finished_reviews(ours, h) for s in recorded.get(j.id, ())}
+    return sorted(set(on_main) - read)
+
+
 def text_room(p, made: int) -> int:
     """How many checks of the text a run may still file once it has filed `made` other rounds (`p`: `[prreview]`):
     at most `text_per_run`, within what `per_run` leaves; with `label_waits_for_checks`, at least one while
@@ -4799,7 +4891,8 @@ def checks_due(ctx, head: str, heads: dict[str, str], mine: list[Job], got: dict
 
 
 def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round, made, out: list[str],
-                     read: dict[int, dict | None] | None = None, told: set[int] = frozenset()) -> None:
+                     read: dict[int, dict | None] | None = None, told: set[int] = frozenset(),
+                     merged_suppliers=None) -> None:
     """The check rounds of accepted pull requests' title and description (`[prreview] text_per_run`),
     filed by `sync_pr_reviews` after its other rounds, within `[prreview] per_run` (`text_room`: with
     `label_waits_for_checks`, at least one a run whatever the other rounds took). `told`: the pull requests
@@ -4823,7 +4916,14 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
     waiting only for those, and so on), then `awaiting-review` before the rest, non-drafts before
     drafts, oldest first, the folders of one pull request together, so that the pull requests
     closest to merging have their text checked first. The worker whose reply answered the folder's
-    latest review at this head may not take its check (`file_round`'s `answered`)."""
+    latest review at this head may not take its check (`file_round`'s `answered`).
+
+    With `[prreview] supplier_checks`, a folder is due as well when a supplier of one of its declared
+    gaps is on the base branch and no review of the folder read it there (`suppliers_due`;
+    `merged_suppliers`: roadmap -> those suppliers, None when its plan could not be read, which leaves
+    the folder as it is for this run). Its round is the same check round, with the suppliers to read
+    against as `supplier_check`: it reads the folder's supplier contracts against the merged
+    suppliers, and the text."""
     cfg, p = ctx.cfg, ctx.cfg.prreview
     room = text_room(p, made())
     if room <= 0:
@@ -4831,14 +4931,30 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
     bodies = read or prbatch.pull_texts(ctx.gh, cfg.repositories.content, [int(e["pr"]) for e in listed],
                                         cfg.board.graphql_batch)
     ready = []
+    # The plans of every candidate's folders in one batched pass: read folder by folder, an accepted pull
+    # request with one roadmap costs a query of its own on every run, whatever is filed.
+    on_main = merged_suppliers(list(dict.fromkeys(
+        str(folder).rsplit("/", 1)[-1] for _n, _e, heads, _m in due for folder in heads))) if merged_suppliers else {}
     for number, entry, heads, mine in due:
         got = bodies.get(number)
         if got is None:
             if number not in told:            # (`told`: the label rule has said so for this run)
                 out.append(f"#{number}: text not checked (its title and description could not be read)")
             continue
-        ready += [(number, entry, folder, digest, mine, why)
-                  for folder, digest, why in checks_due(ctx, entry.get("head", ""), heads, mine, got, texts)]
+        head = entry.get("head", "")
+        merged_in: set[str] = set()
+        for folder, at in heads.items():
+            ours = [j for j in mine if board.prreview_folder(j) == folder]
+            on = on_main.get(str(folder).rsplit("/", 1)[-1]) or []
+            merged = suppliers_due(ours, on, at, head, supplier_records(ctx, ours, texts)) if on else []
+            if merged:
+                # (the same round reads the text as well: no check of the text besides it)
+                merged_in.add(folder)
+                ready.append((number, entry, folder, summary.text_digest(got["title"], got["body"]), mine,
+                              f"a check against {'a supplier' if len(merged) == 1 else 'suppliers'} now on "
+                              f"{cfg.project.branch}: {', '.join(merged)}", {"supplier_check": merged}))
+        ready += [(number, entry, folder, digest, mine, "a check of its title and description: " + why, {})
+                  for folder, digest, why in checks_due(ctx, head, heads, mine, got, texts) if folder not in merged_in]
     if not ready:
         return
     depths = dependency_depths(listed, bodies, p.dependency_label)
@@ -4846,15 +4962,15 @@ def file_text_checks(ctx, listed: list[dict], due: list, texts: dict, file_round
     ready.sort(key=lambda x: (depths.get(x[0], 0), review_label not in x[1].get("labels", []),
                               bool(x[1].get("draft")), x[0]))
     filed = 0
-    for number, entry, folder, digest, mine, why in ready:
+    for number, entry, folder, digest, mine, why, more in ready:
         if filed >= room:
             break
         ours = [j for j in mine if board.prreview_folder(j) == folder]
         # The worker that answered the folder's latest review at this head (a P3-only repair of its text,
         # say) wrote what the check reads: it may not take the check, whoever answered the other folders.
         last = previous_review(ours)
-        if file_round(number, entry, folder, ours, mine, {"text_check": True, "text_digest": digest},
-                      note=f" (a check of its title and description: {why}; dependency depth {depths.get(number, 0)})",
+        if file_round(number, entry, folder, ours, mine, {"text_check": True, "text_digest": digest, **more},
+                      note=f" ({why}; dependency depth {depths.get(number, 0)})",
                       answered=last.id if last else ""):
             filed += 1
     if len(ready) > filed:
