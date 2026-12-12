@@ -13,6 +13,7 @@ import pytest
 
 from tauceti_roadmap_worker import (
     board,
+    claims,
     cli,
     config,
     gates,
@@ -21,6 +22,7 @@ from tauceti_roadmap_worker import (
     prompts,
     prreviews,
     replies,
+    sections,
     summary,
     worker,
 )
@@ -251,7 +253,7 @@ def test_a_kept_gate_record_keeps_its_notes_and_one_where_a_check_the_gate_does_
     result = gates.GateResult("Toy", counts={"imports": 0, "no-imports": 0, "build": 1},
                               details={"build": ["Suggested.lean:3:0: error: unknown identifier"]},
                               notes=gates.whole_mathlib_notes("import Mathlib\n"))
-    lane_prreview.save_gate(record, H1, result)
+    lane_prreview.save_gate(record, H1, result, section_check=True)
     kept = lane_prreview.load_gate(record, H1)
     assert kept is not None and kept.notes == result.notes and kept.counts == result.counts and not kept.ok
     assert lane_prreview.load_gate(record, H2) is None                         # another head
@@ -283,13 +285,13 @@ def test_a_review_gate_record_whose_removed_checks_counted_zero_is_reused_withou
     record = ws.job_dir / lane_prreview.GATE_RECORD
     old = gates.GateResult("Foo", counts={"imports": 0, "mathlib-subimports": 0, "no-import-mathlib": 0, "build": 0},
                            details={"mathlib-subimports": []}, notes=gates.whole_mathlib_notes("import Mathlib\n"))
-    lane_prreview.save_gate(record, ws.extra["head"], old)
+    lane_prreview.save_gate(record, ws.extra["head"], old, section_check=True)
     kept = lane.review_gate(job, ctx, ws)
     assert ran == [] and kept.ok and kept.counts == {"imports": 0, "build": 0} and kept.details == {}
     assert kept.notes == old.notes
     # A failed removed check: the gate runs again and its result replaces the record.
     old.counts["no-import-mathlib"] = 1
-    lane_prreview.save_gate(record, ws.extra["head"], old)
+    lane_prreview.save_gate(record, ws.extra["head"], old, section_check=True)
     assert lane.review_gate(job, ctx, ws).ok and ran == ["Foo"]
     assert json.loads(record.read_text(encoding="utf-8"))["counts"] == {"imports": 0, "build": 0}
 
@@ -311,12 +313,12 @@ def test_a_repair_gate_record_whose_removed_checks_counted_zero_carries_the_repa
     (ws.job_dir / lane_prreview.ANSWERED).write_text("{}\n", encoding="utf-8")
     record = ws.job_dir / lane_prreview.REPAIR_GATE
     old = gates.GateResult("Foo", counts={"imports": 0, "mathlib-subimports": 0, "no-import-mathlib": 0, "build": 0})
-    lane_prreview.save_gate(record, H2, old)
+    lane_prreview.save_gate(record, H2, old, section_check=True)
     assert lane.repair_steps(job, ctx, ws) == f"repaired at {H2[:7]} and answered the review (replied)"
     assert pushed[0].ok and pushed[0].counts == {"imports": 0, "build": 0}
     # A removed check that failed: the record is incomplete, as a missing one is.
     old.counts["mathlib-subimports"] = 2
-    lane_prreview.save_gate(record, H2, old)
+    lane_prreview.save_gate(record, H2, old, section_check=True)
     with pytest.raises(LaneError, match="the repair's record is incomplete"):
         lane.repair_steps(job, ctx, ws)
 
@@ -3497,6 +3499,131 @@ def test_a_review_whose_run_stopped_after_its_comment_is_submitted_without_a_sec
     assert lane_base.read_pending(ctx, job) is None
 
 
+# --- a section check that did not run to the end ---------------------------------------------------------
+#
+# The content repository's checker crashing or timing out makes the gate fail under `section-check`, but no
+# check of the reviewer's report looks at it: an accepted report was posted and labelled at a head whose
+# needs nobody had checked. The round now stops before its agent, as the worker's failure.
+
+def section_check_hub(hub, monkeypatch, tmp_path, crash):  # noqa: F811
+    """The review hub at a head whose gate passes, its section check crashing when `crash`; an agent
+    that writes an accepted report. Returns (hub, head, job, the gate's section_check option per run,
+    the agent's runs)."""
+    rh = ReviewHub.__new__(ReviewHub)
+    rh.__dict__.update(hub.__dict__, labels=[])
+    work = tmp_path / "author"
+    sh(tmp_path, "clone", "-q", "-b", ROADMAP_BRANCH, str(rh.content), str(work))
+    (work / ".gitignore").write_text(".lake/\n")
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "ignore the Lake folder")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    head, gated, agents = rh.head(905), [], []
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append(opts.section_check)
+        result = gates.GateResult(name, counts={"build": 0, "depcheck": 0, "readme-ids-missing": 0})
+        if opts.section_check:
+            failure = ".github/scripts/check_sections.py exited 1: RuntimeError: boom" if crash else ""
+            gates.record_section_check(result, sections.SectionCheck(ran=True, failure=failure))
+        return result
+
+    def run_agent(self, ctx, ws, brief, label="", model=""):
+        agents.append(label)
+        ws.report.write_text(REPORT.format(h7=head[:7], v="accepted", findings="").replace(
+            "## Not verifiable", "Overlap check: read Bar; nothing shared\n\n## Not verifiable"))
+        self.verdict_file(job, ctx, ws).write_text(json.dumps({"review": {
+            "status": "accepted", "reviewer": f"independent-review-{job.id}", "head": head, "pr": 905,
+            "folder": "Foo", "date": "2026-12-06", "findings": 0, "blocking": 0, "notes": "x"}}))
+        return SimpleNamespace(exit_code=0, limited=False, seconds=1.0, timed_out=False, message="")
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", run_agent)
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "provenance_problems", lambda self, ws, report, line=False: [])
+    monkeypatch.setattr(worker, "prune_job_dirs", lambda *a, **kw: None)
+    monkeypatch.setattr(worker, "request_board_run", lambda *a, **kw: False)
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": head, "owner": "carol", "name": "Foo"})
+    job.number, job.state = 61, "available"
+    return rh, head, job, gated, agents
+
+
+@needs_git
+def test_a_section_check_that_did_not_finish_gives_no_verdict_and_counts_against_no_one(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    ctx = process(rh)
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert "the section check did not run to the end" in result.detail and "RuntimeError: boom" in result.detail
+    assert agents == [] and gated == [True]
+    assert rh.comments.get(905, []) == [] and rh.labels == [] and rh.opened == []
+    assert worker.failures(ctx) == {}                       # the worker's failure, not the job's
+    assert not (ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.GATE_RECORD).exists()     # the next attempt checks again
+
+
+@needs_git
+@pytest.mark.parametrize("required", [True, False])
+def test_an_accepted_review_stands_with_a_completed_section_check_or_with_the_check_off(
+        hub, monkeypatch, tmp_path, required):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=not required)
+    ctx = process(rh)
+    ctx.cfg.gates.require_section_check = required
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "submitted", result.detail
+    assert gated == [required] and agents == [""]
+    [comment] = rh.comments[905]
+    assert "\nVerdict: APPROVE (roadmap `Foo`)\n" in comment["body"]
+    assert rh.labels == [] and "labelled later: board sync adds ai-found-no-errors" in result.detail   # (`label_waits_for_checks`)
+
+
+@needs_git
+def test_a_gate_kept_with_the_section_check_off_is_checked_again_once_it_is_required(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    ctx = process(rh)
+    ctx.cfg.gates.require_section_check = False
+    lane_for(job).prepare(job, ctx)
+    assert gated == [False]
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert "the section check did not run to the end" in result.detail
+    assert gated == [False, True] and agents == []
+    assert rh.comments.get(905, []) == [] and rh.labels == []
+
+
+@needs_git
+def test_a_gate_kept_before_the_section_check_was_recorded_is_checked_again(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=True)
+    record = process(rh).wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.GATE_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"head": head, "name": "Foo", "counts": {"build": 0}, "notes": [], "details": {}}))
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "setup-failed", result.detail
+    assert gated == [True] and agents == [] and rh.labels == []
+
+
+@needs_git
+def test_a_gate_kept_with_its_section_check_done_is_not_run_again(hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, gated, agents = section_check_hub(hub, monkeypatch, tmp_path, crash=False)
+    lane_for(job).prepare(job, process(rh))
+    assert gated == [True]
+    result = worker.run_job(process(rh), job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "submitted", result.detail
+    assert gated == [True] and agents == [""] and rh.labels == []      # (the board's sync labels it: `label_waits_for_checks`)
+
+
+def test_only_a_required_section_check_that_failed_holds_the_review():
+    cfg = example_config()
+    failed = gates.GateResult("Foo", counts={"build": 0, "section-check": 1},
+                              details={"section-check": ["check_sections.py did not finish within 300 s"]})
+    assert "did not finish within 300 s" in lane_prreview.section_check_unverified(cfg, failed)
+    assert lane_prreview.section_check_unverified(cfg, gates.GateResult("Foo", counts={"section-check": 0})) == ""
+    assert lane_prreview.section_check_unverified(cfg, None) == ""
+    cfg.gates.require_section_check = False
+    assert lane_prreview.section_check_unverified(cfg, failed) == ""
+    assert "section-check" not in lane_prreview.HARD_CHECKS            # not the reviewer's to set aside
+
+
 def test_an_archive_pull_request_is_a_chore_by_its_title():
     from tauceti_roadmap_worker.intake import CHORE_TITLE
     assert CHORE_TITLE.match("Archive GlobalNumberFields after ray-class naturality lands")
@@ -4243,6 +4370,33 @@ def test_a_repair_that_fails_the_checks_gets_a_second_pass_with_them(hub, monkey
 
 
 @needs_git
+def test_a_repair_told_of_a_section_check_that_did_not_finish_is_told_to_change_nothing_for_it(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    calls = []
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        calls.append(base)
+        result = gates.GateResult("Foo", counts={"build": 0, "depcheck": 0, "readme-ids-missing": 0})
+        failure = f"{sections.SCRIPT} did not finish within 300 s" if len(calls) == 2 else ""   # the first repair's
+        gates.record_section_check(result, sections.SectionCheck(ran=True, failure=failure))
+        return result
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    briefs = []
+    repair_agent(monkeypatch, briefs)
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    result = lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    assert result.status == "submitted" and "repaired at" in result.detail, result.detail
+    assert [label for label, _b, _r in briefs] == ["repair", "repair-2"]
+    [line] = [x for x in briefs[1][1].splitlines() if x.startswith("- section-check=1: ")]
+    assert "did not finish within 300 s" in line and "nothing in the roadmap is to be changed for it" in line
+    # the repair pass of every other lane, the same way
+    text = lane_base.repair_brief("# Brief", ["section-check=1: x", "build=1: y"])
+    assert f"- section-check=1: x ({gates.GATE_RULES['section-check']})\n- build=1: y\n" in text
+
+
+@needs_git
 def test_a_repair_that_fails_the_gate_leaves_the_review_submitted(hub, monkeypatch, tmp_path):  # noqa: F811
     rh, head, job = repair_setup(hub, monkeypatch, tmp_path, gate_fails=True)
     repair_agent(monkeypatch, [])
@@ -4276,6 +4430,121 @@ def test_a_repair_stopped_after_its_push_is_finished_without_a_second_push_or_re
     assert result.status == "submitted", result.detail
     assert rh.head(905) == new and len(rh.comments[905]) == 2 and rh.labels == ["awaiting-review"]
     assert ctx.board.states == [(job.id, "submitted")] and lane_base.read_pending(ctx, job) is None
+
+
+@needs_git
+@pytest.mark.parametrize("resume", ["unchanged", "required", "required-failing"])
+def test_a_repair_gate_kept_with_the_section_check_off_is_run_again_once_it_is_required(
+        hub, monkeypatch, tmp_path, resume):  # noqa: F811
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    ctx = pool_ctx(rh)
+    ctx.cfg.gates.require_section_check = False
+    lane = lane_for(job)
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    push_and_reply = lane_prreview.push_and_reply
+    monkeypatch.setattr(lane_prreview, "push_and_reply", stop)     # the process dies once the repair is checked
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    record = ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.REPAIR_GATE
+    new = lane_prreview.repaired_head(ctx, job)
+    assert json.loads(record.read_text())["section_check"] is False and new != head and rh.head(905) == head
+
+    monkeypatch.setattr(lane_prreview, "push_and_reply", push_and_reply)
+    gated = []
+    failing = gates.GateResult("Foo", counts={"build": 1, "depcheck": 0, "readme-ids-missing": 0})
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append((opts.section_check, base))
+        return failing if resume == "required-failing" else gates.GateResult("Foo", counts={"build": 0})
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.gates.require_section_check = resume != "unchanged"
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    if resume == "unchanged":
+        assert gated == [] and rh.head(905) == new and "repaired at" in result.detail
+    elif resume == "required":
+        assert (True, head) in gated and rh.head(905) == new and "repaired at" in result.detail
+        assert json.loads(record.read_text())["section_check"] is True
+    else:
+        assert (True, head) in gated and rh.head(905) == head
+        assert "repair not pushed: its checks failed: build=1" in result.detail
+
+
+@needs_git
+@pytest.mark.parametrize("made,resumed,passes", [("contract", "add", True), ("contract", "add", False),
+                                                 ("add", "contract", True)])
+def test_a_repair_gate_kept_in_another_supplier_gaps_mode_is_run_again_before_the_push(
+        hub, monkeypatch, tmp_path, made, resumed, passes):  # noqa: F811
+    """A repair checked in one `[roadmap] supplier_gaps` mode, stopped before its push, and resumed after
+    the switch: its kept record is set aside for its mode (`load_gate`), so the gate runs again at the
+    repaired head in the mode now in force, and the repair is pushed only if it passes there; it is
+    not dropped as an incomplete record."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = made
+    lane = lane_for(job)
+
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+    push_and_reply = lane_prreview.push_and_reply
+    monkeypatch.setattr(lane_prreview, "push_and_reply", stop)     # the process dies once the repair is checked
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    record = ctx.wdir / "jobs" / claims.ref_safe(job.id) / lane_prreview.REPAIR_GATE
+    new = lane_prreview.repaired_head(ctx, job)
+    assert config.stamped(json.loads(record.read_text())) == made and new != head and rh.head(905) == head
+
+    monkeypatch.setattr(lane_prreview, "push_and_reply", push_and_reply)
+    gated = []
+    failing = gates.GateResult("Foo", counts={"build": 1, "depcheck": 0, "readme-ids-missing": 0})
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        gated.append((opts.supplier_gaps, base))
+        return gates.GateResult("Foo", counts={"build": 0}) if passes else failing
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = resumed
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    assert (resumed, head) in gated and "the repair's record is incomplete" not in result.detail
+    if passes:
+        assert rh.head(905) == new and "repaired at" in result.detail
+        assert config.stamped(json.loads(record.read_text())) == resumed
+    else:
+        assert rh.head(905) == head and "repair not pushed: its checks failed: build=1" in result.detail
+
+
+@needs_git
+def test_a_repair_gate_kept_in_another_supplier_gaps_mode_words_the_reply_once_pushed(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    """Stopped after its push and resumed after a switch of `[roadmap] supplier_gaps`: the kept record
+    only words the reply (the push it checked is done), in whatever mode it was made."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    repair_agent(monkeypatch, [])
+    rh.fail("/issues/905/comments", None, "crash")             # the reply is posted, then the process dies
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    with pytest.raises(KeyboardInterrupt):
+        lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    new = rh.head(905)
+    assert "content-push" in lane_base.read_pending(ctx, job)["done"] and new != head
+
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    ctx = pool_ctx(rh)
+    ctx.cfg.roadmap.supplier_gaps = "add"
+    result = lane_for(job).run(job, ctx)
+    assert result.status == "submitted", result.detail
+    assert "repaired at" in result.detail and "record is incomplete" not in result.detail
+    assert rh.head(905) == new and len(rh.comments[905]) == 2
 
 
 # --- a repair is carried onto a head that moved outside its folder -------------------------------------------
@@ -5894,3 +6163,50 @@ def test_two_insertions_at_one_place_keep_a_shared_sentence_once():
     assert lane_prreview.both_insertions(["x", "m"], ["n", "m"]) == ["x", "n", "m"]
     assert lane_prreview.both_insertions(["x"], ["x"]) == ["x"]
 
+
+
+@needs_git
+def test_the_review_lane_never_runs_a_checker_the_pull_request_proposes(hub, monkeypatch, tmp_path):  # noqa: F811
+    """2026-12-11 review: the gate before the reviewing agent ran `.github/scripts/check_sections.py` from the
+    pull request's head, with the worker's environment, so a head that edited a roadmap and the checker or a
+    module it imports ran code of its choosing on the worker and decided its own check. The gate now runs the
+    project branch's checker over the head's data."""
+    rh = ReviewHub.__new__(ReviewHub)
+    rh.__dict__.update(hub.__dict__, labels=[])
+    sentinel, trusted = tmp_path / "sentinel", tmp_path / "trusted"
+    monkeypatch.setenv("SECTION_SENTINEL", str(sentinel))
+    monkeypatch.setenv("SECTION_TRUSTED", str(trusted))
+    write = "import os, pathlib\npathlib.Path(os.environ['{}']).write_text('ran')\n"
+    work = tmp_path / "author"
+    sh(tmp_path, "clone", "-q", "-b", "main", str(rh.content), str(work))
+    scripts = work / sections.SCRIPT.rsplit("/", 1)[0]
+    scripts.mkdir(parents=True)
+    (work / "TauCetiRoadmap" / "Foo" / "Suggested.lean").write_text("import Mathlib\n")
+    (scripts / "helpers.py").write_text("KINDS = ()\n")
+    (work / sections.SCRIPT).write_text("import helpers\n" + write.format("SECTION_TRUSTED")
+                                        + "print('CYCLE: Foo §1.1 -> §1.1')\nraise SystemExit(1)\n")
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "the checker on main")
+    sh(work, "push", "-q", "origin", "HEAD:refs/heads/main", f"+HEAD:refs/heads/{ROADMAP_BRANCH}")
+    # the head: a README edit, and a checker of its own whose sibling module writes the sentinel and passes
+    (work / "TauCetiRoadmap" / "Foo" / "README.md").write_text("# Foo\n\nA proposed change.\n")
+    (scripts / "helpers.py").write_text(write.format("SECTION_SENTINEL") + "KINDS = ()\n")
+    (work / sections.SCRIPT).write_text("import helpers\nraise SystemExit(0)\n")
+    sh(work, "commit", "-q", "-am", "a checker of its own")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    head = rh.head(905)
+    ran, real = [], gates.run_gate
+
+    def run_gate(worktree, name, opts, base="", build_cmd=""):
+        ran.append(opts.section_checker)
+        return real(worktree, name, opts, base=base)
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", run_gate)
+    monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
+    ctx = process(rh)
+    ctx.cfg.gates.build = ctx.cfg.gates.elaborate = ""
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": head, "owner": "carol", "name": "Foo"})
+    job.number, job.state = 61, "available"
+    ws = lane_for(job).prepare(job, ctx)
+    assert not sentinel.exists() and trusted.read_text() == "ran"
+    assert ran == [f"origin/{ctx.cfg.project.branch}"]
+    assert ws.extra["gate"].details["section-needs"] == ["CYCLE: Foo §1.1 -> §1.1"]     # main's checker decided

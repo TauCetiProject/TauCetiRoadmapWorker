@@ -98,6 +98,7 @@ from .base import (
     pr_head,
     pr_mode,
     read_pending,
+    repair_line,
     repair_order_file,
     roadmap_readmes,
     scrub_paths,
@@ -243,14 +244,29 @@ def pull_request_document(number: int, data: dict, owner: str, change: str = "",
 
 # The automatic checks an acceptance may not pass over in silence, each in the words the lane's refusal uses.
 HARD_CHECKS = {"build": "the roadmap's Lean files do not build",
-               "depcheck": "the merge-order check reports a cycle or a supplier that comes later"}
+               "depcheck": "the merge-order check reports a cycle or a supplier that comes later",
+               "section-needs": "the section check reports needs of sections that form a cycle, cite nothing or "
+                                "cannot be met"}
+
+
+def section_check_unverified(cfg, gate: gates.GateResult | None) -> str:
+    """Why the review cannot rest on this gate result: with `[gates] require_section_check`, the content
+    repository's section check did not run to the end (`section-check`), so the needs it would have
+    checked are unverified; '' otherwise. Not a check the reviewer weighs (`HARD_CHECKS`): no verdict
+    is given until the check runs, or until the operator turns it off."""
+    if gate is None or not cfg.gates.require_section_check or not gate.counts.get("section-check"):
+        return ""
+    why = next((str(getattr(h, "text", h)) for h in gate.details.get("section-check", [])), "")
+    return ("the section check did not run to the end" + (f" ({why})" if why else "")
+            + "; the review waits for a run that completes (or `[gates] require_section_check = false`)")
+
 
 GATE_PREAMBLE = """These are the results of automatic scanners, not findings. For each check below, look at what it \
 flagged and decide. A false positive is dropped; if you drop any, say so in one plain line of your report, \
 `Automatic checks set aside as false positives: …`, describing each in words. A real failure of a check about \
 substance becomes a finding in your own words (or a small correction, when it misleads a reader without touching a \
-stated result); a real failure of a check about form becomes a format note. The build failing, or a cycle or an \
-upward supplier, is always a finding when real. In the review, never name a check by a label and never cite this \
+stated result); a real failure of a check about form becomes a format note. The build failing, a cycle or an \
+upward supplier, or a blocking line of the section check, is always a finding when real. In the review, never name a check by a label and never cite this \
 file: say what the rule is and why it matters here."""
 
 
@@ -1433,8 +1449,12 @@ def merged_prose(base: str, ours: str, theirs: str) -> str | None:
     return merged if merged and merged.strip() and PARAGRAPH_MARK not in merged else None
 
 
-def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "contract") -> None:
+def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "contract", *,
+              section_check: bool) -> None:
+    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`)
+    and the `[roadmap] supplier_gaps` mode it was made in (`config.stamp`)."""
     data = {"head": head, "name": result.name, "counts": result.counts, "notes": result.notes,
+            "section_check": section_check,
             "details": {k: [f"line {h.line}: {h.text}" if getattr(h, "line", 0) else str(getattr(h, "text", h))
                             for h in v] for k, v in result.details.items()}, **stamp(mode)}
     if result.additions:
@@ -1442,19 +1462,25 @@ def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "cont
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def load_gate(path: Path, head: str, mode: str = "contract") -> gates.GateResult | None:
-    """The gate result an earlier attempt of the job recorded at `head`, or None. A record made by another
-    version of the gate may count checks the gate does not have (keys outside `gates.GATE_RULES`). When
-    each such count is zero and the record's `imports` count is zero too, those keys are dropped and the
-    record is kept (its `ok` is that of the counts kept). It is set aside (None) when such a check failed,
-    or when `imports` failed beside one (that count may be the other version's rule): the review's gate
-    then runs again, and a repair's record is incomplete. A record made in another `[roadmap] supplier_gaps`
-    mode than `mode` (its stamp, `config.stamped`; none: "contract") is set aside too."""
+def load_gate(path: Path, head: str, mode: str = "contract",
+              section_check: bool = False) -> gates.GateResult | None:
+    """The gate result an earlier attempt of the job recorded at `head`, or None. With `section_check`,
+    only a result whose gate ran the section check: one kept while `[gates] require_section_check` was
+    off, or in a record that does not say, is None. A record made by another version of the gate may
+    count checks the gate does not have (keys outside `gates.GATE_RULES`). When each such count is zero
+    and the record's `imports` count is zero too, those keys are dropped and the record is kept (its `ok`
+    is that of the counts kept). It is set aside (None) when such a check failed, or when `imports`
+    failed beside one (that count may be the other version's rule): the review's gate then runs again,
+    and a repair's record is incomplete. A record made in another `[roadmap] supplier_gaps` mode than
+    `mode` (its stamp, `config.stamped`; none: "contract") is set aside too: the review's gate runs
+    again, and a repair's gate runs again before its push (`repair_steps`)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or data.get("head") != head or not isinstance(data.get("counts"), dict):
+        return None
+    if section_check and data.get("section_check") is not True:
         return None
     if stamped(data) != mode:
         return None
@@ -1753,17 +1779,25 @@ class PRReviewLane(Lane):
 
     def review_gate(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateResult | None:
         """The push gate with the targeted build on the head reviewed (None in a dry run). Its result
-        is kept in the job folder, so a later attempt at the same head does not build again."""
+        is kept in the job folder, so a later attempt at the same head does not build again. With
+        `[gates] require_section_check`, a section check that did not run to the end raises LaneError
+        before any agent runs (`section_check_unverified`): the round is the worker's failure, and no
+        verdict is given on a head whose needs nobody checked. Such a result is not kept, and a kept
+        result whose gate did not run the section check is not used while the check is required."""
         if ctx.dry_run:
             return None
         head, record = ws.extra["head"], ws.job_dir / GATE_RECORD
-        kept = load_gate(record, head, self.gap_mode(job, ctx, ws))
-        if kept is not None:
-            return kept
-        cfg = ctx.cfg
-        result = gates.run_gate(ws.workdir, job.name, self.gate_options(job, ctx, ws), base=fetch_pr_base(ctx, ws),
-                                build_cmd=cfg.gates.build)
-        save_gate(record, head, result, self.gap_mode(job, ctx, ws))
+        mode = self.gap_mode(job, ctx, ws)
+        result = load_gate(record, head, mode, section_check=ctx.cfg.gates.require_section_check)
+        if result is None:
+            opts = self.gate_options(job, ctx, ws)
+            result = gates.run_gate(ws.workdir, job.name, opts, base=fetch_pr_base(ctx, ws),
+                                    build_cmd=ctx.cfg.gates.build)
+            if not result.counts.get("section-check"):
+                save_gate(record, head, result, mode, section_check=opts.section_check)
+        unverified = section_check_unverified(ctx.cfg, result)
+        if unverified:
+            raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
         return result
 
     def gate_options(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateOptions:
@@ -1780,6 +1814,10 @@ class PRReviewLane(Lane):
                                              siblings=sibling_readmes(ctx.state, cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.folder = board.prreview_folder(job)
+        opts.sections_base = pr_base(ctx, ws)      # a repair's gate diffs against the head it repaired
+        # The head is the pull request's: the section check runs the project branch's script and modules on its
+        # data, never what the head proposes under `.github/scripts/` (which would run before the reviewer).
+        opts.section_checker = f"origin/{cfg.project.branch}"
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         active = re.escape(cfg.roadmap.active_dir)
         if opts.supplier_gaps == "add" and "ported" in ws.extra:
@@ -1933,7 +1971,7 @@ class PRReviewLane(Lane):
             if listed:
                 problems.append("report: an acceptance lists no finding (small corrections and format notes do not "
                                 "block, findings do), but it has " + "; ".join(listed[:5]))
-            # The two automatic checks whose real failure is always a finding: an acceptance does not pass
+            # The automatic checks whose real failure is always a finding: an acceptance does not pass
             # over one in silence. The reviewer either reports it or says in words why it is a false positive.
             gate = ws.extra.get("gate")
             hard = [words for key, words in HARD_CHECKS.items() if gate is not None and gate.counts.get(key)]
@@ -2260,7 +2298,21 @@ class PRReviewLane(Lane):
             self.refuse_moved(job, ctx, ws, head)
             self.run_repair(job, ctx, ws, report)
         new = repaired_head(ctx, job)
-        gate = load_gate(ws.job_dir / REPAIR_GATE, new, self.gap_mode(job, ctx, ws))
+        # Before the push, the kept result answers to the gate as it now is: one kept while a required
+        # section check was off, or in the other `[roadmap] supplier_gaps` mode, is run again at the
+        # repaired head. Once pushed, it only words the reply (the push it checked is done), whatever
+        # it ran and in whichever mode.
+        record, pushing, mode = ws.job_dir / REPAIR_GATE, owes(ctx, job, CONTENT_PUSH), self.gap_mode(job, ctx, ws)
+        other = "add" if mode == "contract" else "contract"
+        gate = load_gate(record, new, mode, section_check=ctx.cfg.gates.require_section_check and pushing)
+        if new and gate is None:
+            elsewhere = load_gate(record, new, other)
+            if not pushing:
+                gate = elsewhere
+            elif load_gate(record, new, mode) is not None:
+                gate = self.regate_repair(job, ctx, ws, new, "did not run the section check")
+            elif elsewhere is not None:
+                gate = self.regate_repair(job, ctx, ws, new, f'were made under `[roadmap] supplier_gaps = "{other}"`')
         if not new or gate is None or not report.is_file():
             raise LaneError("the repair's record is incomplete")
         if ws.extra.get("status") == "accepted" and new != head and owes(ctx, job, CONTENT_PUSH):
@@ -2330,6 +2382,25 @@ class PRReviewLane(Lane):
             raise LaneError(f"the pull request moved from {head[:7]} to {found[:7]} before the repair started; "
                             "no repair was made (the next round reviews that head)")
 
+    def regate_repair(self, job: Job, ctx: Context, ws: Workspace, new: str, why: str) -> gates.GateResult:
+        """The gate run again on the repaired head `new`, as `review_gate` runs it again on the head
+        reviewed: its kept result `why` (did not run the section check `[gates] require_section_check`
+        now requires, or was made in the other `[roadmap] supplier_gaps` mode). The repair is not pushed
+        (LaneError) unless the worktree is at `new` and the gate passes there, in the mode now in force,
+        against the head the repair stands on."""
+        wt = ws.workdir
+        if gitops.git(wt, "rev-parse", "HEAD", check=False).strip() != new:
+            raise LaneError(f"the repair's kept checks at {new[:7]} {why}, and the worktree is no longer at that "
+                            "head to run them again")
+        base = carried_onto(ctx, job) or merged_base(ctx, job) or ws.extra["head"]
+        problems, gate = gate_problems(ctx, ws, job.name, board.prreview_folder(job),
+                                       self.gate_options(job, ctx, ws), base=base)
+        if problems:
+            raise LaneError("its checks failed: " + "; ".join(problems[:3]))
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
+        return gate
+
     def carry(self, job: Job, ctx: Context, ws: Workspace, head: str, new: str,
               gate: gates.GateResult) -> tuple[str, gates.GateResult]:
         """Before the repair's push: (the repaired head, its gate result), carried onto the pull
@@ -2375,7 +2446,8 @@ class PRReviewLane(Lane):
             raise LaneError(f"the pull request moved to {found[:7]} while the fix ran, and on that head "
                             "its checks failed: " + "; ".join(problems[:3]))
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws))
+        save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
         owe(ctx, job, ws, (), content={"sha": carried})
         entry = read_pending(ctx, job) or {}
         entry["repair"] = {**{k: v for k, v in kept_commit(entry, "repair").items() if k != "merged"},
@@ -2492,7 +2564,7 @@ class PRReviewLane(Lane):
                 # failing was thrown away, and the next round's repair failed the same way).
                 brief = (brief + "\n\n## The worker's checks failed\n\nYour previous run of this repair is in the "
                          "worktree (committed); the worker's checks then reported:\n\n"
-                         + "\n".join(f"- {p}" for p in problems[:12])
+                         + "\n".join(f"- {repair_line(p)}" for p in problems[:12])
                          + "\n\nRepair these too, commit, and rewrite the report (every H section, as before).\n")
                 (ws.job_dir / f"brief-{label}.md").write_text(brief, encoding="utf-8")
             kept = board_snapshot(job, ctx, ws)
@@ -2520,7 +2592,8 @@ class PRReviewLane(Lane):
         if problems:
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
         new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
-        save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws))
+        save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
+                  section_check=ctx.cfg.gates.require_section_check)
         if text or block:
             kept = {**(text or {}), "read": ws.extra.get("pr_prose", ""), "read_body": ws.extra.get("pr_body", ""),
                     **({"summary": block} if block else {})}

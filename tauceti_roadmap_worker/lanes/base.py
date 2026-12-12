@@ -38,6 +38,7 @@ from .. import (
     prompts,
     prreviews,
     references,
+    sections,
     signatures,
     sources,
     usage,
@@ -863,6 +864,7 @@ class Lane:
             "ORDER": str(order_file), "SUPPLIERS": ", ".join(earlier) or "none yet",
             "DROPPED": ", ".join(dropped) or "none",
             "DEPCHECK": self.depcheck_command(job, ctx, ws, order_file),
+            "SECTIONCHECK": self.sectioncheck_command(job, ctx, ws),
             "GAPS": declared_gaps(ws.package(cfg, job.name)),
             "OCR": ocr_line(cfg),
             "LIBRARY": library_description(ws.content),
@@ -1106,6 +1108,20 @@ class Lane:
         pr = ws.extra.get("pr")
         return ctx.cli("gate", "--depcheck", readme, "--name", job.name, "--order", str(order_file), "--movable",
                        *content, *(("--pr", str(pr)) if isinstance(pr, int) and pr else ()))
+
+    def sectioncheck_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The content repository's section check an agent runs on the README it works on: in place in
+        a pull request's worktree (against the branch it merges into), else over the content checkout
+        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script,
+        or that it is off with `[gates] require_section_check = false` (the gates do not run it then)."""
+        if not ctx.cfg.gates.require_section_check:
+            return sections.OFF
+        readme = Path(ws.extra.get("readme") or ws.package(ctx.cfg, job.name) / "README.md")
+        in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
+        if not sections.available(ws.workdir if in_tree else ws.content):
+            return sections.UNAVAILABLE
+        return ctx.cli("gate", "--sections", str(readme), "--name", job.name, "--content", str(ws.content),
+                       *(("--base", pr_base(ctx, ws)) if in_tree else ()))
 
     def fetch_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The command line an agent runs to fetch a source through the service."""
@@ -2123,9 +2139,15 @@ def declared_gaps(pkg: Path) -> str:
     return gaps_listing(plan if isinstance(plan, dict) else {})
 
 
+def repair_line(problem: str) -> str:
+    """A problem as a repair brief lists it: a section check that did not run to the end (`section-check`)
+    with its rule, which says that nothing in the roadmap is to be changed for it."""
+    return f"{problem} ({gates.GATE_RULES['section-check']})" if problem.startswith("section-check=") else problem
+
+
 def repair_brief(brief: str, problems: list[str]) -> str:
     return (brief.rstrip() + "\n\n## Repair\n\nThe worker's checks found these problems in your deliverables:\n\n"
-            + "\n".join(f"- {p}" for p in problems[:60])
+            + "\n".join(f"- {repair_line(p)}" for p in problems[:60])
             + "\n\nRepair these problems in place; change nothing else. Keep every file you already wrote, edit only "
               "what each problem names, and keep the report in its required shape.\n")
 

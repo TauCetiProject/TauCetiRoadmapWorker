@@ -158,6 +158,10 @@ dropped_names_file = ""
 outside_folder_allow = []
 # Run the dependency check against the merge order as part of the gate.
 require_depcheck = true
+# Run the content checkout's section check (`.github/scripts/check_sections.py`) in the push gates and
+# the package gate; a checkout without the script is not checked. A crash or a timeout fails the gate
+# as a failure of the check, so this is the switch while the script misbehaves.
+require_section_check = true
 # The files a roadmap folder may hold besides `*.lean` files (always allowed) and the folders of nested
 # roadmaps. Anything else in it (SOURCES.md, PROGRESS.md, STATUS.md, notes, scratch) is a `stray-files`
 # hit, which fails the push gate: a roadmap's sources are its README's references.

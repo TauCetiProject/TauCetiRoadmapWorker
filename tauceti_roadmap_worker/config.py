@@ -186,6 +186,8 @@ class Gates:
     dropped_names_file: str = ""
     outside_folder_allow: list[str] = field(default_factory=list)
     require_depcheck: bool = True
+    # Run the content checkout's `.github/scripts/check_sections.py` in the gates (skipped where absent).
+    require_section_check: bool = True
     # The files a roadmap folder may hold besides `*.lean` files (always allowed) and the folders of
     # nested roadmaps; anything else in it is a `stray-files` hit of the push gate.
     roadmap_files: list[str] = field(default_factory=lambda: ["README.md", "Suggested.lean", "metadata.toml"])
