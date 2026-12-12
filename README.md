@@ -75,6 +75,7 @@ tauceti-roadmap --conf $CONF status                        # the board's jobs by
 tauceti-roadmap --conf $CONF usage --by lane               # the tokens this host's agent runs used
 tauceti-roadmap --conf $CONF roadmaps grep 'Poisson summation'   # search every open roadmap pull request
 tauceti-roadmap --conf $CONF roadmaps overlaps                    # shared roadmaps, cited ids a revision drops
+tauceti-roadmap --conf $CONF roadmaps stale-imports               # imports the library pins of each merge lack
 ```
 
 ## Where things live

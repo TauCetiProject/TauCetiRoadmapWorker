@@ -1493,6 +1493,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `label` | `"ai-found-no-errors"` | the label an accepted head carries on the content repository |
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
+| `pinned_packages` | `{ TauCeti = "TauCeti", Mathlib = "mathlib" }` | the library packages whose pins a pull request's imports are checked against before the approval label stands, and by `roadmaps stale-imports` (the approval label, below): root module name -> the package's name in `lake-manifest.json`; an import of any other root is not checked; `{}`: none is |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
 | `label_waits_for_checks` | `true` | `label` is on only when nothing of the pull request is still to be reviewed: off an accepted pull request, with the approval label, while a review round of it is under way or one of its folders is due such a check of the text, and only a run of `board sync` that can label the content repository puts it on (no lane does); the checks get at least one place a run. The wait does not apply to a head a human approved, `operator_prs`, or with `text_per_run` or `per_run` 0, though a carried record still counts there on an unlabelled pull request whose folders' latest reviews settle it. Before switching it off, pause the checks until no pull request waits ("The label waits for the reviews still to come", below); `false`: the label follows the acceptance alone |
@@ -2189,8 +2190,10 @@ approval is all that stands between it and a merge. That is: it carries the acce
 is under way or a check of its text is due) and not the label of a review its author has yet to answer (`[replies]
 awaiting_author`), it waits for nothing by the reading above (and every answer that reading needs
 came), it is no draft, no approving review stands and no reviewer requests changes, it is not in the
-merge queue, and it does not conflict with its base branch. The first two are read from the run's own
-index and dependency records; the rest is read afresh for the pull requests those admit
+merge queue, it does not conflict with its base branch, and its Lean files import no library module that
+the pins of its merge lack ("Imports the pins lack", below). The first two are read from the run's own
+index and dependency records, the imports from the mirror; the rest is read afresh for the pull requests
+those admit
 (`deplabels.merge_states`, one GraphQL query per 40). GitHub computes whether a pull request merges
 only when asked, so an `UNKNOWN` is read again, three readings in all, five seconds apart; one still
 unknown, or a pull request GitHub gave no answer for, keeps the label as it is (`#N: <label> left as it
@@ -2205,6 +2208,43 @@ sync` takes the label off in the write that puts `awaiting-author` on a pull req
 write that takes the acceptance label off (`#N: <label> removed (ai-found-no-errors is off)`); it
 never adds it. Create the label on the content repository beforehand to give it a colour and a
 description.
+
+**Imports the pins lack.** A pull request's `build` check is from its last push. When main's pin of a
+library moves, the library renames or splits modules, and an open pull request whose Lean file still
+imports the old name keeps its green check (2026-12-12: two pull requests importing
+`TauCeti.Analysis.Complex.Herglotz`, which main's new Tau Ceti pin had made the directory `Herglotz/`,
+carried the approval label, were approved, and failed the merge queue 19 times with `bad import`). So,
+for the pull requests the rules above admit, and before GitHub is asked about their merge state, the run
+reads (module `pinnedimports`):
+
+- the Lean files the pull request adds or changes under the roadmap directories, at its head in the mirror;
+- every module an import of theirs names, in code (`import X`, with `public`, `meta` and `all` as Lean's
+  header allows them; a line inside a comment is no import), whose root `[prreview] pinned_packages` maps to
+  a package of `lake-manifest.json` (default `{ TauCeti = "TauCeti", Mathlib = "mathlib" }`; a module of the
+  repository itself, of Lean or of another package is not checked);
+- the pins: the base branch's `lake-manifest.json`, or the pull request's own when it changes that file (a
+  pin bump's imports follow its new pins). A pull request's own manifest is read only when its author is
+  in `[roadmap] pool`, and only for its commits: each package must still come from the URL the base branch
+  names. A manifest is the pull request's text, and without this anyone could make the host fetch a
+  repository or a commit of their choosing. Any other pull request that changes the file is not checked;
+- the `.lean` files of each such package at its pin. They are listed without the GitHub API: a fetch of
+  that one commit without blobs, at depth 1, into a scratch repository under
+  `<state>/library-modules/` that is removed after, then `git ls-tree`. The list is kept there, one file per
+  package URL and commit (written under a temporary name and renamed), so a host fetches each pin once
+  (Tau Ceti: about a second and 3 MB fetched, a 4 MB list; Mathlib: under a second, 0.5 MB); a run reads
+  each list once. Only `https` URLs are fetched.
+
+A pull request one of whose imports names a module whose file the package lacks is not ready: the label
+is not added, and is removed where it stands (`#N: <label> removed (<file> imports <module>, which
+<package> at <rev> does not have (and 2 more))`). One whose imports could not be checked (the manifest
+not read, a package it does not pin, a module list not fetched: no network, say) keeps the label as it
+is (`#N: <label> left as it is (its imports were not checked: ...)`), like an unanswered merge state.
+
+`tauceti-roadmap roadmaps stale-imports [--pr N]` prints the same finding for every open roadmap pull
+request (it refreshes the index as `dependency-labels` does, and writes no label): one line per missing
+import, `#N author <file>: <module>: became a directory with Basic.lean, ... (<package> at <rev>)` or `...:
+absent (...)`, a `#N: not checked (...)` line for a pull request with no answer, and a count. Run it after
+a pin moves on main, and ask the authors it names to rebase onto the new pins.
 
 **A pull request handed to the maintainers.** Sometimes the maintainers decide to merge a pull request
 on their own reading, without waiting for the AI review to accept it (a family of roadmaps that many
@@ -3099,6 +3139,7 @@ machine are here:
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |
+| `library-modules/<package>-<url hash>-<rev>.txt` | the `.lean` files of a pinned library package at one commit (Tau Ceti about 4 MB, Mathlib 0.4 MB), listed once from a fetch without blobs, for the approval label's check of imports and `roadmaps stale-imports`; `.fetch-*` is a fetch under way |
 | `workers/<id>/attempts.json` | failures per job on this worker |
 | `workers/<id>/pending-push.json`, `workers/<id>/jobs/<JOB>/pending-push/` | submissions that stopped part-way (a failed push or comment, a lost lease, a crash): the record (commits, branch, pull request, the steps `outstanding` and `done`) and the run (the job's deliverables, and the content commit as a bundle and a `refs/tauceti-pending/` ref): the next attempt on this worker finishes them without running the agent |
 | `workers/<id>/rounds.log` | every line the worker printed, timestamped (what `tail` follows) |

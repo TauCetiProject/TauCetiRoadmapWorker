@@ -278,6 +278,11 @@ dependency_label = ""
 # is not in the merge queue and does not conflict with its base branch. `board sync` takes it off when
 # it puts `awaiting_author` on. Empty: the run keeps no such label.
 approval_label = ""
+# Nor does that label stand on a pull request whose Lean files import a module that these packages lack at
+# the pins its merge builds with (the base branch's lake-manifest.json, or its own when it changes that
+# file and its author is in `[roadmap] pool`); `roadmaps stale-imports` lists such imports. Root module name -> the package's name in
+# lake-manifest.json; an import of any other root is not checked. {}: none is.
+pinned_packages = { TauCeti = "TauCeti", Mathlib = "mathlib" }
 per_run = 3
 # Each roadmap folder of an accepted pull request whose title and description are not what its review
 # read (they changed since, or the review predates the check of the text against the change: its
