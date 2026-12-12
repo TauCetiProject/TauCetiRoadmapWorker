@@ -51,6 +51,15 @@ its base branch
 request GitHub gave no answer for, or whose mergeability it had not computed after `TRIES` readings,
 keeps the label as it is. Merged pull requests lose it.
 
+Before GitHub is asked about them, the pull requests the rest admits have their imports checked
+(`pinnedimports`): the Lean files a pull request adds or changes must import no library module that the
+pins of its merge lack (the base branch's `lake-manifest.json`, or its own when it changes that file),
+each pin's module list read once a run. A `build` check is from the last push, and on 2026-12-12 two
+pull requests importing a module that main's new Tau Ceti pin had split into a directory carried the
+label, were approved, and failed the merge queue 19 times. One with such an import is not ready
+(`<file> imports <module>, which <package> at <rev> does not have`); one whose imports could not be
+checked (the manifest not read, a module list not fetched) keeps the label as it is.
+
 A pull request an operator handed to the maintainers (`[prreview] handed_over_prs`) is the exception:
 the maintainers merge it on their own reading, without the acceptance label, so the approval label is
 on it whatever else it carries or waits for, until an approving review stands or it merges.
@@ -63,7 +72,7 @@ import subprocess
 import time
 from urllib.parse import quote
 
-from . import openroadmaps, overlaps
+from . import openroadmaps, overlaps, pinnedimports
 from .gh import GHError
 
 BATCH = 40
@@ -405,11 +414,26 @@ def run(ctx, label: str, approval: str = "") -> list[str]:
     for number in merged or []:
         write("DELETE", number, "merged")
     if approval:
-        _approval(ctx, prs, free, approval, write, out)
+        _approval(ctx, index, prs, free, approval, write, out)
     return out
 
 
-def _approval(ctx, prs: list[dict], free: dict[int, bool | None], approval: str, write, out: list[str]) -> None:
+def pinned_verdicts(state, index: dict, prs: list[dict], numbers, packages: dict[str, str],
+                    trusted: frozenset[str] | set[str] = frozenset()) -> dict[int, tuple]:
+    """Number -> (False, the first missing import and how many more) for each pull request of `numbers` whose
+    Lean files import a library module its merge's pins lack (`pinnedimports.check`), (None, why) for one
+    with no answer, (True, "") for the rest. Each module list is read once for all of them. `trusted`: the
+    logins whose own `lake-manifest.json` is read when their pull request changes it (the pool)."""
+    libraries, by_number, out = pinnedimports.Libraries(state), {p["pr"]: p for p in prs}, {}
+    for number in numbers:
+        found, why = pinnedimports.check(state, index, by_number[number], packages, libraries, trusted)
+        out[number] = ((None, f"its imports were not checked: {why}") if found is None else
+                       (False, pinnedimports.reason(found)) if found else (True, ""))
+    return out
+
+
+def _approval(ctx, index: dict, prs: list[dict], free: dict[int, bool | None], approval: str, write,
+              out: list[str]) -> None:
     """Keep `approval` (module docstring) on the open pull requests of `prs`, given which of them wait
     for nothing (`free`), and take it off merged ones."""
     repo, accept, author = ctx.cfg.repositories.content, ctx.cfg.prreview.label, ctx.cfg.replies.awaiting_author
@@ -435,8 +459,14 @@ def _approval(ctx, prs: list[dict], free: dict[int, bool | None], approval: str,
             verdicts[number] = (False, "it is approved")
         else:
             ask.append(number)
-    for number, node in merge_states(ctx.gh, repo, ask).items():
+    # A missing import settles it without GitHub; an import not checked holds back only a "ready".
+    pinned = pinned_verdicts(ctx.cfg.state_dir(), index, prs, ask, ctx.cfg.prreview.pinned_packages,
+                             set(ctx.cfg.roadmap.pool))
+    for number, node in merge_states(ctx.gh, repo, [n for n in ask if pinned[n][0] is not False]).items():
         verdicts[number] = only_approval(node)
+        if verdicts[number][0] and pinned[number][0] is None:
+            verdicts[number] = pinned[number]
+    verdicts.update({n: got for n, got in pinned.items() if got[0] is False})
     for p in sorted(prs, key=lambda x: x["pr"]):
         number, labelled = p["pr"], approval in p.get("labels", [])
         ready, why = verdicts[number]

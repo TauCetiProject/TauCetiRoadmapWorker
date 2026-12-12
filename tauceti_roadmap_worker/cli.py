@@ -8,6 +8,7 @@
     tauceti-roadmap roadmaps refresh | list | grep <regex> | show <Name> [--file F] | resolve <README.md>
     tauceti-roadmap roadmaps overlaps [<Name> | <README.md>] [--pr N]
     tauceti-roadmap roadmaps dependency-labels [--label NAME] [--approval-label NAME] [--yes]
+    tauceti-roadmap roadmaps stale-imports [--pr N]       imports the library pins of each merge lack
     tauceti-roadmap usage [--worker-id ID] [--by lane|kind|job|agent|model|worker|day|label] [--since DATE]
     tauceti-roadmap gate <worktree> <Name> [--base origin/main] [--json] [--out FILE]
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
@@ -937,10 +938,18 @@ def aggregates_text(index: dict) -> str:
 
 def roadmaps_cmd(args) -> int:
     """The open roadmap pull requests: refresh the host's index, list, search, show a file, resolve a
-    README's citations, list their overlaps, keep the dependency label (`dependency-labels`). Only
-    `refresh` and `dependency-labels` read GitHub; the rest works from the local mirror."""
+    README's citations, list their overlaps, keep the dependency label (`dependency-labels`), list the
+    imports the library pins of their merge lack (`stale-imports`). Only `refresh`, `dependency-labels`
+    and `stale-imports` read GitHub; the rest works from the local mirror."""
     cfg = _load(args)
     state = cfg.state_dir()
+    if args.action == "stale-imports":
+        from . import pinnedimports
+        index = openroadmaps.refresh(GH(), cfg, force=True, any_file=True)
+        for line in pinnedimports.report(state, index, cfg.prreview.pinned_packages, only=args.pr,
+                                         trusted=set(cfg.roadmap.pool)):
+            print(line)
+        return 0
     if args.action == "dependency-labels":
         from . import deplabels
         label = args.label or cfg.prreview.dependency_label
@@ -1546,8 +1555,10 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--all", action="store_true", help="include done jobs and closed issues")
 
     r = sub.add_parser("roadmaps", help="the open roadmap pull requests: refresh the index, list, search them, show a "
-                                        "file, resolve a README's citations, list their overlaps")
-    r.add_argument("action", choices=["refresh", "list", "grep", "show", "resolve", "overlaps", "dependency-labels"])
+                                        "file, resolve a README's citations, list their overlaps, list the imports "
+                                        "their merge's library pins lack")
+    r.add_argument("action", choices=["refresh", "list", "grep", "show", "resolve", "overlaps", "dependency-labels",
+                                      "stale-imports"])
     r.add_argument("target", nargs="?", default="", help="grep: a pattern (extended regex); show: a roadmap name; "
                                                          "resolve: a README.md; overlaps: a roadmap name or a "
                                                          "README.md (none: every open pull request)")
@@ -1557,7 +1568,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--lean-only", action="store_true")
     r.add_argument("--limit", type=int, default=200, help="grep: at most this many lines")
     r.add_argument("--pr", type=int, default=0,
-                   help="show, overlaps: this pull request's copy (show: an aggregate's too)")
+                   help="show, overlaps: this pull request's copy (show: an aggregate's too); stale-imports: only "
+                        "this pull request")
     r.add_argument("--file", default="README.md", choices=["README.md", "Suggested.lean"], help="show: which file")
     r.add_argument("--name", default="", help="resolve, overlaps: the roadmap's own name (default: the README's "
                                               "folder)")

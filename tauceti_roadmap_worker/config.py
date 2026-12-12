@@ -349,6 +349,10 @@ class PRReview:
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
+    # The library packages whose pins an open roadmap pull request's imports are checked against before it
+    # gets the approval label (and by `roadmaps stale-imports`): root module name -> the package's name in
+    # `lake-manifest.json`. An import of a module whose root is not here is not checked. {}: none is.
+    pinned_packages: dict[str, str] = field(default_factory=lambda: {"TauCeti": "TauCeti", "Mathlib": "mathlib"})
     per_run: int = 3                 # new jobs filed per `board sync` run, in the order of `intake.pass_order`;
     #                                  a step done for a run that asked for one pull request counts for that run
     # Of those, at most this many check rounds of an accepted head's title and description, when the
@@ -760,6 +764,10 @@ def validate(cfg: Config) -> None:
         problems.append("prreview.small_change_lines must be >= 0")
     if any(not (isinstance(k, str) and isinstance(v, str) and k and v) for k, v in cfg.prreview.repair_models.items()):
         problems.append("prreview.repair_models maps a reviewing model to the model that repairs: both non-empty strings")
+    if any(not (isinstance(k, str) and re.fullmatch(r"[A-Za-z_][\w']*", k) and isinstance(v, str) and v)
+           for k, v in cfg.prreview.pinned_packages.items()):
+        problems.append("prreview.pinned_packages maps a root module name (TauCeti) to the name of its package in "
+                        "lake-manifest.json (TauCeti): both non-empty strings")
     if any(not (isinstance(k, str) and k.isdigit() and isinstance(v, list) and v
                 and all(isinstance(x, str) and x.strip() and "<!--" not in x and len(x) <= 1200 for x in v))
            for k, v in cfg.prreview.decisions.items()):
