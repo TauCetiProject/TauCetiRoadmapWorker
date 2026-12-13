@@ -230,6 +230,8 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
 
 <!-- include: sections/provenance.md -->
 
+<!-- include: sections/core.md -->
+
 <!-- include: sections/untrusted.md -->
 
 <!-- include: sections/workspace.md -->
