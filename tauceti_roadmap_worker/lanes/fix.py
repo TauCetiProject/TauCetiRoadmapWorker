@@ -453,6 +453,6 @@ class RedTeamFixLane(Lane):
             applied = sum(1 for _, how in rows if how.startswith("applied"))
             body = (f"Red-team repairs at `{new[:7]}`: {applied} of {len(rows)} internal findings applied, the rest "
                     f"disputed with evidence. {replies.validation_sentence(new[:7], ws.extra['gate'])}")
-            self.comment_once(ctx, repo, pr, body, lambda text: text.strip() == body.strip())
+            self.comment_once(ctx, repo, pr, body, lambda text: text.strip() == body.strip(), review=True)
             settle(ctx, job, CONTENT_COMMENT)
         return f"red-team round {job.round} repaired on #{pr} at {new[:7]}"

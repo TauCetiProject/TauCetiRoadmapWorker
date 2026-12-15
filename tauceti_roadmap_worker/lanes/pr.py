@@ -7,6 +7,8 @@ import shutil
 from pathlib import Path
 
 from .. import gitops, replies
+from ..config import ignored_logins, review_identities
+from ..gh import pr_writer
 from .base import Context, Workspace, free_gb
 from .lake import (CACHE_GET, CACHE_GET_TIMEOUT, PIN_FILES, LakeSetup, ensure_lake_cache, lake_pin,  # noqa: F401
                    link_lake_packages, prepare_lake, shared_packages)
@@ -171,19 +173,21 @@ def events_from_api(reviews: list[dict], comments: list[dict], inline: list[dict
 
 
 def flip_labels(ctx: Context, pr: int, events: list[replies.Event], head_sha: str, owner, answerers=()) -> str:
-    """`owner` is the author; `answerers` the logins whose replies count as the author's (the pool)."""
+    """`owner` is the author; `answerers` the logins whose replies count as the author's (the pool, and the
+    review identities: `base.pr_answerers`). The labels are written through `gh.pr_writer`."""
     r = ctx.cfg.replies
     owners = {owner, *answerers}
     want, drop = replies.wanted_label(events, owners, head_sha, markers=r.review_markers,
                                       housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
-                                      ignore=set(r.ignore_logins), awaiting_author=r.awaiting_author,
+                                      ignore=ignored_logins(ctx.cfg), awaiting_author=r.awaiting_author,
                                       awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
-                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                      identities=review_identities(ctx.cfg))
     repo = ctx.cfg.repositories.content
     have = {label["name"] for label in ctx.gh.api(f"repos/{repo}/issues/{pr}/labels")}
     if want and want not in have:
-        ctx.gh.write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [want]})
+        pr_writer(ctx).write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [want]})
     for label in drop:
         if label in have:
-            ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{label}")
+            pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{label}")
     return want or "approved"

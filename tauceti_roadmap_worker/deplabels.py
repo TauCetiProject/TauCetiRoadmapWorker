@@ -73,7 +73,7 @@ import time
 from urllib.parse import quote
 
 from . import openroadmaps, overlaps, pinnedimports
-from .gh import GHError
+from .gh import GHError, pr_writer
 
 BATCH = 40
 NOT_FOUND = re.compile(r"\(HTTP 404\)|\bHTTP 404\b")          # the status, never a pull request numbered 404
@@ -369,9 +369,9 @@ def run(ctx, label: str, approval: str = "") -> list[str]:
         path = f"repos/{repo}/issues/{number}/labels"
         try:
             if method == "POST":
-                ctx.gh.write("POST", path, {"labels": [label]})
+                pr_writer(ctx).write("POST", path, {"labels": [label]})
             else:
-                ctx.gh.write("DELETE", f"{path}/{quote(label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"{path}/{quote(label, safe='')}")
             out.append(f"#{number}: {label} {'added' if method == 'POST' else 'removed'} ({why})")
         except GHError as exc:
             out.append(f"#{number}: {label} not {'added' if method == 'POST' else 'removed'} "

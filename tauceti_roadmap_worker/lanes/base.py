@@ -43,9 +43,9 @@ from .. import (
     usage,
 )
 from ..board import Board, Job
-from ..config import Config, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
+from ..config import Config, adds_to_suppliers, gap_mode, held_mode, review_identities, stamp, stamped
 from ..depgraph import read_order
-from ..gh import GH, GHError, check_fence, transient
+from ..gh import GH, GHError, check_fence, pr_writer, transient
 from ..paths import sanitize_worker_id
 from .lake import MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, prepare_lake, wire_packages  # noqa: F401 (re-exports)
 
@@ -70,6 +70,9 @@ class Context:
     # kind -> minutes: this worker is the overflow for jobs of that kind, and takes one only once it has
     # waited that long for the workers that have it first (`work --overflow`)
     overflow: dict = field(default_factory=dict)
+    # The host's review identity (`gh.Identity`, `[worker] review_token_command`), under which the worker's
+    # own writes on roadmap pull requests go out (`gh.pr_writer`); None: they go out under `gh`.
+    review_identity: object = None
 
     def sources_fetcher(self) -> fetcher.Fetcher:
         return fetcher.Fetcher(fetcher.client_from_config(self.cfg, self.transport), sources.cache_root(self.state),
@@ -149,9 +152,14 @@ class LaneBlocked(LaneError):
 # --- shared lookups -------------------------------------------------------------------------------
 
 def pr_answerers(cfg, owner: str) -> set[str]:
-    """Who may answer for a pull request: its author, plus every pool member when the author is in the pool."""
+    """Who may answer for a pull request: its author, plus every pool member when the author is in the pool,
+    plus the project's review identities (`config.review_identities`) on every pull request. Those are no
+    author: like a pool member on another member's pull request, they speak for the author only in reply
+    form (`replies.speaks_for_author`), and their housekeeping notes and carried records are no reviews. On a
+    pull request outside the pool, the worker that answers for its author (the author's own) writes under
+    them too, so its replies count there as well; nothing else of theirs does."""
     pool = set(cfg.roadmap.pool)
-    return {owner} | pool if owner in pool else {owner}
+    return ({owner} | pool if owner in pool else {owner}) | review_identities(cfg)
 
 
 def pr_operator(cfg, owner: str) -> str:
@@ -1408,23 +1416,35 @@ class Lane:
                     f" What it wrote is kept in `{kept}` (laid out like the repository). Start from it: put what is sound "
                     "back in place and repair the listed problems, rather than starting over." if kept.is_dir() else ""))
 
-    def post_once(self, ctx: Context, read, post, mine) -> dict:
+    def post_once(self, ctx: Context, read, post, mine, logins=(), here=None) -> dict:
         """A comment posted once: before each try, the comments `read` returns are searched for one of
         the operator's whose body `mine` recognises, which an earlier try posted though its answer was
-        lost (in this attempt or an earlier one), and only without one is `post` called. The read and
-        the post are tried again like a push."""
+        lost (in this attempt or an earlier one), and only without one is `post` called. A comment under
+        one of `logins` (the review identities, under which every host of the project writes) is such a
+        try only when `here` also recognises its body as this worker's (`written_here`): another host's
+        would stand in for a comment this one owes. The read and the post are tried again like a push."""
+        own, shared = ctx.operator.lower(), {str(x).lower() for x in logins}
+
         def once():
             for c in reversed(read() or []):
-                if (c.get("user") or {}).get("login", "").lower() == ctx.operator.lower() and mine(c.get("body") or ""):
+                login, text = (c.get("user") or {}).get("login", "").lower(), c.get("body") or ""
+                if mine(text) and (login == own or login in shared and here is not None and here(text)):
                     return c
             return post()
         return self.push(once) or {}
 
-    def comment_once(self, ctx: Context, repo: str, number: int, body: str, mine) -> dict:
-        """`body` posted once on issue or pull request #number of `repo` (see post_once)."""
+    def comment_once(self, ctx: Context, repo: str, number: int, body: str, mine, review: bool = False) -> dict:
+        """`body` posted once on issue or pull request #number of `repo` (see post_once). `review`: one of
+        the worker's own comments on a roadmap pull request (a review, a reply, a note): written through the
+        host's review identity (`gh.pr_writer`), and one an earlier try of this worker posted is found under
+        the review identities' logins (`config.review_identities`, `written_here`) as under the operator's
+        (the identity may have been refused, or set up, since)."""
         path = f"repos/{repo}/issues/{number}/comments"
+        writer = pr_writer(ctx) if review else ctx.gh
         return self.post_once(ctx, lambda: ctx.gh.api(path + "?per_page=100", paginate=True),
-                              lambda: ctx.gh.write("POST", path, {"body": body}), mine)
+                              lambda: writer.write("POST", path, {"body": body}), mine,
+                              review_identities(ctx.cfg) if review else (),
+                              lambda text: written_here(text, body, ctx.worker_id))
 
     def comment_on_board_pr(self, job: Job, ctx: Context, ws: Workspace, body: str) -> str:
         """The job's comment on its board pull request, posted once: a comment of the operator's whose
@@ -1915,6 +1935,19 @@ def same_job_and_head(text: str, marker: dict) -> bool:
     """Whether a comment's worker marker names the job and the head that `marker` names."""
     found = prreviews.worker_marker(text)
     return bool(marker.get("job")) and (found.get("job"), found.get("head")) == (marker["job"], marker.get("head"))
+
+
+def written_here(text: str, body: str, worker: str) -> bool:
+    """Whether a comment under a review identity's login (`config.review_identities`: every host of the project
+    writes under it) is this worker's earlier try at posting `body` (`Lane.post_once`): its text is `body`
+    (posting it again would add nothing, whoever posted it), or it is a pull-request review whose marker names
+    `worker` and the verdict `body` states (a later attempt of this worker renders the same review). Another
+    host's review of the same job and head names another worker, or another verdict, and this one is posted.
+    A comment under the operator's own login needs no such test: only this operator's hosts write under it."""
+    if text.strip() == body.strip():
+        return True
+    found, want = prreviews.prreview_marker(text), prreviews.prreview_marker(body)
+    return bool(want and worker) and (found.get("worker"), found.get("verdict")) == (worker, want.get("verdict"))
 
 
 def pending_path(ctx: Context) -> Path:

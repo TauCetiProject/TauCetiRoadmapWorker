@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import intake, layout, openroadmaps, prbatch
-from .gh import GHError, GHHalt, GHRateLimited
+from .gh import GHError, GHHalt, GHRateLimited, pr_writer
 
 UNDER_WAY = ("claimed", "submitted")
 STATUS_FIELDS = ("number state headRefOid headRefName headRepository { nameWithOwner } isInMergeQueue reviewDecision "
@@ -210,7 +210,8 @@ def push_files(ctx, number: int, head: str, head_repo: str, branch: str, files: 
     note `note(new head)` is posted BEFORE the branch moves, so that the intake finds its record the
     moment it sees the new head; then the branch is moved without force, so that a branch that moved
     meanwhile refuses the update. A refused update deletes the note again. Raises GHError when nothing
-    was pushed."""
+    was pushed. The note is the worker's own comment (`gh.pr_writer`); the commit and the branch's move
+    are a push, the operator's."""
     gh, content = ctx.gh, ctx.cfg.repositories.content
     base = gh.api(f"repos/{head_repo}/git/commits/{head}") or {}
     tree_sha = (base.get("tree") or {}).get("sha")
@@ -228,7 +229,7 @@ def push_files(ctx, number: int, head: str, head_repo: str, branch: str, files: 
     if live != head:
         raise GHError(f"the pull request moved to {live[:7] or '?'} before the push; nothing pushed")
     try:
-        posted = gh.write("POST", f"repos/{content}/issues/{number}/comments", {"body": note(sha)}) or {}
+        posted = pr_writer(ctx).write("POST", f"repos/{content}/issues/{number}/comments", {"body": note(sha)}) or {}
     except GHError as exc:
         raise GHError(f"the note could not be posted ({str(exc).splitlines()[0][:120]}); nothing pushed") from exc
     try:
@@ -236,7 +237,7 @@ def push_files(ctx, number: int, head: str, head_repo: str, branch: str, files: 
     except GHError:
         if posted.get("id"):
             try:
-                gh.write("DELETE", f"repos/{content}/issues/comments/{posted['id']}")
+                pr_writer(ctx).write("DELETE", f"repos/{content}/issues/comments/{posted['id']}")
             except GHError:
                 pass
         raise

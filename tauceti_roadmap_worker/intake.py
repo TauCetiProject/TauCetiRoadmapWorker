@@ -65,8 +65,8 @@ from . import (
     summary,
 )
 from .board import Job, Outcome
-from .config import STAMP, adds_to_suppliers, ignored_logins, stamped
-from .gh import GHError, GHHalt, GHRateLimited, transient
+from .config import STAMP, adds_to_suppliers, ignored_logins, review_identities, stamped
+from .gh import GHError, GHHalt, GHRateLimited, pr_writer, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
 from .lanes.port import pr_number_from_report
 from .lanes.report import report_problems, section, verdict_of
@@ -1914,7 +1914,8 @@ def open_feedback(cfg, owner: str, events: list[replies.Event]) -> tuple[list[re
     r = cfg.replies
     return replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
                                  ignored_logins(cfg), maintainers=set(r.maintainer_logins),
-                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                 identities=review_identities(cfg))
 
 
 def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
@@ -2053,7 +2054,8 @@ def errors_hold(cfg, owner: str, events: list[replies.Event]) -> str:
     r = cfg.replies
     found = replies.unanswered_errors(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
                                       r.error_cues, ignore=ignored_logins(cfg), maintainers=set(r.maintainer_logins),
-                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                      identities=review_identities(cfg))
     if not found:
         return ""
     first, why = found[0]
@@ -2087,11 +2089,11 @@ def sync_pull_requests(ctx) -> list[str]:
     repo = cfg.repositories.content
     r = cfg.replies
     jobs = ctx.board.all_jobs()
-    held = set()
     try:
-        held = set((ctx.state / "hold-draft.txt").read_text(encoding="utf-8").split())
+        listed = (ctx.state / "hold-draft.txt").read_text(encoding="utf-8").split()
     except OSError:
-        pass
+        listed = []
+    drafts = {int(x) for x in listed if x.isdigit()}      # the pull requests held as drafts, by number
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
     operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
@@ -2101,9 +2103,9 @@ def sync_pull_requests(ctx) -> list[str]:
         number = p["pr"]
         pulled = reader.get(number)
         data = pulled.pull
-        if str(number) in held and not data.get("draft"):
+        if int(number) in drafts and not data.get("draft"):
             try:
-                ctx.gh.cli_write("pr", "ready", str(number), "--undo", "-R", repo)
+                pr_writer(ctx).cli_write("pr", "ready", str(number), "--undo", "-R", repo)
                 out.append(f"#{number}: held, converted back to draft")
             except GHError as exc:
                 out.append(f"#{number}: held, but not converted back to draft ({exc})")
@@ -2114,7 +2116,8 @@ def sync_pull_requests(ctx) -> list[str]:
                                           housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
                                           ignore=ignored_logins(cfg), awaiting_author=r.awaiting_author,
                                           awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
-                                          maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"])
+                                          maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"],
+                                          identities=review_identities(cfg))
         have = {label["name"] for label in data.get("labels", [])}
         if number in cfg.prreview.handed_over_prs:
             # An operator handed it to the maintainers (`[prreview] handed_over_prs`): the approval label
@@ -2122,7 +2125,8 @@ def sync_pull_requests(ctx) -> list[str]:
             # author comes off, no reply label is written and no gate round is filed.
             try:
                 if r.awaiting_author in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
             except GHError as exc:
                 out.append(f"#{number}: labels on {repo} not changed ({exc})")
             out.append(f"#{number} {p['name']}: handed over by an operator (prreview.handed_over_prs)")
@@ -2132,19 +2136,19 @@ def sync_pull_requests(ctx) -> list[str]:
             # (`deplabels`, which keeps that label, would take it off only at its next run)
             drop = [*drop, cfg.prreview.approval_label]
         accept = cfg.prreview.label if cfg.prreview.enabled else ""
-        held = errors_hold(cfg, p["owner"], events) if accept and accept in have else ""
-        if held:
+        hold = errors_hold(cfg, p["owner"], events) if accept and accept in have else ""
+        if hold:
             # a review points out errors: the acceptance label is off until it is answered
             # (`sync_pr_reviews` puts it back then), and with it the approval label
             drop = [*drop, *(x for x in (accept, cfg.prreview.approval_label) if x and x not in drop)]
         try:   # a token of the board alone (its workflow's) cannot write to the roadmap repository
             if want and want not in have:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [want]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [want]})
             for label in drop:
                 if label in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label, safe='')}")
-            if held:
-                out.append(f"#{number}: {accept} removed ({held})")
+                    pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label, safe='')}")
+            if hold:
+                out.append(f"#{number}: {accept} removed ({hold})")
         except GHError as exc:
             out.append(f"#{number}: labels on {repo} not changed ({exc})")
         if want == r.awaiting_author:
@@ -2719,15 +2723,17 @@ def settled_lines(ctx, folders, jobs: list[Job], head: str, p, texts) -> int | N
 def chore_accepted(ctx, repo: str, number: int, head: str, why: str, p, threads: dict,
                    batch: int) -> tuple[bool, str]:
     """(whether a chore review accepts `head`, '' or why not): the latest comment on the pull request
-    whose chore record (`replies.chore_record`) names `head`, by a pool member or a
-    `[review] comment_reviewers` login, with status `accepted`. A chore gets no folder review
-    (`why` says so); its AI review is of the whole change and is posted by the operator who ran it."""
+    whose chore record (`replies.chore_record`) names `head`, by a pool member, a review identity
+    (`[roadmap] review_bot_logins`) or a `[review] comment_reviewers` login, with status `accepted`. A
+    chore gets no folder review (`why` says so); its AI review is of the whole change and is posted by the
+    operator who ran it."""
     if number not in threads:
         try:
             threads[number] = prbatch.PullReader(ctx.gh, repo, [number], batch).comments(number)
         except GHError:
             threads[number] = None
     trusted = {str(x).lower() for x in list(ctx.cfg.roadmap.pool) + list(ctx.cfg.review.comment_reviewers)}
+    trusted |= review_identities(ctx.cfg)
     for c in reversed(threads.get(number) or []):
         record = replies.chore_record(c.get("body") or "")
         if not record or record.get("head") != head:
@@ -3002,10 +3008,11 @@ def layout_note(source: str, head: str, folders, kind: str = "order", tags: bool
 
 
 def layout_trusted(cfg) -> set[str]:
-    """The logins whose layout records count for an overview pass: the pool, the maintainers and the
-    listed comment reviewers (lower case)."""
+    """The logins whose layout records count for an overview pass (and whose records keep an aggregate's
+    acceptance, `aggregate_recorded`): the pool, the review identities the workers write under
+    (`[roadmap] review_bot_logins`), the maintainers and the listed comment reviewers (lower case)."""
     return {str(x).lower() for x in (*cfg.roadmap.pool, *cfg.replies.maintainer_logins,
-                                     *cfg.review.comment_reviewers) if x}
+                                     *cfg.review.comment_reviewers) if x} | review_identities(cfg)
 
 
 def overview_recorded(ctx, repo: str, number: int, head: str, threads: dict, batch: int) -> bool | None:
@@ -3060,8 +3067,8 @@ def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, th
     if any((layout_record(c.get("body") or "") or {}).get("head") == head for c in threads[number]):
         return ""
     try:
-        ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": layout_note(source, head, folders,
-                                                                                          kind, tags)})
+        pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments",
+                             {"body": layout_note(source, head, folders, kind, tags)})
     except GHError as exc:
         return f"#{number}: layout note not posted ({str(exc).splitlines()[0][:160]})"
     what = ("only changes the section tags of the README of" if kind == "tags"
@@ -4101,11 +4108,12 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         write that fails is reported, and #N is undecided. Whether the label is off."""
         number = int(entry["pr"])
         try:
-            ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+            pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
             label_on[number] = False
             out.append(f"#{number}: {p.label} removed ({why})")
             if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                pr_writer(ctx).write("DELETE",
+                                     f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                 out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
         except GHError as exc:
             undecided.add(number)
@@ -4134,11 +4142,12 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             # whatever the reviews say; they go on as usual below. A review that points out errors keeps
             # it off until the review is answered, in the same way.
             try:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed ({asked or errors})")
                 labelled = label_on[number] = False
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             except GHError as exc:
                 unlabelled.append(str(exc).splitlines()[0][:160])
@@ -4278,7 +4287,7 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                     out.append(f"#{number}: {p.label} not added ("
                                + (errors or "its reviews and comments could not be read") + ")")
             elif accepted and not labelled:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
                 out.append(f"#{number}: {p.label} added ("
                            + (carried_note if carried_note
                               else f"the roadmap folders at {head[:7]} are those of {unchanged[number][:7]}"
@@ -4293,13 +4302,14 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                               + (f"all {len(folders)} roadmap folders" if len(folders) > 1 else "it")) + ")")
                 label_on[number] = True
             elif labelled and not accepted:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 label_on[number] = False
                 out.append(f"#{number}: {p.label} removed ({reason})")
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     # no accepted head, so a human approval is not all it needs: `roadmaps
                     # dependency-labels`, which keeps this label, would take it off only at its next run
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
         except GHError as exc:
             undecided.add(number)
@@ -4627,7 +4637,8 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         if state and errors == "" and events is not None and any(
                 not oid or oid not in recorded.get(folder, ()) for folder, oid in mine.items()) and all(mine.values()):
             try:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": aggregate_note(head, mine)})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments",
+                                     {"body": aggregate_note(head, mine)})
                 out.append(f"#{number}: acceptance recorded for {len(mine)} roadmap folder"
                            f"{'s' if len(mine) != 1 else ''} at {head[:7]} (aggregate)")
             except GHError as exc:
@@ -4637,13 +4648,14 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                 out.append(f"#{number}: {p.label} not checked (aggregate: "
                            + (note if state is None else "its reviews and comments could not be read") + ")")
             elif state and not errors and not labelled:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
                 out.append(f"#{number}: {p.label} added (aggregate: {note})")
             elif labelled and (not state or errors):
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed (aggregate: {errors or note})")
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             elif state and errors:
                 out.append(f"#{number}: {p.label} not added (aggregate: {errors})")

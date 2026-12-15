@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .. import gates, gitops, prompts, replies
 from ..board import Job
-from ..config import adds_to_suppliers, gap_mode, ignored_logins
+from ..config import adds_to_suppliers, gap_mode, ignored_logins, review_identities
 from ..gh import GHError
 from .base import (
     CONTENT_COMMENT,
@@ -195,7 +195,7 @@ def push_and_reply(lane: Lane, ctx: Context, job: Job, ws: Workspace, report: st
                                     worker=ctx.worker_id, head=new, text=bool(text_changed and text_changed()),
                                     operator=operator) + "\n"
     if owes(ctx, job, reply):
-        lane.comment_once(ctx, repo, pr, text, lambda body: body.strip() == text.strip())
+        lane.comment_once(ctx, repo, pr, text, lambda body: body.strip() == text.strip(), review=True)
         settle(ctx, job, reply)
     return flip_labels(ctx, pr, timeline(ctx, pr) + inline_comments(ctx, pr), new, ws.extra["owner"],
                        ws.extra.get("answerers") or ())
@@ -264,7 +264,8 @@ class GateLane(Lane):
         since, waiting = replies.open_feedback(timeline(ctx, pr) + inline, authors, r.review_markers,
                                                r.housekeeping_prefixes, ignored_logins(ctx.cfg),
                                                maintainers=set(r.maintainer_logins),
-                                               maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"])
+                                               maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"],
+                                               identities=review_identities(ctx.cfg))
         if since:
             # Every inline comment of the reviews being answered (a maintainer's review under the owner's
             # login brings its own), those an earlier reply answered included; not one an earlier reply left

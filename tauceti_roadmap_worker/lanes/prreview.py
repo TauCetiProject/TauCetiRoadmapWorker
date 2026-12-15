@@ -61,9 +61,9 @@ from urllib.parse import quote
 from .. import (additions, board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies,
                sectiontags, sources, summary)
 from ..board import Job
-from ..config import STAMP, adds_to_suppliers, gap_mode, stamp, stamped
+from ..config import STAMP, adds_to_suppliers, gap_mode, review_identities, stamp, stamped
 from ..depgraph import read_order
-from ..gh import GHError, transient
+from ..gh import GHError, pr_writer, transient
 from .base import (
     COMMENT_LIMIT,
     CONTENT_COMMENT,
@@ -2061,7 +2061,8 @@ class PRReviewLane(Lane):
         owe(ctx, job, ws, (CONTENT_COMMENT, *(REPAIR_EFFECTS if repairing else ()), PUSH, PULL_REQUEST, SUBMITTED))
         if owes(ctx, job, CONTENT_COMMENT):
             body = self.comment_body(job, ctx, ws)
-            ws.extra["review_comment"] = self.comment_once(ctx, repo, pr, body, lambda text: same_review(text, job.id, head))
+            ws.extra["review_comment"] = self.comment_once(
+                ctx, repo, pr, body, lambda text: same_review(text, job.id, head), review=True)
             settle(ctx, job, CONTENT_COMMENT)
         # An acceptance that goes on to apply its small corrections leaves the label to the head they leave
         # (the board's sync puts it there once the review is in); the label of the head reviewed would only
@@ -2433,7 +2434,7 @@ class PRReviewLane(Lane):
                     fields["body"] = summed
                     done.append("summary")
                 if fields:
-                    ctx.gh.write("PATCH", path, fields)
+                    pr_writer(ctx).write("PATCH", path, fields)
                     # the text as this write leaves it and the text it replaced, for a check of the text that
                     # ends here (`close_round`)
                     left = summary.text_digest(fields.get("title", now.get("title") or ""), fields.get("body", old))
@@ -2585,11 +2586,16 @@ class PRReviewLane(Lane):
         return wire_worktree(ctx, ws.content, ws.workdir, ws) if "lake" in ws.extra else None
 
     def posted_review(self, job: Job, ctx: Context, ws: Workspace) -> dict:
-        """The review's comment on the pull request, as an earlier attempt posted it ({} when none is)."""
+        """The review's comment on the pull request, as an earlier attempt of this worker posted it ({} when
+        none is): under the operator's login, or under a review identity's (`config.review_identities`, which
+        every host of the project writes under) when its marker names this worker (another host's review of
+        the job is not the one this worker's repair answers)."""
         repo, pr, head = ctx.cfg.repositories.content, ws.extra["pr"], ws.extra["head"]
+        own, shared = ctx.operator.lower(), review_identities(ctx.cfg)
         for c in reversed(ctx.gh.api(f"repos/{repo}/issues/{pr}/comments?per_page=100", paginate=True) or []):
-            if (c.get("user") or {}).get("login", "").lower() == ctx.operator.lower() and same_review(
-                    c.get("body") or "", job.id, head):
+            login, text = (c.get("user") or {}).get("login", "").lower(), c.get("body") or ""
+            if same_review(text, job.id, head) and (login == own or login in shared and prreviews.prreview_marker(
+                    text).get("worker") == ctx.worker_id):
                 return c
         return {}
 
@@ -2627,7 +2633,7 @@ class PRReviewLane(Lane):
                 held = errors_hold(ctx.cfg, str(job.inputs.get("owner") or ""),
                                    events_from_api(got.reviews, got.comments, got.inline))
                 if held and label in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
+                    pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
                     return f"{label} removed ({held})"
                 if held:
                     return f"not labelled {label}: {held}"
@@ -2635,10 +2641,10 @@ class PRReviewLane(Lane):
                     return f"{label} kept"
                 if ctx.cfg.prreview.label_waits_for_checks:
                     return f"labelled later: board sync adds {label} once no round of #{pr} is under way or due"
-                ctx.gh.write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [label]})
                 return f"labelled {label}"
             if label in have:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
                 return f"{label} removed"
             return ""
         except GHError as exc:

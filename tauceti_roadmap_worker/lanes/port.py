@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import additions, depgraph, gates, gitops
 from ..board import Job
 from ..config import stamp
-from ..gh import GHError
+from ..gh import GHError, pr_writer
 from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, accepted_mode, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes)
@@ -239,8 +239,8 @@ class PortLane(Lane):
                            gitops.git(ws.workdir, "rev-parse", "HEAD").strip(),
                            seen=(pr.get("head") or {}).get("sha") or None, then="not labelling it")
         try:
-            ctx.gh.write("POST", f"repos/{cfg.repositories.content}/issues/{number}/labels",
-                         {"labels": [cfg.roadmap.pr_label, cfg.replies.awaiting_review]})
+            pr_writer(ctx).write("POST", f"repos/{cfg.repositories.content}/issues/{number}/labels",
+                                 {"labels": [cfg.roadmap.pr_label, cfg.replies.awaiting_review]})
         except GHError:
             pass
         head7 = gitops.git(ws.workdir, "rev-parse", "--short=7", "HEAD").strip()
@@ -277,7 +277,7 @@ class PortLane(Lane):
         para = found.paragraph(number)
         text = depgraph.apply_paragraph(body, para) or body.rstrip() + "\n\n" + para + "\n"
         try:
-            ctx.gh.write("PATCH", f"repos/{ctx.cfg.repositories.content}/pulls/{number}", {"body": text})
+            pr_writer(ctx).write("PATCH", f"repos/{ctx.cfg.repositories.content}/pulls/{number}", {"body": text})
         except GHError as exc:
             return f" (merge-order paragraph not written: {exc}; run merge-order --pr {number})"
         return ""
