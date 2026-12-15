@@ -66,7 +66,7 @@ from . import (
 from . import targets as target_files
 from . import usage as usage_mod
 from .board import KINDS, Board
-from .gh import GH, GHError, GHHalt, GHRateLimited
+from .gh import GH, GHError, GHHalt, GHRateLimited, Identity
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 
@@ -81,16 +81,40 @@ def _load(args) -> config.Config:
     return cfg
 
 
+def _identity_writer(cfg, gh, command: str, bucket: str) -> GH | None:
+    """A `GH` that writes under the second identity whose token `command` prints, with the write budget
+    `bucket` of its own (`throttle.for_identity`); None without a command, and in a dry run (which writes
+    nothing)."""
+    if not command or gh.dry_run:
+        return None
+    writer = GH(token_command=command)
+    writer.throttle = throttle.for_identity(cfg, bucket)    # its own budget: GitHub counts each identity apart
+    writer.cache_dir = None                                 # it writes only: nothing to cache
+    return writer
+
+
 def _board(cfg, gh) -> Board:
     """The board as `gh` reads it, keeping its own books under the host's second identity when
     `[worker] board_token_command` names one (never in a dry run, which writes nothing)."""
-    command = cfg.worker.board_token_command
-    if not command or gh.dry_run:
-        return Board(cfg, gh)
-    writer = GH(token_command=command)
-    writer.throttle = throttle.for_board(cfg)       # its own budget: GitHub counts each identity apart
-    writer.cache_dir = None                         # it writes only: nothing to cache
-    return Board(cfg, gh, writer)
+    writer = _identity_writer(cfg, gh, cfg.worker.board_token_command, "board")
+    return Board(cfg, gh, writer) if writer else Board(cfg, gh)
+
+
+def _review_identity(cfg, gh, board: Board | None = None) -> Identity | None:
+    """The identity the worker's own writes on roadmap pull requests go out under (`gh.pr_writer`) when
+    `[worker] review_token_command` names one and `[roadmap] review_bot_logins` lists the logins its
+    comments are recognised by (without them they would read as another party's); None otherwise, and in a
+    dry run: the operator writes them. It writes only while its token writes as one of those logins
+    (`Identity.check`). A command equal to `board_token_command` shares the writer of `board` (the board's
+    identity): one token, one bucket and one pause for the one App behind both."""
+    command = cfg.worker.review_token_command
+    if command and board is not None and board.writer is not board.gh and command == cfg.worker.board_token_command:
+        writer = board.writer
+    else:
+        writer = _identity_writer(cfg, gh, command, "review")
+    if not writer or not cfg.roadmap.review_bot_logins:
+        return None
+    return Identity(gh, writer, logins=config.review_identities(cfg), name="review identity")
 
 
 def throttle_cmd(args) -> int:
@@ -166,6 +190,26 @@ def board_labels_row(repo: str, permissions: dict) -> tuple[str, str, str]:
                                   "reach the board only when `board sync` mirrors them")
 
 
+def review_identity_row(cfg: config.Config, gh) -> tuple[str, str, str] | None:
+    """The doctor's line on the review identity (`[worker] review_token_command`, used only while `[roadmap]
+    review_bot_logins` lists a login: the configuration's warning says so otherwise): the login its token
+    writes as, a warning when the list does not name it or it cannot be told (the operator then writes
+    everything), or when the token cannot read the roadmap repository (its writes would fail there)."""
+    identity = _review_identity(cfg, gh)
+    if identity is None:
+        return None
+    why = identity.check()
+    if why:
+        return WARN, "review identity", why
+    repo = cfg.repositories.content
+    try:
+        identity.writer.api(f"repos/{repo}")
+    except (GHError, GHHalt, GHRateLimited) as exc:
+        return WARN, "review identity", (f"writes as {identity.writer.viewer()}, but its token cannot read {repo} "
+                                         f"({(str(exc).splitlines() or [''])[0][:160]}): install the App there")
+    return OK, "review identity", f"writes as {identity.writer.viewer()} on {repo}"
+
+
 def doctor(args) -> int:
     rows: list[tuple[str, str, str]] = []
     add = rows.append
@@ -221,6 +265,9 @@ def doctor(args) -> int:
             except GHError as exc:
                 add((FAIL, f"repository {label}", f"{repo}: {exc}"))
         add(claims_row(cfg, claims.namespace_for(cfg, gh, login)))
+        row = review_identity_row(cfg, gh)
+        if row:
+            add(row)
         if cfg.roadmap.merge_order_repo != "local":
             repo = r.packages_repo() if cfg.roadmap.merge_order_repo == "packages" else r.content
             try:
@@ -423,15 +470,20 @@ def work(args) -> int:
         if not args.dry_run:
             raise SystemExit(f"claims: {why}")
         print(f"warning: claims: {why}", file=sys.stderr)
-    ctx = Context(cfg=cfg, gh=gh, board=_board(cfg, gh), claims=cl, worker_id=paths.sanitize_worker_id(args.worker_id),
+    b = _board(cfg, gh)
+    ctx = Context(cfg=cfg, gh=gh, board=b, claims=cl, worker_id=paths.sanitize_worker_id(args.worker_id),
                   operator=operator, agent=agent, model=model, conf=_local_conf(args, cfg), dry_run=args.dry_run,
-                  agent_fixed=bool(args.agent), model_fixed=bool(args.model), overflow=overflow)
+                  agent_fixed=bool(args.agent), model_fixed=bool(args.model), overflow=overflow,
+                  review_identity=_review_identity(cfg, gh, b))
     try:
         held = hold_worker_dir(ctx.wdir)
     except WorkerBusy as exc:
         raise SystemExit(str(exc)) from None
     with held:
         log = watch.round_logger(ctx.wdir)
+        if ctx.review_identity is not None:
+            ctx.review_identity.say = log           # what it does not write is said once, in the round log
+        b.identity.say = log
         started = build.build_id()
         build.snapshot(ctx.wdir, started)
         log(f"worker {ctx.worker_id} as @{operator}, {agent} ({model}), claims in {cl.repo}, state {ctx.wdir}, "
@@ -647,8 +699,10 @@ def _bot_context(args, cfg, dry: bool):
         login = gh.login()
     except GHError:
         login = "unknown"
-    return Context(cfg=cfg, gh=gh, board=_board(cfg, gh), claims=None, worker_id="board", operator=login,
-                   agent="", model="", conf=_local_conf(args, cfg), dry_run=dry)
+    b = _board(cfg, gh)
+    return Context(cfg=cfg, gh=gh, board=b, claims=None, worker_id="board", operator=login,
+                   agent="", model="", conf=_local_conf(args, cfg), dry_run=dry,
+                   review_identity=_review_identity(cfg, gh, b))
 
 
 def merge_order(args) -> int:

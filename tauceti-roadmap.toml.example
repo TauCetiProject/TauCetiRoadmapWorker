@@ -6,7 +6,8 @@
 # A URL is fetched once per start and saved in the project state directory
 # (~/.local/state/tauceti/projects/<project.name>/tauceti-roadmap.toml).
 # The format this file is written in. A worker refuses a version it does not read before doing any
-# work; within a version, keys it does not know are warnings (`doctor` lists them).
+# work; within a version, keys it does not know are warnings (`doctor` lists them). 2: the version a file
+# needs to list [roadmap] review_bot_logins, so that a worker too old to read that list refuses to run.
 # Settings of one host or operator ([sandbox], [worker], [board] dispatch, [sources] local_dirs,
 # [agents] timeout_minutes) belong in that operator's overlay file instead (`--overlay`), not here.
 schema_version = 1
@@ -117,6 +118,14 @@ pr_label = "roadmap-worker"
 open_as_draft = true
 # Roadmaps already on main that open pull requests extend: suppliers for everyone, never consumers.
 main_extended = []
+# The logins (`<slug>[bot]`) of the GitHub Apps under which the project's hosts write their reviews,
+# replies, housekeeping notes and labels on roadmap pull requests (a host's `[worker]
+# review_token_command`, set in its overlay). Every host reads a comment under one of them as the same
+# comment of a pool member: one of the workers' own, never a review by another party to answer. App
+# logins only, never github-actions[bot], and only an App whose key the project's hosts alone hold.
+# Listing one needs schema_version = 2, set once every host and the hosted runner run a worker that
+# reads this list (docs/OPERATORS.md, "Running a fleet"). Empty: no host writes under such an identity.
+review_bot_logins = []
 # What a roadmap does with a statement its supplier (a roadmap of the repository) does not state:
 # "contract" declares a supplier gap (`gap:<slug>`, a `What <Supplier> must provide` line), which the
 # intake announces and a review may accept conditionally; "add" leaves no gap: the same pull request

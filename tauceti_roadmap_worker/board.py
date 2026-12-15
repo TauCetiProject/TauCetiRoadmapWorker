@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 from .config import STAMP
-from .gh import GH, GHError, GHHalt, GHRateLimited, check_fence
+from .gh import GH, WRITER_REFUSED, GHError, Identity  # noqa: F401 (WRITER_REFUSED: re-exported)
 
 KINDS = ("target", "design", "package", "review", "fix", "port", "redteam", "gate", "errata", "prreview", "report")
 PREFIX = {"target": "TARGET", "design": "DESIGN", "package": "PKG", "review": "REV", "fix": "FIX",
@@ -1046,12 +1046,6 @@ def since_before(stamp: str, margin: int = SINCE_MARGIN) -> str:
     return (at - timedelta(seconds=margin)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# Answers that say the board's second identity may not make a write (a permission its App lacks, a
-# token that could not be made): the write is made as the operator instead. Any other failure is the
-# request's own and is raised as it would be for the operator.
-WRITER_REFUSED = re.compile(r"Resource not accessible by integration|HTTP 403|token command:", re.IGNORECASE)
-
-
 class Board:
     """Jobs on GitHub. Reads are cheap REST listings; writes go through GH.write (dry-run aware).
 
@@ -1060,16 +1054,15 @@ class Board:
     limits (`[worker] board_token_command`: every write the operator's account makes counts against
     about 500 an hour, and the bookkeeping was two thirds of a busy host's). The pull requests of the
     board, their merges and every write to the roadmap repository stay under the operator's own
-    login. A write that identity is refused falls back to the operator's own (`refused` counts
-    them), so a missing permission slows the board and stops nothing."""
+    login (the worker's own writes on roadmap pull requests have an identity of their own:
+    `gh.pr_writer`). A write that identity is refused falls back to the operator's own (`refused`
+    counts them), so a missing permission slows the board and stops nothing (`gh.Identity`)."""
 
     def __init__(self, cfg, gh: GH | None = None, writer: GH | None = None):
         self.cfg = cfg
         self.gh = gh or GH()
-        self.writer = writer or self.gh
-        if self.writer is not self.gh and getattr(self.writer, "fence", None) is None:
-            self.writer.fence = lambda: check_fence(self.gh)    # (asked again after its own wait for a slot)
-        self.refused = 0                    # writes the second identity was refused, made as the operator instead
+        self.identity = Identity(self.gh, writer, name="board identity")
+        self.writer = self.identity.writer
         self.repo = cfg.repositories.board_repo()
         self.ns = cfg.board.namespace_label
         self.made: dict[str, int] = {}      # title key -> issue this process created (a listing may lag it)
@@ -1083,22 +1076,16 @@ class Board:
         #                                                    then): the issues this run created (`_unlisted`)
         self.clock = time.monotonic
 
+    @property
+    def refused(self) -> int:
+        """The board's writes its second identity was refused, made as the operator instead."""
+        return self.identity.refused
+
     def _write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
         """One of the board's own writes to a job issue: under `writer` when the host has one, else (and
         in a dry run, and when that identity is refused, halted, out of quota or without a token)
         under the operator's own login. The operator's fence guards both."""
-        if self.writer is self.gh or self.gh.dry_run:
-            return self.gh.write(method, path, payload)
-        check_fence(self.gh)
-        try:
-            return self.writer.write(method, path, payload)
-        except (GHHalt, GHRateLimited):
-            pass
-        except GHError as exc:
-            if not WRITER_REFUSED.search(str(exc)):
-                raise
-        self.refused += 1
-        return self.gh.write(method, path, payload)
+        return self.identity.write(method, path, payload)
 
     def _job_from_issue(self, issue: dict) -> Job | None:
         """The job an issue carries. Only issues with a `state:` label are jobs: the board sets that

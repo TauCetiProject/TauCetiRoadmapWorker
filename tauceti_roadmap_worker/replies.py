@@ -30,6 +30,10 @@ Ported from the maintainer's label-sync.sh, review-batch.sh and mk-reply.py:
   CHANGES_REQUESTED, an inline comment its thread has not answered, or words that state an error or
   ask for a correction: `states_errors`). While one stands, the AI review's acceptance label is off
   the pull request (`intake.errors_hold`), whoever wrote the review (the owner's rule of 2026-11-21).
+* The project's review identities (`[roadmap] review_bot_logins`, the Apps the workers write under) are among
+  the answerers of every pull request (`lanes.base.pr_answerers`) and never its author: their comments are
+  read as a pool member's on another member's pull request, and never as a word of the author's side
+  (`author_spoke`, `identities`).
 * `guard_reply` keeps the first 40 characters of our reply free of review-tool names: otherwise
   `classify` would read our reply as a review and flip the pull request back to awaiting-author.
 * `build_reply` turns a fix report into one bullet per finding. The closing validation sentence
@@ -286,13 +290,16 @@ def wanted_label(events: list[Event], ours: set[str], head: str, *, markers: lis
                  approvers: list[str], ignore: set[str] = frozenset(),
                  awaiting_author: str = "awaiting-author", awaiting_review: str = "awaiting-review",
                  maintainers: set[str] = frozenset(),
-                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> tuple[str, list[str]]:
+                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "",
+                 identities: set[str] = frozenset()) -> tuple[str, list[str]]:
     """(label to add or '', labels to remove). `owner` is the pull request's author when `ours` has
     other answerers (the pool): their comments then count as replies only in reply form. A request a
-    reply left to the operator keeps the pull request awaiting its author (`open_feedback`)."""
+    reply left to the operator keeps the pull request awaiting its author (`open_feedback`). `identities`:
+    the logins of `ours` that are review identities (`author_spoke`)."""
     if approved_at_head(events, approvers, head):
         return "", [awaiting_author, awaiting_review]
-    if any(open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)):
+    if any(open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner,
+                         identities)):
         return awaiting_author, [awaiting_review]
     return awaiting_review, [awaiting_author]
 
@@ -414,7 +421,8 @@ def addressed(body: str) -> set[str]:
 
 def acknowledged(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                  maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
-                 owner: str = "") -> tuple[set[tuple[str, str]], str, dict[str, str]]:
+                 owner: str = "",
+                 identities: set[str] = frozenset()) -> tuple[set[tuple[str, str]], str, dict[str, str]]:
     """What our replies acknowledge: the (ref, version) pairs their records name; the time up to
     which the replies without a record acknowledge everything older; and, login (`login_key`) by
     login, the time up to which they acknowledge that login's reviews and comments. Once a recorded
@@ -426,8 +434,15 @@ def acknowledged(events: list[Event], ours: set[str], markers: list[str], housek
     review that the author's agent answered with `@<login>, all three findings are fixed` after a gate
     round's recorded reply kept the pull request awaiting its author). Such a reply acknowledges by
     time alone, as the other replies without a record do: a review or comment of that login posted
-    after it waits; one edited after it does not. An inline comment is never a reply."""
+    after it waits; one edited after it does not. An inline comment is never a reply.
+
+    Where the author is the only answerer besides the review identities (`identities`: an author outside the
+    pool), a record under an identity's login acknowledges what it names and no more: the author's own
+    replies go on acknowledging by time, as they did when a pool member's record was no reply there (such an
+    author answers in their own words: `unanswered_errors`)."""
     ours = {o.lower() for o in ours}
+    bots = {x.lower() for x in identities}
+    alone = bool(owner) and ours - bots == {owner.lower()}
     seen: set[tuple[str, str]] = set()
     before, recorded = "", False
     to: dict[str, str] = {}
@@ -437,7 +452,7 @@ def acknowledged(events: list[Event], ours: set[str], markers: list[str], housek
             continue
         answered = answered_by(e.body)
         if answered is not None:
-            recorded = True
+            recorded = recorded or not (alone and e.user.lower() in bots)
             seen |= set(answered.items())
         elif not recorded or REPLY_FORM.search(e.body or ""):
             before = max(before, e.t)
@@ -478,16 +493,20 @@ def left_to_operator(events: list[Event], ours: set[str], markers: list[str], ho
 
 
 def author_spoke(events: list[Event], ours: set[str], housekeeping: list[str], maintainers: set[str] = frozenset(),
-                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> str:
+                 maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "",
+                 identities: set[str] = frozenset()) -> str:
     """The time of the last word of the author's side (`speaks_for_author`: the author in any words, an
     inline comment or a review included) on the pull request, '' when there is none. The workers' own notes
     are not a word of the author's, whatever login posts them: a reply with a record (answered, carried,
-    chore review), a housekeeping note, one of the board's AI reviews, and a maintainer's review."""
+    chore review), a housekeeping note, one of the board's AI reviews, and a maintainer's review; nor is
+    anything posted under a review identity (`identities`, `[roadmap] review_bot_logins`), which only the
+    workers write under."""
     ours = {o.lower() for o in ours}
+    bots = {x.lower() for x in identities}
 
     def word(e: Event) -> bool:
         body = e.body or ""
-        return (speaks_for_author(e, ours, owner)
+        return (e.user.lower() not in bots and speaks_for_author(e, ours, owner)
                 and answered_record(body) is None and carried_record(body) is None and chore_record(body) is None
                 and not any(body.startswith(p) for p in housekeeping)
                 and not is_maintainer_review(e, maintainers, maintainer_prefix)
@@ -498,37 +517,42 @@ def author_spoke(events: list[Event], ours: set[str], housekeeping: list[str], m
 def open_feedback(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                   ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
                   maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
-                  owner: str = "") -> tuple[list[Event], list[Event]]:
+                  owner: str = "", identities: set[str] = frozenset()) -> tuple[list[Event], list[Event]]:
     """(`unanswered`, left to the operator), each oldest first. A review or comment a reply left to the
     operator (`left_to_operator`) is never unanswered: no gate round answers it again. It waits for the
-    pull request's author until a later word of the author's side (`author_spoke`), a later record that
-    answers it, or a later reply without a record in reply form; an edit makes it a new version,
-    unanswered."""
+    pull request's author until a later word of the author's side (`author_spoke`, never one under a review
+    identity of `identities`), a later record that answers it, or a later reply without a record in reply
+    form; an edit makes it a new version, unanswered."""
     ours_l = {o.lower() for o in ours}
     left = left_to_operator(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
-    spoke = author_spoke(events, ours_l, housekeeping, maintainers, maintainer_prefix, owner) if left else ""
-    asked = _open(events, ours_l, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
+    spoke = author_spoke(events, ours_l, housekeeping, maintainers, maintainer_prefix, owner,
+                         identities) if left else ""
+    asked = _open(events, ours_l, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner, identities)
     return ([e for e in asked if (e.ref, e.version) not in left],
             [e for e in asked if (e.ref, e.version) in left and spoke <= left[(e.ref, e.version)]])
 
 
 def unanswered(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
-               maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
+               maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "",
+               identities: set[str] = frozenset()) -> list[Event]:
     """Every review and comment no reply acknowledges, oldest first (not only the latest), a
     maintainer's review under the owner's login included. An inline comment counts when the review
     it belongs to does, or on its own terms (`feedback`). A review edited since the record that
     acknowledged it is unanswered again, unless a reply without a record acknowledges it by time
     (`acknowledged`). One a reply left to the operator is not (`open_feedback`)."""
-    return open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)[0]
+    return open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner,
+                         identities)[0]
 
 
 def _open(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
           ignore: set[str] = frozenset(), maintainers: set[str] = frozenset(),
-          maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "") -> list[Event]:
+          maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX, owner: str = "",
+          identities: set[str] = frozenset()) -> list[Event]:
     """The reviews and comments no reply acknowledges (`unanswered` before the operator's are set apart)."""
     ours_l = {o.lower() for o in ours}
-    seen, before, to = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner)
+    seen, before, to = acknowledged(events, ours_l, markers, housekeeping, maintainers, maintainer_prefix, owner,
+                                    identities)
     # The board's own AI reviews supersede one another, roadmap folder by roadmap folder: only the
     # latest review of each folder (whatever its verdict) can still wait for an answer; an earlier one
     # of that folder, of an older head or of a disputed head reviewed again, is settled by the review
@@ -668,7 +692,7 @@ def _pointing(candidates: list[Event], events: list[Event], ours: set[str], cues
 def unanswered_errors(events: list[Event], ours: set[str], markers: list[str], housekeeping: list[str],
                       cues: list[str] | tuple[str, ...], ignore: set[str] = frozenset(),
                       maintainers: set[str] = frozenset(), maintainer_prefix: str = MAINTAINER_REVIEW_PREFIX,
-                      owner: str = "") -> list[tuple[Event, str]]:
+                      owner: str = "", identities: set[str] = frozenset()) -> list[tuple[Event, str]]:
     """The unanswered reviews that point out errors, oldest first, each with why: of the reviews and
     comments `unanswered` returns (with its filters: a login of the ignore list, an answerer's
     housekeeping note, a reply, an approval and the author's side never count), those that
@@ -691,11 +715,14 @@ def unanswered_errors(events: list[Event], ours: set[str], markers: list[str], h
     (2026-11-21: an accepted pull request was held over a self-review, posted from a second account
     seventeen days earlier, that its author had answered nine minutes later under ":robot: AI-assisted
     reply"). An inline comment still waits for an answer in its thread. A review a reply left to the
-    operator (`open_feedback`) still waits, as an unanswered one does."""
+    operator (`open_feedback`) still waits, as an unanswered one does. The review identities among `ours`
+    (`identities`) are the workers', not answerers of their own: an author whose other answerers are only
+    those is still the only answerer."""
     ours_l = {o.lower() for o in ours}
-    asked, left = open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner)
+    asked, left = open_feedback(events, ours, markers, housekeeping, ignore, maintainers, maintainer_prefix, owner,
+                                identities)
     pending = sorted(asked + left, key=lambda e: e.t)
-    if owner and ours_l == {owner.lower()}:
+    if owner and ours_l - {x.lower() for x in identities} == {owner.lower()}:
         last = spoke_since(events, owner, maintainers, maintainer_prefix)
         # Under the author's own login only a maintainer's review asks for anything: the board's reviews of such
         # a pull request are posted by an operator, never by its author, so the author's comment that opens with

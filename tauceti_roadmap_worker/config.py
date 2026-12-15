@@ -46,7 +46,12 @@ LICENCE_CLASSES = ("open-repository", "publisher-open", "author-page", "institut
 # GitHub's author_association values: who may answer a `needs-references` request.
 ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-SCHEMA_VERSIONS = (1,)      # the `schema_version` values this worker reads
+SCHEMA_VERSIONS = (1, 2)    # the `schema_version` values this worker reads
+# The version from which a key may be set: a worker that does not know the key refuses the version (it reads
+# only those it knows), where it would read the file with the key as an unknown one and act on it wrongly.
+# `[roadmap] review_bot_logins`: a worker that does not read it takes every comment the review identity
+# writes for another party's review, which it files gate rounds to answer.
+SCHEMA_SINCE = {"roadmap.review_bot_logins": 2}
 
 
 class ConfigError(Exception):
@@ -130,6 +135,14 @@ class Roadmap:
     # member's reply counts as the author's reply, and the repair is pushed onto the pull request's
     # own branch. Pull requests of authors outside the pool stay with their author.
     pool: list[str] = field(default_factory=list)
+    # The logins (`<slug>[bot]`) of the GitHub Apps under which this project's hosts write their reviews,
+    # replies, housekeeping notes and labels on roadmap pull requests (`[worker] review_token_command`).
+    # A comment under one of them is read as the same comment of a pool member: one of the board's own
+    # reviews, replies and notes, never a review by another party, nor a person's word for the author.
+    # A file that lists one says `schema_version = 2` (`SCHEMA_SINCE`), so that a worker too old to read the
+    # list refuses it. Only an App whose key the project's hosts alone hold: its comments get a pool member's
+    # trust. Empty: no comment is read so, and no host writes under a review identity.
+    review_bot_logins: list[str] = field(default_factory=list)
     # What a roadmap does with a statement its supplier does not state. "contract": it declares a supplier
     # gap (`gap:<slug>`, a `What <Supplier> must provide` line) that the intake announces and a review
     # may accept conditionally. "add": it leaves no gap; the same pull request adds the statement to the
@@ -554,10 +567,18 @@ class Worker:
     # with Issues write on the board repository): the board's own bookkeeping on its job issues (state
     # labels, notes, creating, closing and reopening them) is then written under it, with a write budget
     # of its own (the two rates above, counted apart), and only what must carry the operator's name
-    # (pull requests, merges, reviews, replies) spends the operator's. List that identity's login in
-    # `[board] bot_logins`, or its notes do not count as the board's. Host-specific: set it in the
-    # operator's overlay. Empty: everything is written as the operator.
+    # (pull requests, merges; reviews and replies unless `review_token_command` takes them) spends the
+    # operator's. List that identity's login in `[board] bot_logins`, or its notes do not count as the
+    # board's. Host-specific: set it in the operator's overlay. Empty: everything is written as the operator.
     board_token_command: str = ""
+    # The same for the worker's own writes on the roadmap repository's pull requests (`gh.pr_writer`): its
+    # review comments, replies and housekeeping notes (posted, edited, deleted), their labels, the edits of
+    # their titles and descriptions, and switching them between draft and ready, with a write budget of its
+    # own (`gh-writes-review.json`). Pull requests are still opened, pushed to, merged and given another
+    # base as the operator. Used only while `[roadmap] review_bot_logins` lists a login (the
+    # identity's comments would otherwise read as another party's). Host-specific, like the board's; may
+    # name the same App. Empty: written as the operator.
+    review_token_command: str = ""
     # Days a job's folder (`workers/<id>/jobs/<JOB>/`: briefs, agent logs, scratch) stays after the
     # last write to it; a worker removes its own older ones at its start and when a round starts.
     # 0 = they are never removed.
@@ -707,6 +728,9 @@ def parse(text: str, path: str = "<string>", overlay: dict | None = None, overla
     cfg.overlay_path = overlay_path
     cfg.overlaid = sorted(f"{table}.{key}" for table, values in (overlay or {}).items() for key in values)
     validate(cfg)
+    if cfg.worker.review_token_command and not cfg.roadmap.review_bot_logins:
+        cfg.warnings.append("worker.review_token_command is not used: [roadmap] review_bot_logins lists no login, "
+                            "and the identity's comments would read as another party's; the operator writes them")
     return cfg
 
 
@@ -804,6 +828,24 @@ def validate(cfg: Config) -> None:
     if any(not (isinstance(k, str) and re.fullmatch(login, k) and isinstance(v, str) and v)
            for k, v in cfg.worker.author_models.items()):
         problems.append("worker.author_models maps a GitHub login to a model name")
+    # A review identity is trusted as a pool member is: only an App's login (no person can register a login
+    # ending in `[bot]`), never the login every workflow of the repository writes under, and never one whose
+    # comments no reading counts (its AI reviews would never be answered).
+    if any(not isinstance(a, str) or not re.fullmatch(login + r"\[bot\]", a) for a in cfg.roadmap.review_bot_logins):
+        problems.append("roadmap.review_bot_logins must list the logins of GitHub Apps (`<slug>[bot]`)")
+    else:
+        reviewers = review_identities(cfg)
+        if "github-actions[bot]" in reviewers:
+            problems.append("roadmap.review_bot_logins: github-actions[bot] is the login of every workflow of the "
+                            "repository, not a review identity; list the review App's own login")
+        if shared := sorted(reviewers & {str(x).lower() for x in ignored_logins(cfg)}):
+            problems.append(f"roadmap.review_bot_logins: {', '.join(shared)} is also in replies.ignore_logins or "
+                            "worker.held_logins, so the reviews written under it would never be answered")
+    for key, since in SCHEMA_SINCE.items():
+        table, name = key.split(".")
+        if getattr(getattr(cfg, table), name) and cfg.schema_version < since:
+            problems.append(f"{key} needs schema_version = {since}, which a worker too old to read it refuses to "
+                            "run with: upgrade every host and the hosted runner first, then raise the version")
     if any(not isinstance(a, str) or not re.fullmatch(r"[A-Z][A-Za-z0-9]*(/[A-Z][A-Za-z0-9]*)*", a)
            for a in cfg.prreview.parent_roadmaps):
         problems.append("prreview.parent_roadmaps must list roadmap folder names")
@@ -929,6 +971,15 @@ def ignored_logins(cfg) -> set[str]:
     """The logins whose reviews and comments no worker of this host answers: the project's
     `[replies] ignore_logins` (bots) and the host's own `[worker] held_logins` (answered by hand)."""
     return set(cfg.replies.ignore_logins) | set(cfg.worker.held_logins)
+
+
+def review_identities(cfg) -> set[str]:
+    """The logins under which this project's hosts write their own reviews, replies and notes on roadmap
+    pull requests (`[roadmap] review_bot_logins`), in lower case; empty for a configuration without the
+    key (a test's stand-in included). Every reading of a pull request's comments takes a comment under one
+    of them as the same comment of a pool member."""
+    logins = getattr(getattr(cfg, "roadmap", None), "review_bot_logins", None) or ()
+    return {str(x).lower() for x in logins if x}
 
 
 def read_overlay(overlay: str | None = None) -> tuple[dict, str]:

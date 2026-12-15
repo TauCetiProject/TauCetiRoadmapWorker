@@ -206,7 +206,50 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
   are your host's, and list the App's login (`<slug>[bot]`) in `[board] bot_logins`, or the notes it
   writes do not count as the board's. A write the App is refused (a permission it lacks, a token that
   could not be made, its own rate limit) is made under your login instead, so nothing stops; the token
-  is kept half an hour and is never printed.
+  is kept half an hour and is never printed, a command that fails is run again only after five minutes,
+  and while GitHub halts or pauses the App its writes go straight to your login.
+
+  The rest of the host's visible traffic, the worker's own writes on the roadmap repository's pull
+  requests, moves to a review identity the same way: `[worker] review_token_command` names a command
+  that prints an installation token of a GitHub App installed on the roadmap repository with **Pull
+  requests: read and write**, **Issues: read and write**, **Contents: read** and **Metadata: read**. The
+  AI review comments, the replies to reviews (`Fixed in …`, `Reply to …`), the housekeeping notes (posted,
+  rebuilt by `reformat-reviews`, taken back when a `layout` push is refused), the labels the worker puts
+  on pull requests and takes off, its edits of their titles and descriptions (a repair's rewrite of the
+  text, the merge-order paragraph, the summary block) and switching a pull request back to draft then
+  carry that token, in a bucket of their own (`<state>/gh-writes-review.json`, the same two rates), with
+  the same fallback to your login. Opening a pull request, pushing to its branch (the commits of `layout`
+  and `overview` included), merging it, changing its base, every write to another repository and every
+  write of the board's identity stay as they were; no pull-request review is ever submitted under either
+  login. List the App's login (`<slug>[bot]`) in the project file's `[roadmap] review_bot_logins`: every
+  host of the project then reads a comment under it as the same comment of a pool member, one of the
+  workers' own reviews, replies and notes, never as a review by another party that waits for an answer,
+  nor as a word of the pull request's author, on a thread that mixes it with the comments your login
+  wrote before. The command is used only while that list names a login (`doctor` warns otherwise): the
+  replies of an App no host recognises would read as reviews to answer. For the same reason, before its
+  first write in a process (and again with each new token) the worker asks GitHub which login the token
+  writes as (GraphQL's `viewer`), and writes under it only when the list names that login; when it does
+  not, or GitHub does not answer, your login writes everything, and the worker says so once, with the
+  login found and those listed (in its round log; other commands on standard error), as it says the first
+  write the App is refused. `doctor` shows the login (row `review identity`) and whether the token
+  reads the roadmap repository. The list takes App logins only, never `github-actions[bot]` (the login of
+  every workflow) nor one of `[replies] ignore_logins` or `held_logins`, and only an App whose key the
+  project's hosts alone hold, that writes nothing anyone else can make it write: every comment under a
+  listed login gets a pool member's trust (its chore and aggregate records accept, its replies answer
+  reviews). Set the command in the overlay. It may be the same command as `board_token_command` (list
+  the App's login in `[board] bot_logins` too): the two identities then share one token, one bucket
+  (`gh-writes-board.json`) and one pause when GitHub limits the App; two different commands for one App
+  get a bucket each, and may make up to twice the two rates.
+
+  The list needs `schema_version = 2` at the top of the project file: a worker too old to know the
+  review identity reads the version as one it does not support and refuses to start, where it would read
+  every comment of the App as another party's review, file a gate round for each and take the acceptance
+  label off. Roll it out in this order: (1) upgrade the worker on every host of the project and on the
+  hosted runner (`board.yml` installs `main` at each run); (2) set `schema_version = 2` and list the login
+  in `[roadmap] review_bot_logins` in the project file; (3) only then set `review_token_command` in a
+  host's overlay. A looping worker restarts on its own once the installed build changes (step 1); an
+  older one still running at step 2 goes on with the configuration it loaded until it stops, and then
+  refuses to start.
 
   | status | outcome |
   |---|---|
@@ -3261,7 +3304,9 @@ reach) is not built yet.
   On a pull request of the pool, another pool member's comment in their own words is a review. A
   note that only says what was done to the branch must open with one of `[replies]
   housekeeping_prefixes` (`Merged main into this branch`, `Housekeeping at <sha7>`, …): it is then
-  neither a review nor a reply, and the labels stay as they are.
+  neither a review nor a reply, and the labels stay as they are. A comment under a login of `[roadmap]
+  review_bot_logins` (the review identity, see "Running a fleet") is read as such a pool member's on
+  every pull request, the pool's and others', and is never a word of the author's side.
   A comment of the author's side (the author's, or another answerer's in reply form) that opens with
   an attribution line, a first line that only says who or what wrote it, is read from the text after
   that line: a review marker in the line (`*🤖 Written by Claude (Opus 5.5)*`) does not make it a
