@@ -232,6 +232,13 @@ idle_seconds = 600
 # round starts, except the folder of the job it is about to run and those of jobs whose submission
 # is still to be finished. 0 = they are never removed.
 keep_job_days = 3
+# Gigabytes free on the state directory's disk below which a worker starts no job whose lane checks out
+# and builds the roadmap (port, red team, red-team fix, gate, pull-request review); it logs
+# `skip <JOB>: only N GB free …` and takes other work. At least 2. Fetching the shared Lake packages of a
+# pin needs 20 GB whatever this says (a ready pin costs nothing): below 20 GB a build job whose pin is not
+# ready is put back, uncounted, and left until the pin is ready or the disk has room. Lower it only on a
+# host whose pins are provisioned.
+min_free_gb = 20
 
 [claims]
 # Seconds a job lease lasts after its last renewal. A worker that dies holds its job this long, and

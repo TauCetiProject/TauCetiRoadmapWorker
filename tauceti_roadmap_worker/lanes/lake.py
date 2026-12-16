@@ -30,7 +30,10 @@ CACHE_GET_TIMEOUT = 3600
 READY_NOTES = ("shared Lake packages ready", "shared Lake packages fetched")
 EXTERNAL = "TAUCETI_ROADMAP_LAKE_PACKAGES"
 
-MIN_FREE_GB_BUILD = 20       # a lane that checks out and builds the roadmap is not started below this
+# No fetch of a pin's shared packages starts below this (nor a package lane's targeted build of its `TauCeti.*`
+# imports), whatever `[worker] min_free_gb` lets start: that setting, default the same 20, is the floor below
+# which a lane that checks out and builds the roadmap is not started.
+MIN_FREE_GB_BUILD = 20
 MIN_FREE_GB_WARN = 40        # `doctor` warns below this
 
 
@@ -193,6 +196,9 @@ class LakeSetup:
     reason: str = ""
     note: str = ""
     warning: str = ""
+    # The disk guard refused the pin's fetch. A build would make Lake fetch and build the packages itself, so
+    # a job whose lane builds does not run (`base.defer_unfetched`).
+    low_disk: bool = False
 
     @property
     def ready(self) -> bool:
@@ -203,8 +209,8 @@ def prepare_lake(checkout: Path, state: Path, content: Path | None = None, fetch
                  run=subprocess.run, free=free_gb, which=None) -> LakeSetup:
     """Wire `checkout` (a worktree of `content`, or the content checkout itself when `content` is None)
     to the shared packages of the pin it has now and make sure they are fetched for that pin, within
-    the disk guard: below MIN_FREE_GB_BUILD no fetch starts (a ready pin costs nothing). Never raises;
-    the reason it could not comes back in the setup."""
+    the disk guard: below MIN_FREE_GB_BUILD no fetch starts (a ready pin costs nothing), and the setup says
+    `low_disk`. Never raises; the reason it could not comes back in the setup."""
     try:
         packages, warning = wire_packages(checkout, state, content)
     except OSError as exc:
@@ -222,7 +228,7 @@ def prepare_lake(checkout: Path, state: Path, content: Path | None = None, fetch
     gb = free(state)
     if gb is not None and gb < MIN_FREE_GB_BUILD:
         return LakeSetup(packages, reason=f"only {gb:.0f} GB free on the state directory's disk; fetching the shared "
-                                          f"Lake packages needs {MIN_FREE_GB_BUILD} GB", warning=warning)
+                                          f"Lake packages needs {MIN_FREE_GB_BUILD} GB", warning=warning, low_disk=True)
     note = ensure_lake_cache(checkout, packages, run)
     if note not in READY_NOTES:
         return LakeSetup(packages, reason=note.split("; the build", 1)[0], note=note, warning=warning)

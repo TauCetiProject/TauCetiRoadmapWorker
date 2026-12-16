@@ -47,7 +47,8 @@ from ..config import Config, adds_to_suppliers, gap_mode, held_mode, review_iden
 from ..depgraph import read_order
 from ..gh import GH, GHError, check_fence, pr_writer, transient
 from ..paths import sanitize_worker_id
-from .lake import MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, prepare_lake, wire_packages  # noqa: F401 (re-exports)
+from .lake import (MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, lake_pin,  # noqa: F401 (re-exports)
+                   prepare_lake, ready_pin, wire_packages)
 
 PR_MARKER = "tauceti-roadmap-pr"
 
@@ -764,10 +765,12 @@ class Lane:
                 return (f"the red-team pass pinned to ({pinned}) must be independent of this job's author: "
                         f"another agent or model writes it")
         if builds(job):
-            free = free_gb(ctx.state)
-            if free is not None and free < MIN_FREE_GB_BUILD:
+            free, floor = free_gb(ctx.state), ctx.cfg.worker.min_free_gb
+            if free is not None and free < floor:
                 return (f"only {free:.0f} GB free on the state directory's disk; a lane that builds the roadmap "
-                        f"needs {MIN_FREE_GB_BUILD} GB")
+                        f"needs {floor:g} GB ([worker] min_free_gb)")
+            if free is not None and free < MIN_FREE_GB_BUILD and waits_for_pin(ctx, job):
+                return unfetched_reason(free)
         # A `local:` answer: the text never travels, so only an operator who holds it resumes the job.
         index = sources.cache_root(ctx.state) / "local-index.json"
         for need in references.local_needs(job):
@@ -841,6 +844,7 @@ class Lane:
             # The content checkout elaborates with the machine's shared Lake packages for its pin (fetched
             # once per pin, under the lock and the disk guard), exactly as a port worktree builds with them.
             ws.extra["lake"] = prepare_lake(content_dir, ctx.state, fetch=not ctx.dry_run, free=free_gb)
+            defer_unfetched(ctx, ws, content_dir)
             warning = ws.extra["lake"].warning
         else:
             # Relinked for its pin even when nothing is built: the briefs point agents at the pinned sources there.
@@ -1897,6 +1901,46 @@ def builds(job: Job) -> bool:
         job.kind == "fix" and board.parse_job_id(job.id).subject == "RT")
 
 
+LAKE_WAIT = "lake-wait.json"     # in the job's folder: the pin a build job waits for (`defer_unfetched`)
+
+
+class LaneDeferred(Exception):
+    """The job cannot run on this host now, for a reason of the host and not of the job: the worker ends the
+    round as for a job that was not eligible (`skipped`: released to `state:available`, no failure counted,
+    `worker.run_job`)."""
+
+
+def unfetched_reason(free: float) -> str:
+    return f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free ({free:.0f} GB free)"
+
+
+def defer_unfetched(ctx: Context, ws: Workspace, checkout: Path) -> None:
+    """After the Lake setup of a job's checkout: a job whose lane builds the roadmap (`builds`) does not run when
+    the setup could not fetch the pin's packages for disk space (`LakeSetup.low_disk`: below 20 GB, which
+    `[worker] min_free_gb` may let such a job start under), since its build would make Lake fetch them itself.
+    The pin is kept in the job's folder (LAKE_WAIT), so that `eligible` leaves the job before claiming it
+    while that pin is not ready and the disk is below 20 GB, and LaneDeferred ends the round. A setup that
+    could fetch forgets a pin kept earlier."""
+    if not ws.job_id or not builds(board.new_job(ws.job_id)):
+        return
+    setup, wait = ws.extra.get("lake"), ws.job_dir / LAKE_WAIT
+    if not getattr(setup, "low_disk", False):
+        wait.unlink(missing_ok=True)
+        return
+    wait.write_text(json.dumps({"packages": str(setup.packages), "pin": lake_pin(checkout)}) + "\n", encoding="utf-8")
+    free = free_gb(ctx.state)
+    raise LaneDeferred(unfetched_reason(free) if free is not None else setup.reason)
+
+
+def waits_for_pin(ctx: Context, job: Job) -> bool:
+    """Whether the job's last round was deferred for a pin (`defer_unfetched`) that is still not ready."""
+    try:
+        wait = json.loads((ctx.wdir / "jobs" / claims.ref_safe(job.id) / LAKE_WAIT).read_text(encoding="utf-8"))
+        return ready_pin(Path(wait["packages"])) != wait["pin"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 PENDING_DIR = "pending-push"
 PUSH, PULL_REQUEST, COMMENT, SUBMITTED = "push", "pull-request", "comment", "submitted"
 CONTENT_PUSH, CONTENT_COMMENT = "content-push", "content-comment"
@@ -2117,6 +2161,7 @@ def restore_pending(ctx: Context, job: Job, ws: Workspace, pending: dict) -> Non
         if "lake" in ws.extra:          # the kept commit may pin other packages than the main it is restored onto
             fetch = bool(ctx.cfg.gates.build or ctx.cfg.gates.elaborate) and not ctx.dry_run
             ws.extra["lake"] = prepare_lake(ws.workdir, ctx.state, content=ws.content, fetch=fetch, free=free_gb)
+            defer_unfetched(ctx, ws, ws.workdir)       # the kept run stays for the next attempt
     base = content.get("base") or kept_commit(pending, "board").get("base")
     if base:
         ws.extra["push_base"] = ws.extra["head"] = base
