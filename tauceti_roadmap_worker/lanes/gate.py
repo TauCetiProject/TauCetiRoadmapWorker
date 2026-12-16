@@ -9,16 +9,18 @@ given (kept in the job folder, so a run resumed after a failed push records what
 and acknowledges only those. A request the round may not or cannot carry out (a rename of the
 roadmap, a change outside its folder, ...) is left to the operator (`operator` in the report): the reply
 says it stays open for the pull request's author, its record does not count it as answered, and the
-job is blocked with what is to be done. The final merge is a human action. Port of review-batch.sh,
-mk-gfix.sh, mk-reply.py, post_fix.sh and label-sync.sh.
+job is blocked with what is to be done. A round left with nothing to answer (its pull request merged or
+closed, every review answered meanwhile) is closed as superseded (`LaneMoot`). The final merge is a
+human action. Port of review-batch.sh, mk-gfix.sh, mk-reply.py, post_fix.sh and label-sync.sh.
 """
 
 from __future__ import annotations
 
 import dataclasses
-
+import datetime as dt
 import json
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -36,6 +38,7 @@ from .base import (
     Lane,
     LaneBlocked,
     LaneError,
+    LaneMoot,
     Workspace,
     clear_pending,
     drop_kept_run,
@@ -59,6 +62,7 @@ from .base import (
     sibling_readmes,
     submission_started,
 )
+from .errata import pr_state
 from .fix import worktree_elaboration_problems
 from .pr import flip_labels, inline_comments, pr_branch_worktree, timeline
 
@@ -244,9 +248,30 @@ def roadmap_folder_for(ctx: Context, wt: Path, name: str, base_ref: str) -> str:
     return nested_folder(name, changed, readmes, active)
 
 
+def utc_seconds(stamp: str) -> float | None:
+    """The epoch seconds of a time as GitHub gives it (ISO 8601: `2026-12-07T10:00:00Z`, or with an offset;
+    one without a zone is UTC); None when it is not one (an empty `Job.filed`)."""
+    try:
+        when = dt.datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=dt.UTC)).timestamp()
+
+
+# How long a round's own reply keeps the round for the worker whose kept run posted it (`GateLane.prepare`:
+# that run may still owe the board submission). A kept run is tried again at its worker's next round (a gate
+# round ranks first, and the first poll after a failure comes within `worker.QUICK_POLL`), at most
+# `PUSH_ATTEMPTS` times; the ordinary waits on the way are a usage-limit pause with no reset time
+# (`worker.LIMIT_UNKNOWN_MAX`, four hours) and a claim its stopped worker left behind (`intake.sync_expired`,
+# after `[claims] job_ttl_seconds`). A day is longer than those, not than every pause (a usage limit may reset
+# later still); closing the round then loses only the board's copy of its report, the reply being posted.
+OWN_REPLY_WAIT = 24 * 3600
+
+
 class GateLane(Lane):
     kind = "gate"
     prompt = "gate"
+    clock = staticmethod(time.time)     # the age of a round's own reply is read against it (tests set it)
 
     def records_author(self, job: Job) -> bool:
         return False
@@ -257,15 +282,24 @@ class GateLane(Lane):
         prs = open_roadmap_prs(ctx)
         mine = next((p for p in prs if p["pr"] == pr), None)
         if not mine:
+            # Missing from the listing proves nothing (a setting, a listing cut short): only a read of the pull
+            # request that says it is closed, merged or not, ends the round; when it reopens, a review that
+            # still waits gets a round at the next `board sync` (`intake.sync_pull_requests`).
+            state = pr_state(ctx, pr) if pr else "open"
+            if state != "open":
+                raise LaneMoot(f"pull request #{pr} was {state}")
             raise LaneError(f"pull request #{pr} is not an open roadmap pull request")
         r = ctx.cfg.replies
         inline = inline_comments(ctx, pr)
+        events = timeline(ctx, pr) + inline
         authors = pr_answerers(ctx.cfg, mine["owner"])
-        since, waiting = replies.open_feedback(timeline(ctx, pr) + inline, authors, r.review_markers,
-                                               r.housekeeping_prefixes, ignored_logins(ctx.cfg),
-                                               maintainers=set(r.maintainer_logins),
-                                               maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"],
-                                               identities=review_identities(ctx.cfg))
+
+        def feedback(ignore: set[str]) -> tuple[list[replies.Event], list[replies.Event]]:
+            return replies.open_feedback(events, authors, r.review_markers, r.housekeeping_prefixes, ignore,
+                                         maintainers=set(r.maintainer_logins),
+                                         maintainer_prefix=r.maintainer_review_prefix, owner=mine["owner"],
+                                         identities=review_identities(ctx.cfg))
+        since, waiting = feedback(ignored_logins(ctx.cfg))
         if since:
             # Every inline comment of the reviews being answered (a maintainer's review under the owner's
             # login brings its own), those an earlier reply answered included; not one an earlier reply left
@@ -275,8 +309,31 @@ class GateLane(Lane):
                       if e.review_id in answered and e not in since and (e.ref, e.version) not in held]
             since.sort(key=lambda e: e.t)
         if not since and not submission_started(ctx, job):
-            # An attempt that finishes a kept run may find its own reply as the last one.
-            raise LaneError(f"#{pr}: no unanswered review")
+            # (An attempt that finishes a kept run may find its own reply as the last one: it goes on.) Nothing
+            # is left to answer. Three such rounds are not closed, and all three end with the one message below,
+            # which goes onto the job's issue: it must not tell them apart, least of all the third, a host's
+            # own business.
+            filed = utc_seconds(job.filed)
+            answerers = {a.lower() for a in authors}
+            own = [utc_seconds(e.t) or 0.0 for e in events if e.user.lower() in answerers
+                   and (replies.answered_record(e.body) or {}).get("job") == job.id]
+            if (
+                    # Nothing happened on the pull request since the round was filed: the board filed it on its
+                    # own reading of the same events, and a reading that differs from this worker's (another
+                    # build, a configuration not reloaded yet) would file it again after every close. A read
+                    # that returns no events never closes a round.
+                    filed is None or not any((utc_seconds(e.t) or 0.0) > filed for e in events)
+                    # This round's own reply is posted, less than OWN_REPLY_WAIT ago, and the round left nothing
+                    # to the operator (one that did submits nothing more): the worker that posted it may still
+                    # owe the board submission, kept in its own folder, which `submission_started` does not
+                    # read here, and finishes it when it takes the job.
+                    or (own and not job.inputs.get("operator_comments") and self.clock() - max(own) < OWN_REPLY_WAIT)
+                    # What waits is by a login this host answers by hand (`[worker] held_logins`, a host's own
+                    # setting): a `board sync` run without the setting filed the round and would file it again
+                    # once closed, and a worker of another host answers it.
+                    or (ctx.cfg.worker.held_logins and feedback(set(r.ignore_logins))[0])):
+                raise LaneError(f"#{pr}: no unanswered review")
+            raise LaneMoot(f"#{pr}: no unanswered review is left")
         (ws.scratch / "reviews.md").write_text(reviews_document(since), encoding="utf-8")
         record = ws.job_dir / ANSWERED
         if not (read_pending(ctx, job) and record.is_file()):      # a kept run replies for what its agent read

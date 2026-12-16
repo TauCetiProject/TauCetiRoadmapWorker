@@ -25,6 +25,7 @@ from .base import (
     Context,
     Lane,
     LaneError,
+    LaneMoot,
     Workspace,
     accepted_mode,
     board_reports,
@@ -34,6 +35,7 @@ from .base import (
     rev_dir,
     sibling_checkouts,
 )
+from .errata import pr_state
 from .review import package_citation_problems, sample_items
 
 FENCE = re.compile(r"^\s*(```|~~~)")
@@ -218,6 +220,10 @@ class RedTeamLane(Lane):
         ws.extra["siblings"] = sibling_checkouts(ctx, prs, skip=job.name)
         mine = next((p for p in prs if p["pr"] == pr), None)
         if not mine:
+            # A merged pull request has no head left to red-team and its fix could push nowhere; a pull
+            # request closed without a merge may be reopened, and since nothing files this pass again, it waits.
+            if pr_state(ctx, pr) == "merged":
+                raise LaneMoot(f"pull request #{pr} was merged")
             raise LaneError(f"pull request #{pr} is not an open roadmap pull request")
         rev = rev_dir(ctx.state, pr)
         gitops.checkout_pr(ctx.cfg.repositories.content, rev, pr)

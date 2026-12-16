@@ -540,8 +540,8 @@ def work(args) -> int:
 # The exit status of a one-shot `work` round, by outcome; anything else (failed, setup-failed) is 1. A
 # supervisor that starts one round at a time tells waiting from failing without reading the log.
 # 75-78 are TauCetiWorker's codes for no progress, an admission wait, a GitHub wait and a halt.
-ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "dry-run": 0, "idle": 75, "skipped": 75, "taken": 75,
-              "limited": 76, "github-limited": 77, "halted": 78, "interrupted": 130}
+ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "moot": 0, "dry-run": 0, "idle": 75, "skipped": 75,
+              "taken": 75, "limited": 76, "github-limited": 77, "halted": 78, "interrupted": 130}
 
 
 def round_end(args, ctx, result, began: dt.datetime) -> int:
@@ -1395,6 +1395,7 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
         steps = [("filers", lambda: filers.refresh(ctx)), ("targets", lambda: intake.sync_targets(ctx)),
                  ("states", lambda: intake.sync_states(ctx, shared)), ("expired", lambda: intake.sync_expired(ctx, shared)),
                  ("leases", lambda: intake.sync_leases(ctx, shared)),
+                 ("gate rounds of closed pull requests", lambda: intake.supersede_closed_pr_gates(ctx, yes=write)),
                  ("waiting gate rounds", lambda: intake.supersede_waiting_gates(ctx, yes=write)),
                  ("pull requests", lambda: intake.sync_pull_requests(ctx)),
                  ("pull-request reviews", lambda: (intake.locked_pr_reviews(ctx, lock) if lock is not None

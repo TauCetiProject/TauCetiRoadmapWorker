@@ -253,7 +253,7 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
 
   | status | outcome |
   |---|---|
-  | 0 | submitted, parked (`needs-references`) or blocked |
+  | 0 | submitted, parked (`needs-references`), blocked, or closed as `moot` |
   | 75 | nothing done: idle, or the job was skipped |
   | 76 | an agent's usage limit |
   | 77 | GitHub's primary rate limit |
@@ -388,8 +388,9 @@ on the supplier's open job on the board (or on the design's own issue when it ha
 A round that stops before it submits or parks its job (the lane fails, git or GitHub raises, the
 agent hits a usage limit, its lease is lost, or you press Ctrl-C) releases the lease and puts the job
 back to `state:available` with a "Released by worker" note (a job that needs a human goes to
-`state:blocked` instead). Either move is made only while the job is still as the round left it: the
-issue's newest "Claimed for" comment names this worker, no other owner holds a live lease on the
+`state:blocked` instead, and one with nothing left to do is closed: `moot`, below). Either move is
+made only while the job is still as the round left it: the issue's newest "Claimed for" comment
+names this worker, no other owner holds a live lease on the
 job, and its labels, read again just before the write, still say `state:claimed`. A job another
 worker took over, or that was submitted or finished meanwhile, is left as it is (logged `<JOB>: left
 as it is, not set to available: <why>`). A usage limit is any agent run whose stdout or
@@ -419,6 +420,68 @@ run their agent outside the lanes and are not tried again.
 A fault before any agent runs (a brief that does
 not render, a checkout that fails) is on the operator's side: the job is released as
 `setup-failed`, not counted against it, and the worker process leaves it alone until it restarts.
+
+A round whose job has nothing left to do, and never will, ends `moot` (logged `<JOB> moot: <why>`):
+
+* a gate round whose pull request was merged or closed, as a read of the pull request says. One that is
+  only missing from the listing of open roadmap pull requests, or that cannot be read, is released as
+  `setup-failed` with `pull request #N is not an open roadmap pull request`;
+* a gate round none of whose reviews waits for an answer any more (a review's repair or a hand reply
+  answered it), once something has happened on the pull request since the round was filed (a review, a
+  comment or an inline comment newer than the round's issue). A round whose submission has started on
+  this worker goes on and finishes its kept run. Three others are released as `setup-failed` with the
+  one message `#N: no unanswered review`, so that the job's issue does not tell them apart:
+  - nothing has happened on the pull request since the round was filed. The board filed it on its own
+    reading of the same events, and a worker that reads them otherwise (another build, a configuration
+    it has not reloaded yet) would otherwise close a round at every board run and see it filed again; so
+    a round is closed at most once per new event, and a read that returns no events closes nothing;
+  - its own reply is on the pull request, posted less than a day ago, and it left nothing to the
+    operator: the worker whose kept run posted the reply may still owe the board submission, kept in that
+    worker's folder, and finishes it when it takes the job. A day is longer than that worker's retries and
+    its ordinary pauses (not than a usage limit that resets later still, which then costs the board's
+    copy of the report, the reply being posted); past it the round is closed;
+  - what waits is by a login this host answers by hand (`[worker] held_logins`): a `board sync` run
+    without that setting filed the round and would file it again, and a worker of another host, if one
+    may take the job, answers it.
+
+  These rounds stay open: each worker process claims each of them once, releases it, and leaves it
+  alone until it restarts (`setup-failed`), as for a fault before the agent. A round kept because
+  nothing has happened since it was filed includes one whose answer arrived between the board's reading
+  and the creation of its issue, one whose review was withdrawn by an edit, and one that a change of
+  settings or of the worker made needless for every host. Each ends by itself at the next review or
+  comment on the pull request (closed, or answered) or when the pull request is merged or closed; an
+  operator may also close its issue by hand;
+* a red-team pass or a red-team fix on a roadmap pull request that was merged. One whose pull request was
+  closed without a merge may be reopened, and nothing would file the job again: it is released as
+  `setup-failed` with `pull request #N is not an open roadmap pull request` (see "Known limits").
+
+Instead of releasing the job, the worker closes it the way the board closes a round nobody needs:
+`state:done` with the `superseded` label, the issue closed, and the comment ``<why>. This job has
+nothing left to do; closed by worker `<id>`.`` (``Pull request #905 was merged. …``, ``#905: no
+unanswered review is left. …``). As for a release, the close is made only while the issue's newest
+"Claimed for" comment names this worker and its labels, read again just before the write, still say
+`state:claimed`; a job moved on since is left as it is (logged `<JOB>: left as it is, not closed:
+<why>`). No failure is counted, the run kept for the job (if any) is forgotten, and the worker process
+never takes the job again. When the board refuses a write, nothing is forced: a job whose state could
+not be written stays claimed (logged `<JOB>: left as it is, not closed: the board refused a write
+(…)`), the stale-claim release puts it back, and a later process finds it moot again; a job set done
+whose issue could not be closed (logged `<JOB>: set done, not closed: …`) is taken by nobody, and the
+next `board sync` closes it when it is a gate round (a red-team job stays done on its open issue until
+a person closes it). That close adds no comment: when the worker's comment was the write refused, the
+issue shows `state:done` and `superseded` with no reason, which only the worker's log gives. GitHub's
+rate limit or a halt during the close stops it where it is, as for a release, and the round is then
+logged as GitHub's (`github-limited`, `halted`), not `moot`; a kept run is forgotten whenever the state
+was written. A worker without write access to the board closes nothing: its claim was never written,
+so the close finds no claim of its own (`left as it is, not closed: its issue carries no claim`); the
+board closes the gate rounds of closed pull requests (see "Board maintenance"), and the other rounds
+stay as they are. A one-shot `work` round that ends `moot` exits 0, also when the close was not
+written; the job may then still be `available` for the next round a supervisor starts.
+
+Nothing has to be done by hand to bring back a gate round closed this way: when a review of its pull
+request waits, the next `board sync` files a new round, numbered after it. A red-team pass or fix closed
+this way (its pull request was merged) comes back only by hand, should it have been closed by mistake:
+reopen its issue, remove the `superseded` label and set `state:available` (its only state label); a
+worker that still reads the pull request as merged closes it again.
 
 **Upgrading.** At startup a worker copies the briefs and issue templates of its build into
 `workers/<id>/build/<version>+<hash>/` and renders only from that copy, so reinstalling the tool
@@ -2601,8 +2664,10 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # PR labels;
                                                    # GATE jobs when humans await a reply (none while
                                                    # a round of that roadmap is open or waits for
-                                                   # references); of a roadmap's rounds waiting for
-                                                   # references, all but the newest superseded;
+                                                   # references); GATE jobs nobody holds whose PR is
+                                                   # merged or closed superseded; of a roadmap's
+                                                   # rounds waiting for references, all but the
+                                                   # newest superseded;
                                                    # the pinned "Review queue" issue;
                                                    # held PRs back to draft;
                                                    # with [prreview] enabled: a PRREVIEW job per
@@ -2675,6 +2740,27 @@ also keeps only the newest of a roadmap's open rounds parked for references: eac
 done, labelled `superseded` and closed with `Superseded by GATE-<Name>~k, which waits on the same
 references` (logged `GATE-<Name>~j: superseded by GATE-<Name>~k (waits on the same references)`;
 `; dry run: not written` without `--yes`). A round a worker took meanwhile is left alone.
+
+Before that, every `board sync` closes each open gate round that no worker holds (`available`, or
+parked for references: never one claimed, submitted or blocked) whose pull request reads closed, merged
+or not: it is set done, labelled `superseded` and closed with `#N was merged: nothing is left for this
+round to answer` (or `was closed`), logged `GATE-<Name>~k: superseded (#N was merged)` (`; dry run: not
+written` without `--yes`); a round a worker took meanwhile is left alone. A pull request the listing of
+open roadmap pull requests shows is open and is not read again (one listing a run, made only when such
+a round exists, the listing the "pull requests" step reads too; when the listing fails, the step is
+skipped and closes nothing). Each other one is read once a
+run: a read that fails or says open leaves its rounds as they are, since being absent from the listing
+does not make a pull request closed. A parked round is never claimed, so without this pass it would
+wait for ever, and hold back every later round of its roadmap. A round parked for references on an open
+pull request that has nothing left to answer stays parked: it waits for the references to be answered
+or waived, and the worker that then claims it closes it as `moot` when something has happened on the
+pull request since it was filed (see "Running a fleet"). A round closed as superseded, by a worker or by
+the board, holds back no later round and counts as a round: when a review of its pull request waits
+(on a reopened pull request too; a reopening alone files nothing), the next `board sync` files a round
+numbered after it; nothing is done by hand. One
+set done whose issue could not be closed is closed by the next `board sync` (logged `GATE-<Name>~k:
+closed (set done by an earlier run that could not close it)`), without a comment of its own: a round
+whose closing comment was the refused write shows no reason on its issue.
 
 **Requests a gate round cannot carry out (`operator`).** A gate round commits only inside its
 roadmap's folder. Its report heads every section `## H01 (<login>) — <disposition>` and settles each
@@ -2769,11 +2855,10 @@ gate round of its own. `board sync` also closes the round once its pull request 
 (merged or closed: `… done (#N is closed)`); a read that fails or answers anything else leaves it.
 When the issue cannot be closed, the round is left done on an open issue (logged `GATE-<Name>~k: set
 done, not closed (…)`) and a later `board sync` closes it (`… closed (set done by an earlier run
-that could not close it)`). The operator may close the issue by hand at any time. Do not move the
-job back to `state:available`: its comment no longer waits for a round, so a worker's attempt stops
-before its agent (`#N: no unanswered review`, released as a setup failure, not counted), and
-meanwhile the job, open and not blocked, holds back every later gate round of its roadmap until a
-person closes it.
+that could not close it)`). The operator may close the issue by hand at any time. Moving the job
+back to `state:available` does not run it again: its comment no longer waits for a round, so the
+worker that claims it stops before its agent and closes it as `moot` (`#N: no unanswered review is
+left`), unless another review waits by then, which the round answers.
 
 No gate round is filed for a pull request that revises a completed roadmap in place: one whose head
 holds `<completed_dir>/<Name>/README.md` and no `<active_dir>/<Name>/` (logged `#N: gate round not
@@ -3367,6 +3452,10 @@ reach) is not built yet.
   request feeds the agents' search and the citation resolver only.
 * A job parked for references is run again from the start once answered; its earlier partial work
   stays only in that worker's job folder (`unsubmitted/`).
+* A red-team pass or red-team fix on a roadmap pull request closed without a merge is not closed: each
+  worker process that claims it releases it as `setup-failed` (`pull request #N is not an open roadmap
+  pull request`), and it runs again if the pull request is reopened. Close its issue by hand once the
+  pull request is abandoned.
 * A `local:` requirement is recorded on the answered job only: a later job of the roadmap (its
   review, say) that needs the text runs on any worker and lists the text as unavailable when its
   operator does not hold it.
