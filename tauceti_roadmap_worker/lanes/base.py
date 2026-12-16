@@ -115,7 +115,7 @@ class Workspace:
 @dataclass
 class LaneResult:
     job: str
-    status: str            # submitted | failed | limited | needs-references | skipped | dry-run | lease-lost
+    status: str            # submitted | failed | limited | needs-references | skipped | dry-run | lease-lost | moot
     detail: str = ""
     url: str = ""
     retry_at: dt.datetime | None = None
@@ -148,6 +148,12 @@ class LaneError(Exception):
 
 class LaneBlocked(LaneError):
     """The job cannot go on without a human (a merge-order cycle): it is set to `state:blocked`."""
+
+
+class LaneMoot(LaneError):
+    """The job has nothing left to do, and never will (its pull request was merged, every review it was
+    filed for has been answered): the worker closes it as `superseded` (`worker.close_moot`) instead of
+    releasing it to be claimed and stopped again."""
 
 
 # --- shared lookups -------------------------------------------------------------------------------

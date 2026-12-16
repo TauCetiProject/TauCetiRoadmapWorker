@@ -73,6 +73,7 @@ HALT = re.compile(r"HTTP 401|Bad credentials|account (?:was|has been|is) suspend
 RATE_LIMITED = re.compile(r"API rate limit exceeded|rate limit exceeded for|secondary rate limit|abuse detection",
                           re.IGNORECASE)
 RATE_PAUSE = 900      # seconds: the CLI's error does not carry the reset time
+NOT_MODIFIED = re.compile(r"\bHTTP 304\b")     # the status in `gh`'s error, never a 304 inside a path
 # One 401 among good answers is GitHub's own (a token it briefly failed to check), and it halted a whole
 # host for half an hour on 2026-11-12. A 401 refuses the request before anything is done, so the same
 # request is sent again, a write included, and only a 401 that stands halts. A suspension halts at once.
@@ -254,8 +255,10 @@ class GH:
         try:
             out = self._read(args)
         except GHError as exc:
-            # `gh api` exits 1 on a 304 although it printed the status line; that is the hit we asked for.
-            if entry is not None and "304" in str(exc) and not RATE_LIMITED.search(str(exc)):
+            # `gh api` exits 1 on a 304 although it printed the status line; that is the hit we asked for. The
+            # status as `gh` reports it (`gh: HTTP 304`, `<message> (HTTP 304)`), never the digits anywhere in
+            # the error, whose text carries the path (`repos/o/r/pulls/1304`).
+            if entry is not None and NOT_MODIFIED.search(str(exc)) and not RATE_LIMITED.search(str(exc)):
                 self.calls -= 1
                 self.cache_hits += 1
                 return entry["body"]

@@ -68,6 +68,7 @@ from .board import Job, Outcome
 from .config import STAMP, adds_to_suppliers, ignored_logins, review_identities, stamped
 from .gh import GHError, GHHalt, GHRateLimited, pr_writer, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
+from .lanes.errata import pr_state
 from .lanes.port import pr_number_from_report
 from .lanes.report import report_problems, section, verdict_of
 from .lanes.pr import events_from_api
@@ -1934,7 +1935,8 @@ def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]], u
     or its pull request reads `closed` (read once; a read that fails or answers anything else, an open pull
     request this run did not list included, leaves it as it is). The state is written only while the round
     is still blocked. A close that fails leaves the round done on an open issue (logged `set done, not
-    closed`); such rounds (`unclosed`: done, open, with `operator_comments`) are closed by the next runs.
+    closed`); such rounds (`unclosed`: done, open, with `operator_comments`, and those a close as
+    `superseded` left open, by `supersede` or a worker's `close_moot`) are closed by the next runs.
     One line per round."""
     out = []
     for job in rounds:
@@ -1976,6 +1978,40 @@ def close_issue(ctx, job: Job) -> str:
 def round_key(job: Job) -> tuple[int, int]:
     """A job's place among the rounds of its roadmap: its round, then its issue."""
     return board.parse_job_id(job.id).round, job.number or 0
+
+
+GATE_UNTAKEN = ("available", "needs-references")     # an open gate round no worker holds and no human parked
+
+
+def supersede_closed_pr_gates(ctx, yes: bool = False) -> list[str]:
+    """`board sync`: an open gate round nobody holds (`GATE_UNTAKEN`: never one claimed, submitted or
+    blocked) whose pull request reads closed, merged or not, is closed as superseded (`supersede`, only
+    while it is still in that state): it has nothing left to answer, a round parked for references is
+    never claimed (so a worker never finds it moot), and while it stays open no later gate round of its
+    roadmap is filed (`sync_pull_requests`). A pull request `open_roadmap_prs` lists (one listing, made
+    only when such a round exists, as the "pull requests" step reads it; a listing that fails stops the
+    pass) is open and costs nothing more; one missing
+    from it is not therefore closed: each is read once (`pr_state`), and a read that fails or says open
+    leaves its rounds. When it reopens, a review that still waits gets a round at the next `board sync`.
+    Written with `yes` only; one line per round."""
+    untaken = [j for j in sorted(ctx.board.kind_jobs("gate", "open"), key=round_key)
+               if j.state in GATE_UNTAKEN and review_pr(j)]
+    if not untaken:
+        return []
+    states: dict[int, str] = {p["pr"]: "open" for p in open_roadmap_prs(ctx)}
+    out = []
+    for job in untaken:
+        pr = review_pr(job)
+        if pr not in states:
+            states[pr] = pr_state(ctx, pr)
+        if states[pr] == "open":
+            continue
+        if not yes:
+            out.append(f"{job.id}: superseded (#{pr} was {states[pr]}; dry run: not written)")
+        elif supersede(ctx, job, f"#{pr} was {states[pr]}: nothing is left for this round to answer",
+                       expect=job.state, closing="This round is no longer needed"):
+            out.append(f"{job.id}: superseded (#{pr} was {states[pr]})")
+    return out
 
 
 def supersede_waiting_gates(ctx, yes: bool = False) -> list[str]:
@@ -2097,7 +2133,8 @@ def sync_pull_requests(ctx) -> list[str]:
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
     operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
-    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",)) and j.inputs.get("operator_comments")]
+    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",))
+                and (j.inputs.get("operator_comments") or board.SUPERSEDED_LABEL in j.labels)]
     still: dict[int, set[str]] = {}       # pull request -> refs still left to the operator, where a round waits on them
     for p in prs:
         number = p["pr"]
@@ -2595,15 +2632,17 @@ def head_worker(comments: list[dict], head: str) -> str:
 
 
 def supersede(ctx, job: Job, note: str, expect: str = "available",
-              closing: str = "This review is no longer needed") -> bool:
+              closing: str = "This review is no longer needed", by: str = "the board") -> bool:
     """Close a job nobody has taken (still in state `expect`) as done, its issue labelled `superseded`
-    with `note` and `closing`: it stays a job of the board (its round and head count), and is never
+    with `note` and `closing`, signed `by` (a worker closing its own claimed job that has nothing left to
+    do: `worker.close_moot`): it stays a job of the board (its round and head count), and is never
     taken. False when a worker took it meanwhile (it is left to finish). The label goes on in the same
     write as `state:done`, so a job whose issue could not be closed after it is known by them
-    (`sync_pr_reviews` closes such a review round on a later pass)."""
+    (`sync_pr_reviews` closes such a review round on a later pass, `settle_operator_rounds` such a gate
+    round)."""
     if not ctx.board.set_state(job, "done", expect=expect, labels=(board.SUPERSEDED_LABEL,)):
         return False
-    ctx.board.close(job, f"{note}. {closing}; closed by the board.", board.SUPERSEDED_LABEL)
+    ctx.board.close(job, f"{note}. {closing}; closed by {by}.", board.SUPERSEDED_LABEL)
     return True
 
 
@@ -3435,7 +3474,8 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
 
 
 def review_pr(job: Job) -> int:
-    """The pull request a PRREVIEW job reviews (its `pr` input), 0 when it names none."""
+    """The pull request a PRREVIEW job reviews, or a gate round answers (its `pr` input), 0 when it names
+    none."""
     try:
         return int(job.inputs.get("pr") or 0)
     except (TypeError, ValueError):

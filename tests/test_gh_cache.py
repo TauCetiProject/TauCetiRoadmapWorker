@@ -47,3 +47,34 @@ def test_without_a_cache_dir_or_with_jq_the_old_path_is_taken(tmp_path, monkeypa
     assert gh.api("repos/o/r/pulls", paginate=True) == [] and seen[0] == ["api", "--paginate", "repos/o/r/pulls"]
     gh.cache_dir = tmp_path
     assert gh.api("repos/o/r/pulls", jq=".[].number") == "[]" and seen[1] == ["api", "repos/o/r/pulls", "--jq", ".[].number"]
+
+
+def test_only_the_status_304_is_a_cache_hit_never_the_digits_of_a_path(tmp_path):
+    """A failed read of `pulls/1304` whose error carries its path was taken for a 304, and the cached
+    answer (closed) stood for an unread pull request. The status as `gh` reports it is still a hit."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from tauceti_roadmap_worker.gh import GHError
+    from tauceti_roadmap_worker.lanes.errata import pr_state
+    path = "repos/o/r/pulls/1304"
+    for error, hit in ((f"gh api -i {path}: gh: Bad Gateway (HTTP 502)", False),
+                       (f"gh api -i {path}: gh: Not Found (HTTP 404)", False),
+                       (f"gh api -i {path}: gh: HTTP 304", True),
+                       (f"gh api -i {path}: gh: Not Modified (HTTP 304)", True)):
+        gh = GH(); gh.cache_dir = tmp_path / "cache"; gh.read_delays = ()
+        gh._cache_file(path).parent.mkdir(parents=True, exist_ok=True)
+        gh._cache_file(path).write_text(json.dumps({"etag": 'W/"x"', "body": json.dumps(
+            {"number": 1304, "state": "closed", "merged_at": None})}), encoding="utf-8")
+
+        def failing(args, error=error):
+            raise GHError(error)
+        gh._read = failing
+        if hit:
+            assert gh.api(path) == {"number": 1304, "state": "closed", "merged_at": None} and gh.cache_hits == 1
+        else:
+            with pytest.raises(GHError):
+                gh.api(path)
+        ctx = SimpleNamespace(gh=gh, cfg=SimpleNamespace(repositories=SimpleNamespace(content="o/r")))
+        assert pr_state(ctx, 1304) == ("closed" if hit else "open")
