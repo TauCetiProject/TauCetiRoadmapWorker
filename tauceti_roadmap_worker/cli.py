@@ -160,16 +160,20 @@ def _tool_version(cmd: str) -> str:
         return ""
 
 
-def free_space_row(state: Path) -> tuple[str, str, str] | None:
-    """The doctor's line on free space where the state directory lives (a warning below 40 GB)."""
+def free_space_row(state: Path, floor: float | None = None) -> tuple[str, str, str] | None:
+    """The doctor's line on free space where the state directory lives, against `floor` (`[worker]
+    min_free_gb`, default 20 GB), below which the lanes that build the roadmap stop: a warning below 40 GB,
+    or below the floor when that is higher."""
     from .lanes.base import MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, free_gb
+    floor = MIN_FREE_GB_BUILD if floor is None else floor
     free = free_gb(state)
     if free is None:
         return None
-    if free >= MIN_FREE_GB_WARN:
-        return OK, "free space", f"{free:.0f} GB free on the state directory's disk"
-    return WARN, "free space", (f"{free:.0f} GB free on the state directory's disk (below {MIN_FREE_GB_WARN} GB; port, "
-                                f"red-team and gate lanes stop below {MIN_FREE_GB_BUILD} GB)")
+    stop = f"the build lanes (port, red team, red-team fix, gate, pull-request review) stop below {floor:g} GB"
+    warn = max(MIN_FREE_GB_WARN, floor)
+    if free >= warn:
+        return OK, "free space", f"{free:.0f} GB free on the state directory's disk ({stop})"
+    return WARN, "free space", f"{free:.0f} GB free on the state directory's disk (below {warn:g} GB; {stop})"
 
 
 def claims_row(cfg: config.Config, ns: str) -> tuple[str, str, str]:
@@ -285,7 +289,7 @@ def doctor(args) -> int:
             add((OK, "state directory", str(state)))
         except OSError as exc:
             add((FAIL, "state directory", f"{state}: {exc}"))
-        row = free_space_row(state)
+        row = free_space_row(state, cfg.worker.min_free_gb)
         if row:
             add(row)
         cache = sources.cache_root(state)

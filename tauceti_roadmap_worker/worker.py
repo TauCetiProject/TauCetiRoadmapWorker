@@ -30,7 +30,7 @@ from .board import Job
 from .config import AGENTS, STAGE_ORDER
 from .gh import GHError, GHHalt, GHRateLimited
 from .lanes import Context, LaneResult, lane_for
-from .lanes.base import LIMIT_WORK_NOTED, LaneBlocked, pending_path
+from .lanes.base import LIMIT_WORK_NOTED, LaneBlocked, LaneDeferred, pending_path
 
 MAX_ATTEMPTS = 3
 EX_HALTED = 78     # TauCetiWorker's code for a worker that GitHub's answers about the account stopped
@@ -578,6 +578,10 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
         result.agent = result.agent or ctx.agent
     except NotAvailable as exc:
         result = LaneResult(job.id, "taken", str(exc))
+    except LaneDeferred as exc:
+        # As a job that was not eligible: released, no failure counted, and `eligible` leaves it from now on.
+        log(f"skip {job.id}: {exc}")
+        result = LaneResult(job.id, "skipped", str(exc))
     except LaneBlocked as exc:
         result = LaneResult(job.id, "blocked", str(exc))
     except GHHalt as exc:

@@ -583,6 +583,12 @@ class Worker:
     # last write to it; a worker removes its own older ones at its start and when a round starts.
     # 0 = they are never removed.
     keep_job_days: int = 3
+    # Gigabytes free on the state directory's disk below which this host's workers start no job whose lane
+    # checks out and builds the roadmap (`lanes.base.builds`); at least 2. Fetching the shared Lake packages
+    # of a pin needs 20 GB whatever this says (`lanes.lake.MIN_FREE_GB_BUILD`; a ready pin costs nothing): below
+    # 20, such a job whose pin is ready runs, and one whose pin is not is released at its setup, uncounted,
+    # and left for later while the pin is not ready and the disk below 20 GB (`lanes.base.defer_unfetched`).
+    min_free_gb: float = 20.0
     # The order and the models of this host's own workers, an operator's matter like the rest of the
     # table (the overlay sets it). `late_authors`, `late_except`: as `[prreview] late_authors` and
     # `late_except`, for this host's workers alone (both lists count). `author_models`: login -> model;
@@ -867,6 +873,8 @@ def validate(cfg: Config) -> None:
         problems.append("worker.writes_per_minute and writes_per_hour must be 0 or more")
     if cfg.worker.keep_job_days < 0:
         problems.append("worker.keep_job_days must be 0 or more")
+    if not cfg.worker.min_free_gb >= 2:          # not `< 2`, which a TOML `nan` passes
+        problems.append("worker.min_free_gb must be at least 2")
     if not 30 <= cfg.claims.renew_seconds < cfg.claims.job_ttl_seconds:
         problems.append("claims.renew_seconds must be at least 30 and below claims.job_ttl_seconds")
     if cfg.roadmap.merge_order_repo not in ("packages", "content", "local"):

@@ -438,10 +438,18 @@ skipped by that worker (the count is in `workers/<id>/attempts.json`; delete the
 the worker try it again); other workers may still try it. The design lane is capped per
 operator per day (`[design] daily_cap`), counted in `design-ledger.jsonl` on the host.
 
-Disk space: the port, red-team, red-team fix and gate lanes check out and build the roadmap repository,
-so a worker does not start one when the state directory's disk has less than 20 GB free (it logs
-`skip <JOB>: only N GB free …` and takes other work), and `doctor` warns below 40 GB. A full disk never
-crashes the worker loop: the round is logged and the worker waits for its next poll.
+Disk space: the port, red-team, red-team fix, gate and pull-request review lanes check out and build
+the roadmap repository, so a worker does not start one when the state directory's disk has less than
+`[worker] min_free_gb` GB free (default 20, at least 2; a host's setting, so it can go in the overlay):
+it logs `skip <JOB>: only N GB free …` and takes other work. `doctor` names that floor and warns below
+40 GB. Fetching the shared Lake packages of a pin stays at 20 GB whatever the setting says (a ready pin
+costs nothing). Below 20 GB, a build job whose pin is ready runs; one whose pin is not ready stops at
+its setup, before any agent run, review or push (its build would make Lake fetch the packages itself): the
+worker logs `skip <JOB>: its Lake packages are not ready and fetching them needs 20 GB free (N GB free)`,
+puts the job back to `state:available` without counting a failed attempt, and leaves it while that pin
+is not ready and the disk below 20 GB (the pin is kept in the job's folder, `lake-wait.json`). Lower the
+setting only on a host whose pins are provisioned; the worker never fetches a pin below 20 GB. A full
+disk never crashes the worker loop: the round is logged and the worker waits for its next poll.
 
 Job folders: a worker removes its own job folders (`workers/<id>/jobs/<JOB>/`: briefs, agent logs,
 scratch) that nothing has written to for `[worker] keep_job_days` days (default 3; 0 keeps them all;
@@ -3178,7 +3186,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`; removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space"); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |
