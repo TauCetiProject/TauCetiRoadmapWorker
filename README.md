@@ -153,7 +153,7 @@ available again once every key is answered.
 | `redteam` | independent passes on the draft pull request by different agents, each round followed by a fix |
 | `gate` | answer the human reviewers of the draft pull request: fix, push, reply finding by finding |
 | `errata` | read a roadmap's sources at the locators it cites and register their misprints, errors and gaps |
-| `prreview` | the AI review of one roadmap folder (nested ones included) of a pull request by any author: one comment with a verdict; the `ai-found-no-errors` label (put on by `board sync`) once every roadmap folder of the head is accepted and no review round or check of its text is still to come, and off while a review that points out errors waits for an answer; `[prreview] scope_label` when the review flags the roadmap as possibly out of scope; with that label set, a review that fails the check of scope and fit stops there (`NOT REVIEWED — SCOPE CHECK NEEDED`) and nothing more is reviewed until a maintainer removes the label; a human approves and merges |
+| `prreview` | the AI review of one roadmap folder (nested ones included) of a pull request by any author: one comment with a verdict; the `ai-found-no-errors` label (put on by `board sync`) once every roadmap folder of the head is accepted and no review round or check of its text is still to come, and off while a review that points out errors waits for an answer; `[prreview] scope_label` when the review flags the roadmap as possibly out of scope; with that label set, a review that fails the check of scope and fit stops there (`NOT REVIEWED — SCOPE CHECK NEEDED`) and nothing more is reviewed until a maintainer removes the label; a roadmap that a decision of `[prreview] scope_decisions` covers is not flagged, labelled or stopped, and its comment says so under the verdict; a human approves and merges |
 | `report` | triage a roadmap report a Tau Ceti worker left in a library pull request merged on GitHub or Forgejo (filed by `board sync` with `[reports] enabled`): `confirmed` with the correction, `rejected`, or `needs-human`; a person answers anything but a rejection and closes the issue |
 
 ## Filing targets
@@ -206,7 +206,10 @@ maintainer decides, and puts `[prreview] scope_label` on the pull request, which
 takes off. With that label set, a pull-request review checks scope and fit first and reviews nothing
 else of a roadmap that fails: its comment says `NOT REVIEWED — SCOPE CHECK NEEDED`, the label goes on,
 and no review work is done for the pull request until a maintainer removes the label (then the roadmap
-is reviewed in full) or closes it.
+is reviewed in full) or closes it. The maintainers may record, once, decisions that hold a whole body of
+mathematics in scope (`[prreview] scope_decisions`): every review reads them, a roadmap one covers is not
+flagged, stopped or labelled, and its comment says under the verdict that it is in scope by a
+maintainers' decision.
 
 ## Roadmap READMEs, and bringing open pull requests into line
 

@@ -84,7 +84,7 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    attached to an existing roadmap fails, however correct; corrections, repairs a review asked for,
    and changes that add no target pass without more. When in doubt, the check fails: a maintainer's
    look costs minutes, a wasted review costs hours, and its verdict reads as an endorsement. When the
-   check passes, write the `Scope:` line in its first form and go on with step 1. **When it fails,
+   check passes, write the `Scope:` line in its first form and go on with step 1.__SCOPE_DECISIONS_STEP__ **When it fails,
    stop there**, unless the first sentence of this step says otherwise: do no other step of this
    review (no findings, no adversarial table, no small corrections, no format notes), set the verdict
    to `scope_check`, and write the short report below, in exactly this form and nothing else:

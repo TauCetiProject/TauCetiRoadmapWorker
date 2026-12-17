@@ -258,7 +258,8 @@ class ReviewLane(Lane):
             problems += [missing] if missing else []
         if ws.report.is_file():
             problems += self.provenance_problems(ws, ws.report.read_text(encoding="utf-8"),
-                                                 line=self.accepts(job, ctx, ws))
+                                                 line=self.accepts(job, ctx, ws),
+                                                 scope_decisions=bool(ctx.cfg.prreview.scope_decisions))
         if ws.report.is_file() and self.subject(job) == "package" and self.adding(job, ctx, ws):
             problems += package_citation_problems(ctx, ws, job.name, ws.report.read_text(encoding="utf-8"))
         manifest = board.manifest_path(ctx.cfg.board.packages_dir, job.name)
