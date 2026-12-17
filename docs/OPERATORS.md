@@ -379,19 +379,27 @@ brief, never a failed round):
   comment says under its verdict how many questions it raises (`prreviews.human_notice`). Every
   report also states its scope in one line, in one of two forms: `Scope: mainstream mathematics — <the
   refereed sources of the headline targets, each with its journal or publisher and year>`, or `Scope:
-  POSSIBLY OUT OF SCOPE — <the test that fails, with the evidence>`. The two tests are the field (a
+  POSSIBLY OUT OF SCOPE — <the test that fails, with the evidence>`. The four tests are the field (a
   roadmap whose headline targets are statements of physics, chemistry, finance or another field is
-  flagged, even when every step is a correct computation) and published mathematics (the headline
+  flagged, even when every step is a correct computation), published mathematics (the headline
   targets and the central notions are stated in a refereed journal or by an established academic
   publisher; a deposit repository, a site that hosts manuscripts without refereeing, a personal page or
-  a code repository does not count, whatever else the README cites for background); the earlier cases
+  a code repository does not count, whatever else the README cites for background), personal
+  mathematics (statements, notions or constants that are the pull request author's own, or come from
+  the author's own manuscripts, repositories or notes, with no refereed source: the review compares the
+  names of the cited manuscripts' authors and repositories' owners with the pull request's author and
+  says what it found, as facts) and importance and fit (the standard theory or current line of
+  research that uses the headline targets, named with its refereed source, and how far the roadmap's
+  lowest rung is from what Mathlib or the project's library has); the earlier cases
   (unpublished notes, recreational or competition mathematics, no later theory) are flagged as well. A
   report of a round briefed for the line that lacks it, or writes it in neither form, is refused, whatever
   its verdict (`prreviews.scope_statement`, `prreviews.scope_form`). The line changes no verdict and no
   count of findings. A flagged report's comment opens, directly under its verdict line, with a warning
   (`> [!WARNING]`, `**Possibly out of scope.**` and the reason, then the sentence that a maintainer
   decides and that this is no finding), and its marker says `"scope": "flagged"`; a pull request whose
-  review is flagged gets `[prreview] scope_label` ("A roadmap possibly out of scope", below);
+  review is flagged gets `[prreview] scope_label` ("A roadmap possibly out of scope", below). With that
+  label set, a pull-request review makes these tests first and stops there when they fail ("The scope
+  gate", below);
 * `scratch/signatures.md` (lanes that elaborate, with the pin's Lake packages ready): the elaborated
   type of every declaration of Suggested.lean (`#check @name` appended to a copy, elaborated with
   `[gates] elaborate` and `--json`, split like a command line and run without a shell), and the
@@ -1225,7 +1233,7 @@ read as an instruction.
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
 | gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
-| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
+| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; with that label set, a review that stops at the scope check posts `NOT REVIEWED — SCOPE CHECK NEEDED` and the warning alone, labels, takes the acceptance label off and repairs nothing; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding; a `scope_check` verdict only under the scope gate, with the short report (the `Scope:` line in its second form, the one question) |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
 headline theorems the finished roadmap will prove, stated now against the pinned Mathlib and Tau
@@ -1634,7 +1642,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `label` | `"ai-found-no-errors"` | the label an accepted head carries on the content repository |
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
-| `scope_label` | `""` | the label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope (for example `possibly-out-of-scope`; "A roadmap possibly out of scope", below); the worker never takes it off nor puts it back once someone has, and the approval label is never on a pull request that carries it; empty: no label (the comment still opens with the warning) |
+| `scope_label` | `""` | the label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope (for example `possibly-out-of-scope`; "A roadmap possibly out of scope", below); the worker never takes it off nor puts it back once someone has, and the approval label is never on a pull request that carries it. Set, it is also the scope gate ("The scope gate", below): a review stops at a failed check of scope and fit, and no review work is done for a pull request that carries the label; empty: no gate and no label (the comment still opens with the warning) |
 | `pinned_packages` | `{ TauCeti = "TauCeti", Mathlib = "mathlib" }` | the library packages whose pins a pull request's imports are checked against before the approval label stands, and by `roadmaps stale-imports` (the approval label, below): root module name -> the package's name in `lake-manifest.json`; an import of any other root is not checked; `{}`: none is |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
@@ -2424,6 +2432,64 @@ the next `roadmaps dependency-labels` run, handed over or not. The label must ex
 repository: create it there beforehand (for example `possibly-out-of-scope`, with a description saying
 that a maintainer decides). Empty, the default: no label is written, and the comment still opens with the
 warning.
+
+**The scope gate.** With `[prreview] scope_label` set, and only then (there is no other switch: a board
+without the label keeps the flag above and nothing more), a review checks scope and fit first and reviews
+nothing else of a roadmap folder that fails the check. Step 0 of its brief makes the four tests above,
+each with its evidence, and, for a pull request that edits a roadmap already on its base branch, of what
+the pull request adds: a new section or target must be a statement the roadmap's subject needs and its
+literature (or other refereed literature) states, so a lemma of the contributor's own devising attached
+to an existing roadmap fails however correct, while corrections, repairs a review asked for and changes
+that add no target pass. In doubt, the check fails. An incremental re-review, or a review of a change,
+checks what its diff adds, and carries the earlier `Scope:` line when the diff adds no section, no target
+and no source. A review that stops writes a short report: its first line, `**Verdict:** scope check`, the
+`Scope:` line in its second form, the evidence in at most 200 words and `## For the human reviewers` with
+the one question; its verdict file says `"status": "scope_check"` with no finding. Only that is owed: no
+adversarial table, no `Source independence:` or `Research link:` line; a report with a `scope_check`
+verdict and a first-form `Scope:` line, with a finding or a small correction, or without its verdict line
+or its question, is refused (`PRReviewLane.scope_check_problems`, `Lane.provenance_problems`), and so is a
+`scope_check` verdict where the gate is off or a maintainer has decided. The worker then posts one
+comment: the usual first line, `Verdict: NOT REVIEWED — SCOPE CHECK NEEDED (roadmap `<Name>`)`, and the
+warning with the reason and the sentences "This roadmap has not been reviewed. A maintainer decides
+whether it belongs in the project; the review runs once the label `<scope label>` is removed."
+(`prreviews.render_scope_check`; marker `"verdict": "scope_check", "scope": "flagged"`). It puts the
+label on by the rules above, takes the acceptance label off when it is on, files no repair, and submits
+the round, which the intake marks done like any other: a `scope_check` round asks for no fix and no gate
+round, and the gate lane does not read its comment as a review to answer (`replies.is_review`). A pass
+before the final review (`pre_passes`) that stops at the check posts nothing and labels nothing; the final
+review, which reads its report as claims, makes the check itself and decides.
+
+While a pull request carries the label, however it got there (a review that stopped, a maintainer, an
+operator's sweep), `board sync` does no review work for it: it files no review round and no check of its
+title and description (`#N: no round filed: it carries <scope label> (a maintainer decides its scope
+first)`), closes its review rounds nobody took (`#N: PRREVIEW-<Leaf>~k superseded (it carries <scope
+label>)`; rounds an operator files, `operator_check` and `operator_prs`, are left alone), files no gate
+round for its reviews (`#N: gate round not filed: it carries <scope label> ...`), and keeps the
+acceptance label off it, carried acceptance or not (`#N: ai-found-no-errors removed (it carries <scope
+label>)`, the approval label with it). Rounds already under way finish; their acceptance does not put
+the acceptance label on (`not labelled ai-found-no-errors: #N carries <scope label>`). A label added or
+taken off between a run's listing and its slice's read leaves the pull request to the next run.
+
+What a maintainer does with such a pull request: read the warning and the report, then either remove the
+label, to have the roadmap reviewed, or close the pull request. Once the label is off (the pull request
+does not carry it and its timeline has an `unlabeled` event of it), the scope is decided: the next run
+files rounds as usual, a folder whose latest review of the head stopped at the scope check (or whose
+rounds of the head were closed while the label was on) gets a full review (`#N: PRREVIEW-<Leaf>~k created
+(a full review: a maintainer decided its scope)`), and every round of the pull request carries
+`scope_decided`, whose brief says "A maintainer has decided that this pull request is in scope: do not
+stop at the scope check. Write the `Scope:` line as a statement of fact all the same." A review that then
+writes the line in its second form still opens its comment with the warning; the label is not put back.
+An operator may put the label on a pull request by hand to hold its reviews the same way; taking it off
+again counts as a decision. A review that stopped while its label could not be written leaves the pull
+request waiting (`#N: no round filed for <folder>: its review of <sha7> stopped at the scope check, and no
+maintainer has taken <scope label> off`): put the label on by hand, and a maintainer decides as above.
+
+The cost: a run reads a pull request's timeline (one paginated REST read) at most once, and only for a
+pull request that does not carry the label and for which it is about to file a round, or one of whose
+folders stopped at the scope check: so no more reads than the rounds it files (at most `per_run` and the
+checks of the text) plus the pull requests left stopped at the check, and none on a board without the
+label. A timeline GitHub does not give files no round for that pull request in that run (`#N: not filed
+this run (its timeline could not be read: ...)`).
 
 An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
 repository was deleted, or the ref was never written) is read from GitHub's test merge of it
