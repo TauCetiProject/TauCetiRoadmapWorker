@@ -3539,7 +3539,7 @@ def section_check_hub(hub, monkeypatch, tmp_path, crash):  # noqa: F811
     monkeypatch.setattr(lane_prreview, "open_roadmap_prs", lambda ctx: [])
     monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", run_agent)
     monkeypatch.setattr(lane_prreview.PRReviewLane, "provenance_problems",
-                        lambda self, ws, report, line=False, stopped=False: [])
+                        lambda self, ws, report, line=False, stopped=False, scope_decisions=False: [])
     monkeypatch.setattr(worker, "prune_job_dirs", lambda *a, **kw: None)
     monkeypatch.setattr(worker, "request_board_run", lambda *a, **kw: False)
     job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": head, "owner": "carol", "name": "Foo"})

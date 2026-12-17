@@ -179,7 +179,13 @@ checkout, submits a PR to the board, and the intake advances the state.
     maintainer takes it off (an `unlabeled` event in the pull request's timeline, read at most once a
     run and only before a round is filed), the folders are reviewed in full, each brief saying that the
     scope is decided. A pass before the final review that stops at the check decides nothing; the
-    final review makes the check again. The pull request
+    final review makes the check again. The maintainers may also record decisions that cover a whole
+    body of mathematics (`[prreview] scope_decisions`): every review that checks scope reads them,
+    numbered, and a test whose failure one covers, and nothing beyond what it says, is met; the line
+    then says `in scope by a maintainers' decision`, which flags, stops and labels nothing and which
+    the comment shows under its verdict (marker `"scope": "decided"`; a report in that form where no
+    decision is recorded is refused). Taking the label off decides one pull request; a recorded
+    decision decides every roadmap it covers, before any label. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
     under way and no check of its title and description is due (with that setting only a run of `board

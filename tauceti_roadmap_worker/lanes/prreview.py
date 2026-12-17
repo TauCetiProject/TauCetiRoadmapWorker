@@ -31,6 +31,13 @@ its report, makes the check again and decides. A round of a pull request a maint
 (`inputs.scope_decided`, which `board sync` records) is told not to stop at the check. A round that
 follows one that stopped at the check is a full review, never an incremental one: nothing was reviewed.
 
+The maintainers' recorded decisions on scope (`[prreview] scope_decisions`) decide every roadmap they cover,
+before any label: step 0 of every brief, in every mode (`scope_decisions_step`), and the section on copyright,
+licences and scope (`base.scope_decision_values`) give them with the rule that a test whose failure one covers
+is met. A review that applies one writes its `Scope:` line in the third form, `in scope by a maintainers'
+decision`, which flags nothing: no warning, no scope label, the acceptance label as for the first form, and a
+comment that shows the line under its verdict (marker `"scope": "decided"`).
+
 A re-review of a repaired head (`inputs.rereview`: an earlier review of that folder of that pull
 request read `inputs.previous_head`) gets the change since that head (`changes.md`: the folder's
 diff, cut at `[prreview] diff_cap_lines`, and the files changed outside it). When the folder changed
@@ -732,6 +739,25 @@ SCOPE_DECIDED = ("A maintainer has decided that this pull request is in scope: d
 SCOPE_PREVIOUS = (" The previous round stopped at the scope check and reviewed nothing else: its report gives its "
                   "reasons, which are claims, not findings. Make the check of step 0 yourself; when it passes, or "
                   "when step 0 says that a maintainer has decided, review {what} as below.")
+
+
+# The sentences of step 0 of the brief on the maintainers' recorded decisions on scope (`scope_decisions_step`),
+# which the section on copyright, licences and scope gives, numbered, with the rule that applies them
+# (`base.SCOPE_DECISIONS`): a test whose failure one covers is met, and the review neither stops nor labels on it.
+SCOPE_DECISIONS_STEP = (" A test that fails is met when a decision of the project's maintainers on scope (in the "
+                        "section on copyright, licences and scope, below) covers that failure for this roadmap, by the "
+                        "rule given there; when every test that fails is met so, the check passes by those decisions: "
+                        "write the `Scope:` line in its third form and go on with step 1, the whole review. A test "
+                        "that fails and that no decision covers fails the check as before, and so does one of which "
+                        "you doubt whether a decision covers it; the evidence of a review that stops then names each "
+                        "decision it weighed and why it does not cover this roadmap.")
+
+
+def scope_decisions_step(cfg) -> str:
+    """The sentences step 0 of a pull-request review's brief gives on the maintainers' recorded decisions on scope
+    (`SCOPE_DECISIONS_STEP`), in every mode of the review; '' when the board records none (`[prreview]
+    scope_decisions` empty), and step 0 then reads as it does without the setting."""
+    return SCOPE_DECISIONS_STEP if any(str(x).strip() for x in cfg.prreview.scope_decisions) else ""
 
 
 def scope_gate(cfg, job: Job) -> str:
@@ -2028,7 +2054,8 @@ class PRReviewLane(Lane):
                          + deferred_text(ws.extra.get("deferred") or [])),
                 "VERDICT_FILE": str(self.verdict_file(job, ctx, ws)),
                 "ELABORATE": elaborate_line(cfg, dataclasses.replace(ws, content=ws.workdir)),
-                "LIBRARY": library_description(ws.workdir), "SCOPE_GATE": scope_gate(cfg, job)}
+                "LIBRARY": library_description(ws.workdir), "SCOPE_GATE": scope_gate(cfg, job),
+                "SCOPE_DECISIONS_STEP": scope_decisions_step(cfg)}
 
     # -- the checks --
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
@@ -2086,7 +2113,8 @@ class PRReviewLane(Lane):
         if report:
             problems += prreviews.plain_language_problems(report, self.adding(job, ctx, ws))
         if report:
-            problems += self.provenance_problems(ws, report, line=status == "accepted", stopped=stopped)
+            problems += self.provenance_problems(ws, report, line=status == "accepted", stopped=stopped,
+                                                 scope_decisions=bool(ctx.cfg.prreview.scope_decisions))
         if report and self.adding(job, ctx, ws) and not stopped:
             problems += self.citation_problems(job, ctx, ws, report)
         previous = ws.extra.get("previous_report")
@@ -2797,8 +2825,9 @@ class PRReviewLane(Lane):
     def update_scope_label(self, job: Job, ctx: Context, ws: Workspace, pr: int) -> str:
         """`[prreview] scope_label` on the pull request when the review's `Scope:` line flags the roadmap as
         possibly out of scope (`prreviews.scope_statement`), written as `label` is (`gh.pr_writer`: the
-        host's review identity, else the operator); a review that stopped at the scope check always flags it.
-        The worker never takes the label off, and never puts it back: a pull request whose timeline holds an
+        host's review identity, else the operator); a review that stopped at the scope check always flags it, and
+        a line in the third form (in scope by a maintainers' decision) never does. The worker never takes the label
+        off, and never puts it back: a pull request whose timeline holds an
         `unlabeled` event of it (`scope_label_events`) is one a maintainer decided on, and it is left alone. A
         pass before the final review writes no label: the final review decides. A label not written is
         reported, not raised: the review stands."""
