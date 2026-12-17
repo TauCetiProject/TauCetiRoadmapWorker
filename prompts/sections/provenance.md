@@ -57,8 +57,8 @@ two forms:
     Scope: mainstream mathematics — <at most 50 words: the refereed sources, each with its journal or publisher and year, that state the headline targets; which venues you verified and how>
     Scope: POSSIBLY OUT OF SCOPE — <at most 90 words: which test fails and why, with the evidence: the field the headline targets belong to; each headline source with its venue, or "no refereed source found" with what you searched>
 
-It gives the result of the two tests of the Scope bullet below, the field and published mathematics,
-which you make carefully and with evidence. Name every source that carries a headline target with
+It gives the result of the four tests of the Scope bullet below, the field, published mathematics,
+personal mathematics, and importance and fit, which you make carefully and with evidence. Name every source that carries a headline target with
 its venue as you verified it: the journal with its volume and year, or the publisher and year. The
 line is a statement of fact for the maintainers: it changes neither the verdict nor the count of
 findings, and a review still reports every error it finds. When in doubt, write the second form: it
@@ -77,8 +77,8 @@ nothing: every report has the section. State facts and never a judgement of impo
 or of taste: the human decides. Flag:
 
 - **Scope.** The project plans mainstream research mathematics: subjects with a body of published,
-  refereed literature that current research builds on. Make two tests, each with its evidence, and
-  flag the roadmap when either fails:
+  refereed literature that current research builds on. Make four tests, each with its evidence, and
+  flag the roadmap when any fails:
   - *The field.* Is the subject mathematics, or is it physics, cosmology, chemistry, engineering,
     computing practice, finance or another field? A roadmap whose headline targets are statements of
     another field (a model of a physical system, physical constants and units, a physical
@@ -102,6 +102,16 @@ or of taste: the human decides. Flag:
     only together with refereed literature that states the notions the roadmap uses, and the
     `Scope:` line says so. A notion or constant that is the author's own, defined in no refereed
     source, is flagged.
+  - *Personal mathematics.* Are statements, notions or constants the pull request author's own, or
+    taken from the author's own manuscripts, repositories or notes, with no refereed source stating
+    them? Compare the names of the authors and owners of the manuscripts and repositories the roadmap
+    cites with the pull request's author as the brief names them, and say what you found: the names
+    that match and the items that rest on them, or that none match. State facts and pass no judgement
+    on a person. Such a statement, notion or constant is flagged however correct it is.
+  - *Importance and fit.* Which standard theory or current line of research uses the headline
+    targets? Name it, with the refereed source that shows it. A lemma that serves nothing one can name
+    is flagged. Does the roadmap make contact with what Mathlib or the project's library has: is its
+    lowest rung not far above what is formalised? Say how far it is.
 
   Flag as well a roadmap of which one of these holds: its main sources are unpublished, private,
   rediscovered or posthumous notes, or manuscripts of one author that the published literature does

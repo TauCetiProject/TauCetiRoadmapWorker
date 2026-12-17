@@ -65,6 +65,9 @@ SETTLED = re.compile(
     r"(?:I )?would approve|Verdict: APPROVE|comments resolved|found no reason|finding resolved|are resolved|finding addressed|"
     r"comments addressed|are addressed|is addressed|fully addressed|— addressed|- addressed")
 APPROVE_VERDICT = re.compile(r"Verdict[^\n]{0,30}APPROVE")
+# The verdict line of one of the board's AI reviews that stopped at the scope check (`prreviews.render_scope_check`):
+# it asks the author for nothing, since a maintainer decides whether the roadmap belongs in the project.
+SCOPE_CHECK_VERDICT = re.compile(r"Verdict[^\n]{0,30}NOT REVIEWED")
 AI_REVIEW = re.compile(r"AI review \(")       # the board's pull-request review comments, after `undecorated`
 # A package review whose findings were carried to the pull request (the round finished after the port):
 # it read the package, not a head, so no review of a head settles it.
@@ -236,7 +239,8 @@ def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = f
     note and carried record aside). A comment speaking for the author (`speaks_for_author`), unless it is a
     maintainer's review, does only when a review marker stands in the first 60 characters of the text it is
     judged by (`judged_text`) and that text does not open with thanks; then, as any other, unless it approves
-    or reads as settled with no request for changes."""
+    or reads as settled with no request for changes. One of the board's AI reviews that stopped at the scope
+    check (`SCOPE_CHECK_VERDICT`) asks for nothing: a maintainer decides, and no gate round answers it."""
     if e.user.lower() in {login.lower() for login in ignore}:
         return False
     if e.user.lower() in ours and any((e.body or "").startswith(p) for p in housekeeping):
@@ -249,7 +253,7 @@ def is_review(e: Event, ours: set[str], markers: list[str], ignore: set[str] = f
     opening = verdict + judged_text(e, ours, owner, markers)
     if mine and not (_markers_re(markers).search(opening[:60]) and not THANKS.match(opening)):
         return False
-    if APPROVE_VERDICT.search(body):
+    if APPROVE_VERDICT.search(body) or (board_review(e) and SCOPE_CHECK_VERDICT.search(body)):
         return False
     return bool(CHANGES.search(body)) or not SETTLED.search(body)
 

@@ -29,7 +29,8 @@ possibly out of scope (`scope_alert`), the head and folder reviewed, a `**Summar
 (F01…), small corrections (C01…) and format notes (N01…) apart, the questions, one collapsed block of
 what was checked, and its own marker (`tauceti-roadmap-prreview`). Only findings decide a verdict;
 nothing reads a small correction or a format note as one. Comments posted before this layout are read
-too (`read_posted`).
+too (`read_posted`). A review that stopped at the scope check (`render_scope_check`) is its first line,
+`Verdict: NOT REVIEWED — SCOPE CHECK NEEDED` with its roadmap, the warning and the marker alone.
 A comment whose first line is `reviewing` (optionally `reviewing (<agent>)`) claims the open review.
 Only the shapes are read; everything else in a comment is data. This module is the pure part:
 parsing, the contract a review or pass is held to whichever route it came by (`contract_problems`),
@@ -480,16 +481,24 @@ SCOPE_ALERT_TITLE = "> **Possibly out of scope.**"
 SCOPE_ALERT_NOTE = ("A maintainer decides whether this roadmap belongs in the project. This is not a finding and "
                     "does not change the verdict.")
 SCOPE_LABEL_NOTE = " The label `{label}` marks the pull request until then."
+# The note of a review that stopped at the scope check (`render_scope_check`): nothing else was reviewed.
+SCOPE_CHECK_NOTE = "This roadmap has not been reviewed. A maintainer decides whether it belongs in the project"
+SCOPE_CHECK_LABEL = "; the review runs once the label `{label}` is removed."
 
 
-def scope_alert(text: str, label: str = "") -> str:
+def scope_alert(text: str, label: str = "", unreviewed: bool = False) -> str:
     """The warning a comment opens with, under its verdict, when its report flags the scope: the reason the
     `Scope:` line gives after the dash (the whole text when it has no dash), as a sentence, and, with `label` (the
-    `[prreview] scope_label` of a review of a pull request), that the label marks the pull request."""
+    `[prreview] scope_label` of a review of a pull request), that the label marks the pull request. `unreviewed`:
+    the review stopped at the scope check, and the note says that the roadmap has not been reviewed and that
+    the review runs once the label is removed."""
     form = scope_form(text)
     reason = form[1] if form else " ".join(text.split())
     reason = reason[:1].upper() + reason[1:]
-    note = SCOPE_ALERT_NOTE + (SCOPE_LABEL_NOTE.format(label=label) if label else "")
+    if unreviewed:
+        note = SCOPE_CHECK_NOTE + (SCOPE_CHECK_LABEL.format(label=label) if label else ".")
+    else:
+        note = SCOPE_ALERT_NOTE + (SCOPE_LABEL_NOTE.format(label=label) if label else "")
     return "\n".join([SCOPE_ALERT_LEAD, f"{SCOPE_ALERT_TITLE} {reason}".rstrip(), ">", f"> {note}"])
 
 
@@ -542,9 +551,13 @@ def errata_head(agent: str, sha: str) -> str:
 
 # The verdict line of a pull-request review (`pr_verdict_line`): an acceptance reads `Verdict: APPROVE
 # (roadmap `<Folder>`)`, which the gate lane's reading of the timeline (`replies.APPROVE_VERDICT`) never
-# takes for a review to answer; the others read as a review that asks for changes. Comments posted
-# before the line named its roadmap read `Verdict: APPROVE` alone, and every reader takes both.
-PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "rejected": "REJECT"}
+# takes for a review to answer; nor does it take a review that stopped at the scope check
+# (`replies.SCOPE_CHECK_VERDICT`: a maintainer decides, not the author); the others read as a review that
+# asks for changes. Comments posted before the line named its roadmap read `Verdict: APPROVE` alone, and
+# every reader takes both.
+SCOPE_CHECK = "scope_check"          # the status of a review that stopped at the scope check
+PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "rejected": "REJECT",
+               SCOPE_CHECK: "NOT REVIEWED — SCOPE CHECK NEEDED"}
 # The sentence under the verdict line of a review of one roadmap folder of several.
 PR_COVERS = ("This review covers one of the {n} roadmaps this pull request changes; the pull request is accepted "
              "when each of them is.")
@@ -573,7 +586,8 @@ def pr_review_head(agent: str, model: str, sha: str, since: str = "") -> str:
 def pr_verdict_line(status: str, roadmap: str = "") -> str:
     """The verdict line of a pull-request review of the roadmap folder `roadmap` (relative to the active
     directory, `RepresentationTheory/CompactGroups` for a nested one): `Verdict: APPROVE (roadmap
-    `<roadmap>`)`, `CHANGES NEEDED` or `REJECT` likewise; the verdict alone when no folder is given."""
+    `<roadmap>`)`, `CHANGES NEEDED`, `REJECT` or `NOT REVIEWED — SCOPE CHECK NEEDED` likewise; the verdict
+    alone when no folder is given."""
     verdict = PR_VERDICTS.get(status, PR_VERDICTS["needs_changes"])
     return f"Verdict: {verdict}" + (f" (roadmap `{roadmap}`)" if roadmap else "")
 
@@ -626,6 +640,31 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
     if p.summary and status == "accepted" and others and "other roadmap folder" not in p.summary:
         p.summary += " " + others_sentence(others).replace("Accepted for this roadmap folder. ", "")
     p.markers = [f"<!-- {PRREVIEW_MARK} {json.dumps(marker, sort_keys=True)} -->"]
+    return render_posted(p)
+
+
+SCOPE_CHECK_REPORT = re.compile(r"^\W*verdict\W*scope[ _]check\W*$", re.IGNORECASE)
+
+
+def stopped_at_scope(report: str) -> bool:
+    """Whether a pull-request review's report is one that stopped at the scope check: a line before its first
+    `## ` section reads `**Verdict:** scope check`."""
+    top, _sections = report_sections(report)
+    return any(SCOPE_CHECK_REPORT.match(line.strip()) for line in top)
+
+
+def render_scope_check(head: str, report: str, marker: dict, *, roadmap: str = "", scope_label: str = "") -> str:
+    """The comment of a pull-request review that stopped at the scope check (status `scope_check`): `head`
+    (`pr_review_head`), `Verdict: NOT REVIEWED — SCOPE CHECK NEEDED (roadmap `<roadmap>`)`, the warning with
+    the reason the report's `Scope:` line gives (`scope_alert`, unreviewed: the roadmap has not been reviewed,
+    a maintainer decides, and the review runs once `scope_label` is removed), and the marker, which says
+    `"scope": "flagged"`. Nothing else: no summary, no remark and no block of what was checked, since nothing
+    else was reviewed."""
+    p = Posted(head)
+    p.verdict_line = pr_verdict_line(SCOPE_CHECK, roadmap)
+    scope = scope_statement(report)
+    p.scope = scope_alert(scope[1] if scope else "", scope_label, unreviewed=True)
+    p.markers = [f"<!-- {PRREVIEW_MARK} {json.dumps({**marker, 'scope': 'flagged'}, sort_keys=True)} -->"]
     return render_posted(p)
 
 
@@ -726,9 +765,9 @@ class Posted:
 
     @property
     def verdict(self) -> str:
-        m = re.search(r"(APPROVE|CHANGES NEEDED|REJECT)", self.verdict_line)
-        return {"APPROVE": "accepted", "CHANGES NEEDED": "needs_changes", "REJECT": "rejected"}.get(
-            m.group(1) if m else "", "")
+        m = re.search(r"(APPROVE|CHANGES NEEDED|REJECT|NOT REVIEWED)", self.verdict_line)
+        return {"APPROVE": "accepted", "CHANGES NEEDED": "needs_changes", "REJECT": "rejected",
+                "NOT REVIEWED": SCOPE_CHECK}.get(m.group(1) if m else "", "")
 
     def section(self, heading: str) -> str:
         return next((text for h, text in self.sections if h == heading), "")
@@ -859,7 +898,10 @@ def _clip(title: str, limit: int = 160) -> str:
 def posted_summary(p: Posted) -> str:
     """The `**Summary.**` a review comment opens with, composed from its parts: the verdict in words,
     the main findings by their own titles (P1 and P2 first), the counts of findings, small corrections
-    and format notes, and what is left for a human to decide. Two to four sentences."""
+    and format notes, and what is left for a human to decide. Two to four sentences. '' for a review
+    that stopped at the scope check: its warning says all there is (`render_scope_check`)."""
+    if p.verdict == SCOPE_CHECK:
+        return ""
     questions = len(_bullets(p.section(HUMAN_SECTION)))
     asked = len(_bullets(p.section(QUESTIONS_HEADING)))
     minor = []
@@ -927,7 +969,9 @@ def render_posted(p: Posted, pin: str = "") -> str:
     """The comment of `p` in the posted layout, with the text-version pin `pin` when given (`pin_marker`)."""
     out = [p.head, "", p.verdict_line] + [x for x in (p.covers, p.conditional_line) if x] + [""]
     out += [x for line in (p.scope, p.reviewed, p.folder, p.pass_note) if line for x in (line, "")]
-    out += [p.summary or posted_summary(p), ""]
+    summary = p.summary or posted_summary(p)
+    if summary:                          # (none for a review that stopped at the scope check)
+        out += [summary, ""]
     for heading, remarks in ((FINDINGS_HEADING, p.findings), (CORRECTIONS_HEADING, p.corrections),
                              (NOTES_HEADING, p.notes)):
         if remarks:

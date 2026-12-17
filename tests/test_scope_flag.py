@@ -223,8 +223,10 @@ def test_a_flagged_review_puts_the_scope_label_on_through_the_writer_of_the_labe
     assert f"The label `{SCOPE_LABEL}` marks the pull request until then." in comment["body"]
     assert json.loads(comment["body"].rsplit("tauceti-roadmap-prreview", 1)[1].split("-->")[0])["scope"] == "flagged"
     assert scope_posts(gh) == [("POST", f"repos/{REPO}/issues/905/labels", {"labels": [SCOPE_LABEL]})]
-    assert gh.labels == ["awaiting-review", SCOPE_LABEL, "ai-found-no-errors"]   # the verdict still decides its own
-    assert f"labelled {SCOPE_LABEL}" in summary and summary.endswith("labelled ai-found-no-errors")
+    # (an acceptance puts no acceptance label on while the scope label is on: a maintainer decides first)
+    assert gh.labels == ["awaiting-review", SCOPE_LABEL]
+    assert f"labelled {SCOPE_LABEL}" in summary
+    assert summary.endswith(f"not labelled ai-found-no-errors: #905 carries {SCOPE_LABEL}")
     # A later attempt finds it on (its labelled event) and writes nothing.
     gh.events = [{"event": "labeled", "label": {"name": SCOPE_LABEL}}]
     gh.writes.clear()
