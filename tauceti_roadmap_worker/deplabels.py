@@ -44,7 +44,8 @@ current head and, with `[prreview] label_waits_for_checks`, a run of `board sync
 only writer that puts it on then, found no review round of it under way and no check of its title and
 description due; that wait does not apply to a pull request of `operator_prs` or with the checks paused,
 `text_per_run` or `per_run` 0) and not the label of a review its author has yet to answer (`[replies]
-awaiting_author`), it waits for nothing (as above, and every answer came), it is no draft, no approving
+awaiting_author`), nor the label of a review that flagged its roadmap as possibly out of scope
+(`[prreview] scope_label`), it waits for nothing (as above, and every answer came), it is no draft, no approving
 review stands, no reviewer requests changes, it is not in the merge queue, and it does not conflict with
 its base branch
 (`merge_states`, read afresh for the pull requests the rest admits). A pull
@@ -62,7 +63,9 @@ checked (the manifest not read, a module list not fetched) keeps the label as it
 
 A pull request an operator handed to the maintainers (`[prreview] handed_over_prs`) is the exception:
 the maintainers merge it on their own reading, without the acceptance label, so the approval label is
-on it whatever else it carries or waits for, until an approving review stands or it merges.
+on it whatever else it carries or waits for, until an approving review stands or it merges. The scope
+label is the exception to that: a pull request that carries it never has the approval label, handed over
+or not, since whether it belongs in the project is still to be decided.
 """
 
 from __future__ import annotations
@@ -437,12 +440,16 @@ def _approval(ctx, index: dict, prs: list[dict], free: dict[int, bool | None], a
     """Keep `approval` (module docstring) on the open pull requests of `prs`, given which of them wait
     for nothing (`free`), and take it off merged ones."""
     repo, accept, author = ctx.cfg.repositories.content, ctx.cfg.prreview.label, ctx.cfg.replies.awaiting_author
+    scope = ctx.cfg.prreview.scope_label
     verdicts: dict[int, tuple[bool | None, str]] = {}
     ask = []
     handed = set(ctx.cfg.prreview.handed_over_prs)
     for p in prs:
         number = p["pr"]
-        if number in handed:
+        if scope and scope in p.get("labels", []):
+            # a review flagged it as possibly out of scope: a maintainer decides that before any approval
+            verdicts[number] = (False, f"it carries {scope}")
+        elif number in handed:
             # an operator handed it to the maintainers: their approval is all it is given to wait for
             verdicts[number] = (False, "it is approved") if p.get("approved") else (True, HANDED)
         elif accept not in p.get("labels", []):

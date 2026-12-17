@@ -162,7 +162,13 @@ checkout, submits a PR to the board, and the intake advances the state.
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
     other roadmap folders named as its own, and the worker posts one comment per folder (``Verdict:
     APPROVE (roadmap `<Folder>`)``, `CHANGES NEEDED` or `REJECT` likewise; on a pull request with
-    several folders, a sentence under it says so) and records the verdict on the board. The pull request
+    several folders, a sentence under it says so) and records the verdict on the board. Every report
+    states the roadmap's scope in its `Scope:` line (mainstream mathematics, with the refereed sources of
+    its headline targets, or possibly out of scope: another field's subject, or no refereed source); a
+    flagged one opens the comment, directly under the verdict line, with a warning that a maintainer
+    decides, which is no finding and changes no verdict, and puts `[prreview] scope_label` on the pull
+    request, which the worker never takes off, never puts back once someone has, and which keeps the
+    approval label off. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
     under way and no check of its title and description is due (with that setting only a run of `board

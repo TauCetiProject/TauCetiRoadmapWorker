@@ -144,11 +144,12 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    this step.
 9. **Copyright, licences and scope** (the section of that name below). The wording against the
    sources, the arrangement against the table of contents of the source cited most, and reuse: each
-   is a finding as that section says. Close with the line `Source independence:` and the line
-   `Research link:` (how the roadmap connects to research mathematics); an acceptance without either is
-   refused. What a human must decide (whether the subject is mainstream research
-   mathematics, a licence) is not a finding: it goes under `## For the human reviewers`, and a
-   report without that section is refused.
+   is a finding as that section says. Close with the line `Source independence:`, the line
+   `Research link:` (how the roadmap connects to research mathematics) and the line `Scope:`
+   (mainstream mathematics, or possibly out of scope); an acceptance without the first two is
+   refused, and any report without the third. What a human must decide (whether the subject is
+   mainstream research mathematics, a licence) is not a finding: it goes under
+   `## For the human reviewers`, and a report without that section is refused.
 
 ## Deliverables
 
@@ -202,7 +203,9 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
   format notes, the questions for the author, the questions for the human reviewers and the source
   issues; what was checked (the automatic checks in a sentence, the earlier findings, what could not
   be verified, the checks set aside) goes into one collapsed block; the `## Verified sound` table and
-  the `Source independence:` and `Research link:` lines stay in the report on the board. Write
+  the `Source independence:`, `Research link:` and `Scope:` lines stay in the report on the board,
+  except that a `Scope:` line of the second form opens the comment, under its verdict, as a warning
+  that the roadmap is possibly out of scope. Write
   nothing else: do not describe the roadmap or restate what a passage says, do not list what you
   found correct passage by passage, do not explain your method, and do not praise. Brevity never
   drops a finding or a computed value: it drops the prose around them. The comment may not exceed

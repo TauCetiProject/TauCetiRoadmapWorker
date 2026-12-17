@@ -357,11 +357,18 @@ class PRReview:
     # descriptions and main on every run (`deplabels`). `board sync` does not touch it.
     dependency_label: str = ""
     # The label the same run keeps (when it is given no `--approval-label`) on an open roadmap pull
-    # request exactly while a human approval is all it still needs: it carries `label` and not
-    # `[replies] awaiting_author`, waits for nothing, is no draft, has no approving review and no
+    # request exactly while a human approval is all it still needs: it carries `label` and neither
+    # `[replies] awaiting_author` nor `scope_label`, waits for nothing, is no draft, has no approving review and no
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
+    # The label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope
+    # (not mainstream mathematics: the subject is another field's, or no refereed source states the headline
+    # targets). The lane that posts the review adds it through the identity that writes `label`; the worker
+    # never takes it off, and never puts it back on a pull request it was taken off (a maintainer decided).
+    # While it is on, the pull request does not get `approval_label`, and loses it. The label must exist in
+    # the content repository. Empty: no label is written; the comment still opens with the warning.
+    scope_label: str = ""
     # The library packages whose pins an open roadmap pull request's imports are checked against before it
     # gets the approval label (and by `roadmaps stale-imports`): root module name -> the package's name in
     # `lake-manifest.json`. An import of a module whose root is not here is not checked. {}: none is.
@@ -401,7 +408,8 @@ class PRReview:
     skip_authors: list[str] = field(default_factory=list)   # never these authors' pull requests
     operator_prs: list[int] = field(default_factory=list)   # pull requests whose review rounds an operator files; `board sync` files none for them
     # Pull requests an operator handed to the maintainers without the acceptance label: the approval label is
-    # on them until an approving review stands, and the label of a review awaiting its author is off them.
+    # on them until an approving review stands (never while `scope_label` is), and the label of a review
+    # awaiting its author is off them.
     handed_over_prs: list[int] = field(default_factory=list)
     # Aggregate pull requests: each carries, to merge in one piece, roadmap folders that other open pull requests
     # (its members) add and are reviewed in. An aggregate is left out of everything done roadmap by roadmap (no
