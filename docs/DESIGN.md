@@ -166,11 +166,20 @@ checkout, submits a PR to the board, and the intake advances the state.
     APPROVE (roadmap `<Folder>`)``, `CHANGES NEEDED` or `REJECT` likewise; on a pull request with
     several folders, a sentence under it says so) and records the verdict on the board. Every report
     states the roadmap's scope in its `Scope:` line (mainstream mathematics, with the refereed sources of
-    its headline targets, or possibly out of scope: another field's subject, or no refereed source); a
+    its headline targets, or possibly out of scope: another field's subject, no refereed source, the
+    author's own mathematics, or nothing it serves); a
     flagged one opens the comment, directly under the verdict line, with a warning that a maintainer
     decides, which is no finding and changes no verdict, and puts `[prreview] scope_label` on the pull
     request, which the worker never takes off, never puts back once someone has, and which keeps the
-    approval label off. The pull request
+    approval label off. With that label set the check is also a gate: it is the review's first step,
+    and a folder that fails it is not reviewed (verdict `scope_check`, a short report, one comment
+    `Verdict: NOT REVIEWED — SCOPE CHECK NEEDED`, the label on, the acceptance label off, the round done
+    with no repair); while the label is on, `board sync` files no round, no check of the text and no gate
+    round for the pull request, closes its untaken rounds and keeps the acceptance label off; once a
+    maintainer takes it off (an `unlabeled` event in the pull request's timeline, read at most once a
+    run and only before a round is filed), the folders are reviewed in full, each brief saying that the
+    scope is decided. A pass before the final review that stops at the check decides nothing; the
+    final review makes the check again. The pull request
     carries the `ai-found-no-errors` label exactly while an accepted review of its current head covers every
     one of its roadmap folders and, with `[prreview] label_waits_for_checks`, no review round of it is
     under way and no check of its title and description is due (with that setting only a run of `board

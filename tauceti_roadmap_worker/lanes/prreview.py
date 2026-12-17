@@ -21,6 +21,16 @@ off, nor puts it back once someone has), and submits the report and
 the verdict record to the board, where the intake marks the job done. An acceptance means the
 roadmap folder is ready for a human's final approval: the AI never approves or merges.
 
+With `[prreview] scope_label` set, a review checks scope and fit first (step 0 of its brief) and stops
+there when the check fails: its verdict is `scope_check`, its report is short (the `Scope:` line in its
+second form, the evidence, the one question for the maintainers), and the worker posts one comment that
+says the roadmap was not reviewed (`prreviews.render_scope_check`), puts the scope label on the pull
+request, takes the acceptance label off and submits the round, which the intake marks done like any other.
+A pass before the final review that stops there posts and labels nothing: the final review, which reads
+its report, makes the check again and decides. A round of a pull request a maintainer took the label off
+(`inputs.scope_decided`, which `board sync` records) is told not to stop at the check. A round that
+follows one that stopped at the check is a full review, never an incremental one: nothing was reviewed.
+
 A re-review of a repaired head (`inputs.rereview`: an earlier review of that folder of that pull
 request read `inputs.previous_head`) gets the change since that head (`changes.md`: the folder's
 diff, cut at `[prreview] diff_cap_lines`, and the files changed outside it). When the folder changed
@@ -112,7 +122,7 @@ from .base import (
 from .gate import ANSWERED, answer_problems, answer_values, gate_problems, push_and_reply, reviews_document
 from .lake import PIN_FILES, LakeSetup
 from .pr import events_from_api, pr_branch_worktree, wire_worktree
-from .review import SAMPLE_SIZE, review_summary, sample_items, seeded_sample, verdict_problems
+from .review import SAMPLE_SIZE, STATUSES, review_summary, sample_items, seeded_sample, verdict_problems
 
 GATE_RECORD = "gate.json"                 # in the job folder: the gate's result at the head reviewed
 CANDIDATE_ORDER = "merge-order-candidate.txt"
@@ -193,12 +203,17 @@ def folder_leans(folder: Path) -> list[Path]:
 
 def prreview_verdict_problems(data, job: Job, adding: bool = False) -> list[str]:
     """Why a pull-request review's verdict record is not one the board takes: the review verdict's
-    rules (`review.verdict_problems`, with `adding` under `[roadmap] supplier_gaps = "add"`), and the pull
+    rules (`review.verdict_problems`, with `adding` under `[roadmap] supplier_gaps = "add"`; a pull-request
+    review may also stop at the scope check, `scope_check`, and then counts no finding), and the pull
     request, head and roadmap folder the job names (a job without a `folder` input names no folder)."""
-    problems = verdict_problems(data, job.id, adding=adding)
+    problems = verdict_problems(data, job.id, adding=adding, statuses=(*STATUSES, prreviews.SCOPE_CHECK))
     review = data.get("review") if isinstance(data, dict) else None
     if not isinstance(review, dict):
         return problems
+    if review.get("status") == prreviews.SCOPE_CHECK and (int(review.get("findings") or 0)
+                                                          or int(review.get("blocking") or 0)):
+        problems.append("verdict file: a review that stopped at the scope check counts no finding (`findings` and "
+                        "`blocking` 0): nothing else of the review is done")
     if review.get("head") != job.inputs.get("head"):
         problems.append(f"verdict file: head must be {job.inputs.get('head')} (the head reviewed)")
     if review.get("pr") != job.inputs.get("pr"):
@@ -482,13 +497,14 @@ def base_change(wt: Path, base: str, folder: str) -> str:
 def review_mode(job: Job, cfg, extra: dict) -> str:
     """`incremental` for a re-review of a repaired head (`inputs.rereview`) whose roadmap folder changed
     by at most `[prreview] small_change_lines` lines since the head the previous review read
-    (`extra["change_lines"]`), with that review's report on the board (`extra["previous_report"]`);
+    (`extra["change_lines"]`), with that review's report on the board (`extra["previous_report"]`), unless
+    that review stopped at the scope check (`extra["previous_scope"]`: it reviewed nothing to build on);
     else `change`, under `[prreview] review_changes_of_merged`, for a folder on the pull request's base
     branch (`extra["on_base"]`) whose change since the merge base was read (`extra["base_lines"]`);
     `full` otherwise."""
     lines = extra.get("change_lines")
     small = lines is not None and lines <= cfg.prreview.small_change_lines
-    if job.inputs.get("rereview") and small and extra.get("previous_report"):
+    if job.inputs.get("rereview") and small and extra.get("previous_report") and not extra.get("previous_scope"):
         return "incremental"
     if extra.get("addition") and extra.get("base_lines") is not None:
         return "change"                # a supplier addition: what it adds is reviewed (its sections and list lines)
@@ -512,6 +528,13 @@ INCREMENTAL = """**An incremental re-review.** The previous review of this roadm
 set out in `{changes}`: the summary, the diff and the files changed outside the folder. Do not redo the \
 full review: check that the updates are correct.
 
+0. **Scope and fit of what the diff adds**, first, as step 0 of the full review says (when the check
+   fails, it stops this review too). When the diff adds no section, no target and no source, write the
+   previous report's `Scope:` line again and do not repeat the check; when that report has none, make the
+   check in full. Otherwise check what the diff adds: a new section or target is a statement that the
+   roadmap's subject needs and that the literature the roadmap cites, or other refereed literature,
+   states; a lemma of the contributor's own devising fails, however correct; a correction, a repair a
+   review asked for, and a change that adds no target pass without more.
 1. **The previous findings.** For each finding of the previous report (R01, R02, …), verify whether this
    head repairs it and whether the repair introduced a new problem. Account for every one under
    `## Previous findings` (after this report's own remarks, before `## Verified sound`), one bullet
@@ -534,10 +557,8 @@ full review: check that the updates are correct.
    its `Source independence:` line says so (`changed passages only`); the arrangement is compared
    again only when the diff adds, removes or reorders a layer. The `Research link:` line is written
    again as the previous report has it, unless the change bears on it; when that report has none,
-   write it from the README's statement of purpose and its sources. The `Scope:` line is written again
-   as the previous report has it, unless the diff changes the sources, the headline targets or the
-   subject: then make both tests of the scope again and write it anew; when that report has none, make
-   them in full. The bullets of the previous report's
+   write it from the README's statement of purpose and its sources. The `Scope:` line is the one step 0
+   writes. The bullets of the previous report's
    `## For the human reviewers` are written again, unless the change removed what they report.
 3. **The pull request's text** is not untouched text: a change makes the title and description
    wrong whenever it changes what they describe, though they did not change themselves. Check them
@@ -563,6 +584,14 @@ request merges into, and its text there was reviewed and accepted when it merged
 changes, not the whole roadmap again: from the merge base `{merge_base}` to this head the folder changed by {lines} \
 lines, set out in `{changes}`: the summary, the diff and the files changed outside the folder.{previous}
 
+0. **Scope and fit of what the pull request adds**, first, as step 0 of the full review says (when the
+   check fails, it stops this review too): the check is of what the change adds to the roadmap. A new
+   section or target is a statement that the roadmap's subject needs and that the literature the roadmap
+   cites, or other refereed literature, states; a lemma of the contributor's own devising fails, however
+   correct; a correction, a repair a review asked for, and a change that adds no target pass without
+   more. In a re-review whose previous report has a `Scope:` line, when the change since the head that
+   review read adds no section, no target and no source, write that line again and do not repeat the
+   check.
 1. **What is reviewed.** Review in full, by the steps below, every passage the diff adds or changes: its
    statements, routes, citations and Lean declarations. Review as well every untouched passage the change
    affects: one that cites a section the change alters or removes, one that depends on a statement the
@@ -585,8 +614,8 @@ lines, set out in `{changes}`: the summary, the diff and the files changed outsi
    statement the changed text cites). The check of copyright, licences and scope compares the passages
    the diff adds or changes, and its `Source independence:` line says so (`changed passages only`); the
    arrangement is compared only when the diff adds, removes or reorders a layer. The `Research link:`
-   line is written from the README's statement of purpose and its sources, as in a full review, and so
-   is the `Scope:` line, of the roadmap as it stands at this head.
+   line is written from the README's statement of purpose and its sources, as in a full review; the
+   `Scope:` line is the one step 0 writes.
 6. **The report and the verdict.** The `**Summary.**` opens with the sentence "A review of the change
    against `{base}`: {lines} changed lines since `{merge_base}`.", then says what was checked. Accept
    when no finding (P1 or P2) remains: the remarks of step 2, like every small correction and format
@@ -690,6 +719,52 @@ to them."""
 PASS_NOTE = ("This is a pass before the final review. It does not decide `{label}`: the final review, on "
              "another model, follows it.")
 
+# The first sentence of step 0 of the brief (`scope_gate`): whether a review stops at the check of scope and fit.
+# The gate is on exactly when `[prreview] scope_label` is set; a board without the label keeps the flag only.
+SCOPE_GATE_OFF = ("On this board the check stops nothing: write its result in the `Scope:` line and go on with step 1 "
+                  "whatever it finds; the short report and the verdict `scope_check` below are not used here. ")
+SCOPE_GATE_ON = ("A roadmap that fails it is labelled `{label}` and is not reviewed until a maintainer, who decides "
+                 "whether it belongs in the project, removes the label. ")
+SCOPE_DECIDED = ("A maintainer has decided that this pull request is in scope: do not stop at the scope check. "
+                 "Write the `Scope:` line as a statement of fact all the same. ")
+# What a review reads when the round before it stopped at the scope check: nothing was reviewed, and that
+# round's reasons are claims (a pass before the final review hands them on this way).
+SCOPE_PREVIOUS = (" The previous round stopped at the scope check and reviewed nothing else: its report gives its "
+                  "reasons, which are claims, not findings. Make the check of step 0 yourself; when it passes, or "
+                  "when step 0 says that a maintainer has decided, review {what} as below.")
+
+
+def scope_gate(cfg, job: Job) -> str:
+    """The first sentence of step 0 of a pull-request review's brief: on a board without `[prreview]
+    scope_label` the check stops nothing (`SCOPE_GATE_OFF`); with it, a round of a pull request whose scope a
+    maintainer decided (`inputs.scope_decided`) does not stop at the check (`SCOPE_DECIDED`), and any other
+    stops there when the check fails, and the label goes on (`SCOPE_GATE_ON`)."""
+    label = cfg.prreview.scope_label
+    if not label:
+        return SCOPE_GATE_OFF
+    return SCOPE_DECIDED if job.inputs.get("scope_decided") else SCOPE_GATE_ON.format(label=label)
+
+
+def no_scope_stop(cfg, job: Job) -> str:
+    """Why the round may not stop at the scope check ('' when it may): the gate is off (no `[prreview]
+    scope_label`), or a maintainer decided the pull request's scope (`inputs.scope_decided`)."""
+    if not cfg.prreview.scope_label:
+        return ("this board does not stop a review at the scope check (no `[prreview] scope_label`): write the "
+                "`Scope:` line and review in full")
+    if job.inputs.get("scope_decided"):
+        return ("a maintainer has decided that this pull request is in scope: do not stop at the scope check; review "
+                "in full and write the `Scope:` line as a statement of fact")
+    return ""
+
+
+def scope_label_events(gh, repo: str, pr: int, name: str) -> list[str]:
+    """The `labeled` and `unlabeled` events of the label `name` (in any case) in the timeline of pull request
+    #pr, oldest first: one paginated read, which raises GHError when GitHub does not answer. The worker never
+    takes the scope label off, so an `unlabeled` event of it is a maintainer's decision."""
+    timeline = gh.api(f"repos/{repo}/issues/{pr}/timeline?per_page=100", paginate=True) or []
+    return [e.get("event") for e in timeline if isinstance(e, dict) and e.get("event") in ("labeled", "unlabeled")
+            and str((e.get("label") or {}).get("name") or "").lower() == name.lower()]
+
 
 def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
     """The brief's MODE: what the review covers, an incremental re-review (`INCREMENTAL`), a review of
@@ -705,16 +780,20 @@ def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
             text += TEXT_CHECK.format(since=since, pr_text=extra.get("pr_text") or "the pull request's text")
         return text
     why = ""
+    stopped = bool(previous) and bool(extra.get("previous_scope"))
     if job.inputs.get("rereview"):
-        why = (f"the head the previous review read, `{since}`, cannot be compared with this one" if lines is None
+        why = ("the previous round stopped at the scope check" if stopped
+               else f"the head the previous review read, `{since}`, cannot be compared with this one" if lines is None
                else f"the folder changed by {lines} lines since `{since}`, the head the previous review read (more "
                     f"than `[prreview] small_change_lines` = {small})" if lines > small
                else "the previous review's report is not on the board")
     if mode == "change":
         first = ((f" This re-review of a repaired head is not incremental: {why}." if why else "")
-                 + (" First check finding by finding whether this head repairs the previous review's findings (quote "
-                    "the passage; repaired, partly or not); one not repaired that lies in untouched text the change "
-                    "does not affect is a remark of step 2. Then review the change as below." if previous else ""))
+                 + (SCOPE_PREVIOUS.format(what="the change") if stopped
+                    else " First check finding by finding whether this head repairs the previous review's findings "
+                    "(quote the passage; repaired, partly or not); one not repaired that lies in untouched text the "
+                    "change does not affect is a remark of step 2. Then review the change as below." if previous
+                    else ""))
         text = CHANGE.format(base=extra.get("base_ref") or cfg.project.branch, lines=extra.get("base_lines"),
                              merge_base=str(extra.get("merge_base") or "")[:7], changes=changes, previous=first,
                              untouched=UNTOUCHED)
@@ -726,7 +805,8 @@ def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
     text = "**A full review.**"
     if why:
         text += f" This re-review of a repaired head is not incremental: {why}."
-    text += (" First check finding by finding whether this head repairs the previous review's findings (quote the "
+    text += (SCOPE_PREVIOUS.format(what="the whole roadmap folder") if stopped
+             else " First check finding by finding whether this head repairs the previous review's findings (quote the "
              "passage; repaired, partly or not), then review the whole roadmap as below." if previous
              else " Review the whole roadmap folder as below.")
     if changes:
@@ -1604,6 +1684,8 @@ class PRReviewLane(Lane):
         ws.extra["pr_text_digest"] = summary.text_digest(data.get("title") or "", data.get("body") or "")
         self.write_changes(job, ctx, ws)
         ws.extra["previous_report"] = self.previous_report(job, ctx, ws)
+        ws.extra["previous_scope"] = bool(ws.extra["previous_report"]) and prreviews.stopped_at_scope(
+            Path(ws.extra["previous_report"]).read_text(encoding="utf-8", errors="replace"))
         ws.extra["deferred"] = self.previous_deferred(job, ctx)
         against, why = self.review_against_base(job, ctx, ws, base)
         ws.extra["mode"] = review_mode(job, cfg, ws.extra)
@@ -1946,7 +2028,7 @@ class PRReviewLane(Lane):
                          + deferred_text(ws.extra.get("deferred") or [])),
                 "VERDICT_FILE": str(self.verdict_file(job, ctx, ws)),
                 "ELABORATE": elaborate_line(cfg, dataclasses.replace(ws, content=ws.workdir)),
-                "LIBRARY": library_description(ws.workdir)}
+                "LIBRARY": library_description(ws.workdir), "SCOPE_GATE": scope_gate(cfg, job)}
 
     # -- the checks --
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
@@ -1968,7 +2050,10 @@ class PRReviewLane(Lane):
                 problems.append(f"report: the line after the first must be '{second}'")
         findings = prreviews.report_findings(report)[0]
         status = self.verdict(job, ctx, ws).get("status")
-        if status == "accepted":
+        stopped = status == prreviews.SCOPE_CHECK
+        if stopped:
+            problems += self.scope_check_problems(job, ctx, report)
+        elif status == "accepted":
             if not prreviews.adversarial_rows(report):
                 problems.append("report: " + prreviews.EVIDENCE)
             missing = self.overlap_line_problem(ws, report)
@@ -2001,11 +2086,11 @@ class PRReviewLane(Lane):
         if report:
             problems += prreviews.plain_language_problems(report, self.adding(job, ctx, ws))
         if report:
-            problems += self.provenance_problems(ws, report, line=status == "accepted")
-        if report and self.adding(job, ctx, ws):
+            problems += self.provenance_problems(ws, report, line=status == "accepted", stopped=stopped)
+        if report and self.adding(job, ctx, ws) and not stopped:
             problems += self.citation_problems(job, ctx, ws, report)
         previous = ws.extra.get("previous_report")
-        if report and ws.extra.get("mode") == "incremental" and previous is not None:
+        if report and ws.extra.get("mode") == "incremental" and previous is not None and not stopped:
             problems += [f"incremental re-review: finding {fid} of the previous report is not accounted for (write "
                          f"`- {fid} — repaired | partly repaired | not repaired: <the passage>` under `## Previous findings`)"
                          for fid in unaccounted_findings(Path(previous).read_text(encoding="utf-8"), report)]
@@ -2015,6 +2100,25 @@ class PRReviewLane(Lane):
             problems.append(f"report: too long to post as one pull-request comment (the limit is {COMMENT_LIMIT:,} "
                             "characters): keep every finding, and shorten the small corrections, the format notes and "
                             "what was not verified; drop restated roadmap content")
+        return problems
+
+    def scope_check_problems(self, job: Job, ctx: Context, report: str) -> list[str]:
+        """What refuses a report whose verdict stopped the review at the scope check (`scope_check`): the
+        round may not stop there (`no_scope_stop`: the gate is off, or a maintainer decided the scope), the
+        report does not say `**Verdict:** scope check` under its first line, or it goes on with the review
+        (a finding, a small correction or a format note). The `Scope:` line in its second form and the one
+        question for the maintainers are `Lane.provenance_problems`'s; nothing else is owed."""
+        problems = []
+        why = no_scope_stop(ctx.cfg, job)
+        if why:
+            problems.append(f"verdict file: status scope_check: {why}")
+        if report and not prreviews.stopped_at_scope(report):
+            problems.append("report: a review that stops at the scope check says so under its first line: "
+                            "`**Verdict:** scope check`")
+        corrections, notes = prreviews.report_remarks(report)
+        if prreviews.report_findings(report)[0] or corrections or notes:
+            problems.append("report: a review that stops at the scope check makes no finding, small correction or "
+                            "format note: nothing else of the review is done (the short report of step 0)")
         return problems
 
     def citation_problems(self, job: Job, ctx: Context, ws: Workspace, report: str) -> list[str]:
@@ -2085,6 +2189,11 @@ class PRReviewLane(Lane):
         report = ws.report.read_text(encoding="utf-8") if ws.report.is_file() else ""
         line = folder_line(active, own)
         report = "\n".join(x for x in report.split("\n") if x.strip() != line)    # the comment names the folder itself
+        if status == prreviews.SCOPE_CHECK:
+            # Stopped at the scope check: the verdict line says that the roadmap was not reviewed, and the
+            # warning gives the reason; nothing else was reviewed, so nothing else is posted.
+            return prreviews.render_scope_check(prreviews.pr_review_head(ctx.agent, ctx.model, head, since), report,
+                                                marker, roadmap=own, scope_label=ctx.cfg.prreview.scope_label)
         # A pass before the final review says so under the header lines, so that a reader does not take
         # the verdict line for the label's.
         return prreviews.render_pr_review(
@@ -2102,14 +2211,18 @@ class PRReviewLane(Lane):
         status = verdict.get("status") or "needs_changes"
         if ctx.dry_run:
             return f"[dry-run] would comment on #{pr} ({status})"
+        # A pass before the final review that stopped at the scope check decides nothing: it posts no comment
+        # and writes no label, and its report goes to the board, where the final review reads its reasons.
+        silent = status == prreviews.SCOPE_CHECK and bool(job.inputs.get("pre"))
         repairing = self.repairs(job, ctx, ws, status)
-        owe(ctx, job, ws, (CONTENT_COMMENT, *(REPAIR_EFFECTS if repairing else ()), PUSH, PULL_REQUEST, SUBMITTED))
-        if owes(ctx, job, CONTENT_COMMENT):
+        owe(ctx, job, ws, (*(() if silent else (CONTENT_COMMENT,)), *(REPAIR_EFFECTS if repairing else ()), PUSH,
+                           PULL_REQUEST, SUBMITTED))
+        if not silent and owes(ctx, job, CONTENT_COMMENT):
             body = self.comment_body(job, ctx, ws)
             ws.extra["review_comment"] = self.comment_once(
                 ctx, repo, pr, body, lambda text: same_review(text, job.id, head), review=True)
             settle(ctx, job, CONTENT_COMMENT)
-        scope = self.update_scope_label(ctx, ws, pr)
+        scope = self.update_scope_label(job, ctx, ws, pr)
         # An acceptance that goes on to apply its small corrections leaves the label to the head they leave
         # (the board's sync puts it there once the review is in); the label of the head reviewed would only
         # be taken off again when the corrections are pushed.
@@ -2123,7 +2236,8 @@ class PRReviewLane(Lane):
         if correcting and repaired_head(ctx, job) in ("", head):
             label = self.update_label(job, ctx, pr, head, status)        # nothing pushed: the head reviewed is it
         closed = self.close_round(job, ctx, ws, status, repair)
-        return summary + "".join(f"; {x}" for x in (scope, label, repair, closed) if x)
+        held = "a pass before the final review: nothing posted, the final review decides" if silent else ""
+        return summary + "".join(f"; {x}" for x in (held, scope, label, repair, closed) if x)
 
     # -- what the round settles without another review --
     def carry_record(self, job: Job, ctx: Context, ws: Workspace) -> dict | None:
@@ -2680,21 +2794,20 @@ class PRReviewLane(Lane):
                 return c
         return {}
 
-    def update_scope_label(self, ctx: Context, ws: Workspace, pr: int) -> str:
+    def update_scope_label(self, job: Job, ctx: Context, ws: Workspace, pr: int) -> str:
         """`[prreview] scope_label` on the pull request when the review's `Scope:` line flags the roadmap as
         possibly out of scope (`prreviews.scope_statement`), written as `label` is (`gh.pr_writer`: the
-        host's review identity, else the operator). The worker never takes the label off, and never puts it
-        back: a pull request whose timeline holds an `unlabeled` event of it is one a maintainer decided on,
-        and it is left alone. A label not written is reported, not raised: the review stands."""
+        host's review identity, else the operator); a review that stopped at the scope check always flags it.
+        The worker never takes the label off, and never puts it back: a pull request whose timeline holds an
+        `unlabeled` event of it (`scope_label_events`) is one a maintainer decided on, and it is left alone. A
+        pass before the final review writes no label: the final review decides. A label not written is
+        reported, not raised: the review stands."""
         repo, name = ctx.cfg.repositories.content, ctx.cfg.prreview.scope_label
         scope = prreviews.scope_statement(ws.report.read_text(encoding="utf-8") if ws.report.is_file() else "")
-        if not name or not scope or not scope[0]:
+        if not name or not scope or not scope[0] or job.inputs.get("pre"):
             return ""
         try:
-            timeline = ctx.gh.api(f"repos/{repo}/issues/{pr}/timeline?per_page=100", paginate=True) or []
-            events = [e.get("event") for e in timeline
-                      if isinstance(e, dict) and e.get("event") in ("labeled", "unlabeled")
-                      and str((e.get("label") or {}).get("name") or "").lower() == name.lower()]
+            events = scope_label_events(ctx.gh, repo, pr, name)
             if "unlabeled" in events:
                 return f"not labelled {name}: it was taken off #{pr} before, and a maintainer decides"
             if events:
@@ -2717,14 +2830,25 @@ class PRReviewLane(Lane):
         and this review's own job is under way until the board takes its submission; the sync would take a
         label put on here off again, and both labels would be on meanwhile). That rests on this host's setting
         alone, not on the checks' counts or `operator_prs`, which are the sync host's: where the sync holds
-        nothing back it adds the label at its next run. A label the
+        nothing back it adds the label at its next run. A review that stopped at the scope check takes the
+        label off as every review that does not accept does (a pull request with a folder not reviewed is not
+        accepted), unless it is a pass before the final review, which decides nothing. While the pull request
+        carries `[prreview] scope_label` an acceptance does not put the label on, and takes it off: a
+        maintainer decides the scope first. A label the
         operator's token cannot change, or a verdict or a review GitHub did not answer for, is reported,
         not raised: the board's sync keeps the label honest."""
-        repo, label = ctx.cfg.repositories.content, ctx.cfg.prreview.label
+        repo, label, scope = ctx.cfg.repositories.content, ctx.cfg.prreview.label, ctx.cfg.prreview.scope_label
+        if status == prreviews.SCOPE_CHECK and job.inputs.get("pre"):
+            return ""
         try:
             have = {x.get("name") for x in ctx.gh.api(f"repos/{repo}/issues/{pr}/labels") or [] if isinstance(x, dict)}
             if status == "accepted" and job.inputs.get("pre"):
                 return f"a pass before the final review: {label} is decided by that review"
+            if status == "accepted" and scope and scope in have:
+                if label in have:
+                    pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
+                    return f"{label} removed (#{pr} carries {scope})"
+                return f"not labelled {label}: #{pr} carries {scope}"
             if status == "accepted":
                 live = pr_head(ctx, repo, pr)
                 if live != head:
