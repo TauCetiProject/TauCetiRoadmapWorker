@@ -44,16 +44,28 @@ current head and, with `[prreview] label_waits_for_checks`, a run of `board sync
 only writer that puts it on then, found no review round of it under way and no check of its title and
 description due; that wait does not apply to a pull request of `operator_prs` or with the checks paused,
 `text_per_run` or `per_run` 0) and not the label of a review its author has yet to answer (`[replies]
-awaiting_author`), it waits for nothing (as above, and every answer came), it is no draft, no approving
+awaiting_author`), nor the label of a review that flagged its roadmap as possibly out of scope
+(`[prreview] scope_label`), it waits for nothing (as above, and every answer came), it is no draft, no approving
 review stands, no reviewer requests changes, it is not in the merge queue, and it does not conflict with
 its base branch
 (`merge_states`, read afresh for the pull requests the rest admits). A pull
 request GitHub gave no answer for, or whose mergeability it had not computed after `TRIES` readings,
 keeps the label as it is. Merged pull requests lose it.
 
+Before GitHub is asked about them, the pull requests the rest admits have their imports checked
+(`pinnedimports`): the Lean files a pull request adds or changes must import no library module that the
+pins of its merge lack (the base branch's `lake-manifest.json`, or its own when it changes that file),
+each pin's module list read once a run. A `build` check is from the last push, and on 2026-12-12 two
+pull requests importing a module that main's new Tau Ceti pin had split into a directory carried the
+label, were approved, and failed the merge queue 19 times. One with such an import is not ready
+(`<file> imports <module>, which <package> at <rev> does not have`); one whose imports could not be
+checked (the manifest not read, a module list not fetched) keeps the label as it is.
+
 A pull request an operator handed to the maintainers (`[prreview] handed_over_prs`) is the exception:
 the maintainers merge it on their own reading, without the acceptance label, so the approval label is
-on it whatever else it carries or waits for, until an approving review stands or it merges.
+on it whatever else it carries or waits for, until an approving review stands or it merges. The scope
+label is the exception to that: a pull request that carries it never has the approval label, handed over
+or not, since whether it belongs in the project is still to be decided.
 """
 
 from __future__ import annotations
@@ -63,8 +75,8 @@ import subprocess
 import time
 from urllib.parse import quote
 
-from . import openroadmaps, overlaps
-from .gh import GHError
+from . import openroadmaps, overlaps, pinnedimports
+from .gh import GHError, pr_writer
 
 BATCH = 40
 NOT_FOUND = re.compile(r"\(HTTP 404\)|\bHTTP 404\b")          # the status, never a pull request numbered 404
@@ -360,9 +372,9 @@ def run(ctx, label: str, approval: str = "") -> list[str]:
         path = f"repos/{repo}/issues/{number}/labels"
         try:
             if method == "POST":
-                ctx.gh.write("POST", path, {"labels": [label]})
+                pr_writer(ctx).write("POST", path, {"labels": [label]})
             else:
-                ctx.gh.write("DELETE", f"{path}/{quote(label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"{path}/{quote(label, safe='')}")
             out.append(f"#{number}: {label} {'added' if method == 'POST' else 'removed'} ({why})")
         except GHError as exc:
             out.append(f"#{number}: {label} not {'added' if method == 'POST' else 'removed'} "
@@ -405,20 +417,39 @@ def run(ctx, label: str, approval: str = "") -> list[str]:
     for number in merged or []:
         write("DELETE", number, "merged")
     if approval:
-        _approval(ctx, prs, free, approval, write, out)
+        _approval(ctx, index, prs, free, approval, write, out)
     return out
 
 
-def _approval(ctx, prs: list[dict], free: dict[int, bool | None], approval: str, write, out: list[str]) -> None:
+def pinned_verdicts(state, index: dict, prs: list[dict], numbers, packages: dict[str, str],
+                    trusted: frozenset[str] | set[str] = frozenset()) -> dict[int, tuple]:
+    """Number -> (False, the first missing import and how many more) for each pull request of `numbers` whose
+    Lean files import a library module its merge's pins lack (`pinnedimports.check`), (None, why) for one
+    with no answer, (True, "") for the rest. Each module list is read once for all of them. `trusted`: the
+    logins whose own `lake-manifest.json` is read when their pull request changes it (the pool)."""
+    libraries, by_number, out = pinnedimports.Libraries(state), {p["pr"]: p for p in prs}, {}
+    for number in numbers:
+        found, why = pinnedimports.check(state, index, by_number[number], packages, libraries, trusted)
+        out[number] = ((None, f"its imports were not checked: {why}") if found is None else
+                       (False, pinnedimports.reason(found)) if found else (True, ""))
+    return out
+
+
+def _approval(ctx, index: dict, prs: list[dict], free: dict[int, bool | None], approval: str, write,
+              out: list[str]) -> None:
     """Keep `approval` (module docstring) on the open pull requests of `prs`, given which of them wait
     for nothing (`free`), and take it off merged ones."""
     repo, accept, author = ctx.cfg.repositories.content, ctx.cfg.prreview.label, ctx.cfg.replies.awaiting_author
+    scope = ctx.cfg.prreview.scope_label
     verdicts: dict[int, tuple[bool | None, str]] = {}
     ask = []
     handed = set(ctx.cfg.prreview.handed_over_prs)
     for p in prs:
         number = p["pr"]
-        if number in handed:
+        if scope and scope in p.get("labels", []):
+            # a review flagged it as possibly out of scope: a maintainer decides that before any approval
+            verdicts[number] = (False, f"it carries {scope}")
+        elif number in handed:
             # an operator handed it to the maintainers: their approval is all it is given to wait for
             verdicts[number] = (False, "it is approved") if p.get("approved") else (True, HANDED)
         elif accept not in p.get("labels", []):
@@ -435,8 +466,14 @@ def _approval(ctx, prs: list[dict], free: dict[int, bool | None], approval: str,
             verdicts[number] = (False, "it is approved")
         else:
             ask.append(number)
-    for number, node in merge_states(ctx.gh, repo, ask).items():
+    # A missing import settles it without GitHub; an import not checked holds back only a "ready".
+    pinned = pinned_verdicts(ctx.cfg.state_dir(), index, prs, ask, ctx.cfg.prreview.pinned_packages,
+                             set(ctx.cfg.roadmap.pool))
+    for number, node in merge_states(ctx.gh, repo, [n for n in ask if pinned[n][0] is not False]).items():
         verdicts[number] = only_approval(node)
+        if verdicts[number][0] and pinned[number][0] is None:
+            verdicts[number] = pinned[number]
+    verdicts.update({n: got for n, got in pinned.items() if got[0] is False})
     for p in sorted(prs, key=lambda x: x["pr"]):
         number, labelled = p["pr"], approval in p.get("labels", [])
         ready, why = verdicts[number]

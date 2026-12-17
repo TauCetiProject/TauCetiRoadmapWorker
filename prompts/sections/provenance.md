@@ -4,7 +4,7 @@ A theorem, a definition and the idea of a proof belong to nobody: a roadmap may 
 expression does not: a source's sentences, its tables and figures, its exercises, and its selection
 and arrangement of the material (its table of contents) are its author's or its publisher's, whatever
 the copy you read cost. A roadmap is published under the project's own licence, so none of it may be
-a source's expression. Check this in three parts, then write the two things below.
+a source's expression. Check this in three parts, then write the three lines and the section below.
 
 1. **Wording.** For every source locator you verify, and for at least five further passages of
    prose taken from different sections (the wording of a definition, a remark, a proof plan, a
@@ -49,7 +49,23 @@ as the README's own sources or a text you read give them. For example `Research 
 id> §2`. State only what the README or a source you read supports, and say which of the two the
 line rests on. When you find no such connection, write `Research link: none found` and flag the
 scope to the human reviewers. An acceptance carries this line as well: the humans who approve read
-the two lines first.
+these lines first.
+
+Last, write the line `Scope:`, which every report carries, whatever its verdict, in one of exactly
+two forms:
+
+    Scope: mainstream mathematics — <at most 50 words: the refereed sources, each with its journal or publisher and year, that state the headline targets; which venues you verified and how>
+    Scope: POSSIBLY OUT OF SCOPE — <at most 90 words: which test fails and why, with the evidence: the field the headline targets belong to; each headline source with its venue, or "no refereed source found" with what you searched>
+
+It gives the result of the two tests of the Scope bullet below, the field and published mathematics,
+which you make carefully and with evidence. Name every source that carries a headline target with
+its venue as you verified it: the journal with its volume and year, or the publisher and year. The
+line is a statement of fact for the maintainers: it changes neither the verdict nor the count of
+findings, and a review still reports every error it finds. When in doubt, write the second form: it
+says "possibly", a maintainer decides, and a missed flag costs more than a needless one. Whenever you
+flag the scope to the human reviewers, the line takes the second form, and the report opens its
+`**Summary.**` with the sentence `Possibly out of scope: <the reason in at most 25 words>.` Write the
+line beside the two above, never as a bullet of `## For the human reviewers`.
 
 ### What a human decides
 
@@ -61,13 +77,39 @@ nothing: every report has the section. State facts and never a judgement of impo
 or of taste: the human decides. Flag:
 
 - **Scope.** The project plans mainstream research mathematics: subjects with a body of published,
-  refereed literature that current research builds on. Flag a roadmap you cannot place there, and
-  say which of these holds: its main sources are unpublished, private, rediscovered or posthumous
-  notes, or manuscripts of one author that the published literature does not take up; its subject
-  is recreational, school or competition mathematics, or a set of exercises; its headline theorems
-  serve no later theory that you can name and no refereed source states them; it is not mathematics
-  (software, numerical experiments, a history of a subject). Give the evidence: the sources by id,
-  what you searched for and did not find.
+  refereed literature that current research builds on. Make two tests, each with its evidence, and
+  flag the roadmap when either fails:
+  - *The field.* Is the subject mathematics, or is it physics, cosmology, chemistry, engineering,
+    computing practice, finance or another field? A roadmap whose headline targets are statements of
+    another field (a model of a physical system, physical constants and units, a physical
+    interpretation of a computation) is possibly out of scope even when every step is a correct
+    computation. Mathematics that another field uses stays in scope when its headline targets are
+    theorems that the mathematical literature states and proves: mathematical physics with theorems,
+    probability, statistics, numerical analysis, optimisation, theoretical computer science,
+    information theory.
+  - *Published mathematics.* Are the headline targets and the central notions stated in a
+    peer-reviewed journal article, or in a textbook or monograph of an established academic
+    publisher? Check the venue of every source that carries a headline target or defines a central
+    notion, from the source itself or its publisher's page where you can read them, never from the
+    README's description of it, and state each as verified: the journal with its volume and year, or
+    the publisher and year. A self-deposit or self-published outlet does not count: a deposit
+    repository (for example Zenodo, OSF, figshare, viXra, ResearchGate), a site that hosts
+    manuscripts without refereeing and is not an established preprint archive, a personal web page,
+    a code or formalisation repository, a self-published or non-refereed imprint or magazine. A
+    headline target whose only source is such a deposit or manuscript is flagged even when the README
+    also cites refereed sources for background: the test is which source carries the headline, not
+    whether some refereed source appears in the list. A preprint that is not yet published counts
+    only together with refereed literature that states the notions the roadmap uses, and the
+    `Scope:` line says so. A notion or constant that is the author's own, defined in no refereed
+    source, is flagged.
+
+  Flag as well a roadmap of which one of these holds: its main sources are unpublished, private,
+  rediscovered or posthumous notes, or manuscripts of one author that the published literature does
+  not take up; its subject is recreational, school or competition mathematics, or a set of exercises;
+  its headline theorems serve no later theory that you can name and no refereed source states them;
+  it is not mathematics (software, numerical experiments, a history of a subject). Give the
+  evidence: the sources by id and venue, what you searched for and did not find. A flagged scope is
+  this bullet and the second form of the `Scope:` line.
 - **Licence.** A source or a reuse whose status you could not settle: a copy whose host you could
   not classify, a source that is not published, reused material with no stated licence, a
   formalisation the Lean seems adapted from.

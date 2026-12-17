@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 from . import intake, layout, openroadmaps, prbatch, sectiontags
-from .gh import GHError, GHHalt, GHRateLimited
+from .gh import GHError, GHHalt, GHRateLimited, pr_writer
 
 REQUEST_MARK = "tauceti-roadmap-layout-request"
 FILE = "layout-requests.json"
@@ -166,7 +166,7 @@ def withdraw(ctx, numbers, *, write: bool = False, report=print, now=None) -> li
             text = ("Understood: the README stays as it is. The layout suggestion above is withdrawn"
                     + (f", and the `{label}` label follows the AI review again." if label else "."))
             try:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": text + "\n"})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments", {"body": text + "\n"})
             except GHError as exc:
                 out.append(f"#{number}: not withdrawn: {str(exc).splitlines()[0][:200]}")
                 continue
@@ -261,7 +261,8 @@ def run(ctx, *, numbers=(), authors=(), others: bool = False, kinds=layout.NEEDS
             if asked:
                 sleep(pace)
             try:
-                got = ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": note(cfg, found, head)})
+                got = pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments",
+                                           {"body": note(cfg, found, head)})
             except GHError as exc:
                 say(f"{who}: not asked: {str(exc).splitlines()[0][:200]}")
                 continue

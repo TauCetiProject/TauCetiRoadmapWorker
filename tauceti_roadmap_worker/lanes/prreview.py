@@ -15,7 +15,9 @@ then posts the review as one comment on the pull request (`prreviews.render_pr_r
 APPROVE (roadmap `<Folder>`)` for an acceptance, which no gate round reads as a review to answer; a
 review that asks for changes is one), puts `[prreview] label` on the pull request when the review
 accepts the head it still has and the reviews of its other folders at that head accept too (else the board's sync adds
-it once the last one does), takes the label off when the review blocks, and submits the report and
+it once the last one does), takes the label off when the review blocks, puts `[prreview] scope_label` on
+it when the review's `Scope:` line flags the roadmap as possibly out of scope (it never takes that label
+off, nor puts it back once someone has), and submits the report and
 the verdict record to the board, where the intake marks the job done. An acceptance means the
 roadmap folder is ready for a human's final approval: the AI never approves or merges.
 
@@ -61,9 +63,9 @@ from urllib.parse import quote
 from .. import (additions, board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies,
                sectiontags, sources, summary)
 from ..board import Job
-from ..config import STAMP, adds_to_suppliers, gap_mode, stamp, stamped
+from ..config import STAMP, adds_to_suppliers, gap_mode, review_identities, stamp, stamped
 from ..depgraph import read_order
-from ..gh import GHError, transient
+from ..gh import GHError, pr_writer, transient
 from .base import (
     COMMENT_LIMIT,
     CONTENT_COMMENT,
@@ -516,7 +518,10 @@ full review: check that the updates are correct.
    its `Source independence:` line says so (`changed passages only`); the arrangement is compared
    again only when the diff adds, removes or reorders a layer. The `Research link:` line is written
    again as the previous report has it, unless the change bears on it; when that report has none,
-   write it from the README's statement of purpose and its sources. The bullets of the previous report's
+   write it from the README's statement of purpose and its sources. The `Scope:` line is written again
+   as the previous report has it, unless the diff changes the sources, the headline targets or the
+   subject: then make both tests of the scope again and write it anew; when that report has none, make
+   them in full. The bullets of the previous report's
    `## For the human reviewers` are written again, unless the change removed what they report.
 3. **The pull request's text** is not untouched text: a change makes the title and description
    wrong whenever it changes what they describe, though they did not change themselves. Check them
@@ -564,7 +569,8 @@ lines, set out in `{changes}`: the summary, the diff and the files changed outsi
    statement the changed text cites). The check of copyright, licences and scope compares the passages
    the diff adds or changes, and its `Source independence:` line says so (`changed passages only`); the
    arrangement is compared only when the diff adds, removes or reorders a layer. The `Research link:`
-   line is written from the README's statement of purpose and its sources, as in a full review.
+   line is written from the README's statement of purpose and its sources, as in a full review, and so
+   is the `Scope:` line, of the roadmap as it stands at this head.
 6. **The report and the verdict.** The `**Summary.**` opens with the sentence "A review of the change
    against `{base}`: {lines} changed lines since `{merge_base}`.", then says what was checked. Accept
    when no finding (P1 or P2) remains: the remarks of step 2, like every small correction and format
@@ -2049,7 +2055,8 @@ class PRReviewLane(Lane):
             conditional if isinstance(conditional, list) else None,
             folder=f"{active}/{own}", others=len(reviewed_folders(job)), roadmap=own,
             tags_only=[f"{active}/{f}" for f in tags_only_folders(job)],
-            pass_note=PASS_NOTE.format(label=ctx.cfg.prreview.label) if job.inputs.get("pre") else "")
+            pass_note=PASS_NOTE.format(label=ctx.cfg.prreview.label) if job.inputs.get("pre") else "",
+            scope_label=ctx.cfg.prreview.scope_label)
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
         repo, pr, head = ctx.cfg.repositories.content, ws.extra["pr"], ws.extra["head"]
@@ -2061,8 +2068,10 @@ class PRReviewLane(Lane):
         owe(ctx, job, ws, (CONTENT_COMMENT, *(REPAIR_EFFECTS if repairing else ()), PUSH, PULL_REQUEST, SUBMITTED))
         if owes(ctx, job, CONTENT_COMMENT):
             body = self.comment_body(job, ctx, ws)
-            ws.extra["review_comment"] = self.comment_once(ctx, repo, pr, body, lambda text: same_review(text, job.id, head))
+            ws.extra["review_comment"] = self.comment_once(
+                ctx, repo, pr, body, lambda text: same_review(text, job.id, head), review=True)
             settle(ctx, job, CONTENT_COMMENT)
+        scope = self.update_scope_label(ctx, ws, pr)
         # An acceptance that goes on to apply its small corrections leaves the label to the head they leave
         # (the board's sync puts it there once the review is in); the label of the head reviewed would only
         # be taken off again when the corrections are pushed.
@@ -2076,7 +2085,7 @@ class PRReviewLane(Lane):
         if correcting and repaired_head(ctx, job) in ("", head):
             label = self.update_label(job, ctx, pr, head, status)        # nothing pushed: the head reviewed is it
         closed = self.close_round(job, ctx, ws, status, repair)
-        return summary + "".join(f"; {x}" for x in (label, repair, closed) if x)
+        return summary + "".join(f"; {x}" for x in (scope, label, repair, closed) if x)
 
     # -- what the round settles without another review --
     def carry_record(self, job: Job, ctx: Context, ws: Workspace) -> dict | None:
@@ -2433,7 +2442,7 @@ class PRReviewLane(Lane):
                     fields["body"] = summed
                     done.append("summary")
                 if fields:
-                    ctx.gh.write("PATCH", path, fields)
+                    pr_writer(ctx).write("PATCH", path, fields)
                     # the text as this write leaves it and the text it replaced, for a check of the text that
                     # ends here (`close_round`)
                     left = summary.text_digest(fields.get("title", now.get("title") or ""), fields.get("body", old))
@@ -2585,13 +2594,42 @@ class PRReviewLane(Lane):
         return wire_worktree(ctx, ws.content, ws.workdir, ws) if "lake" in ws.extra else None
 
     def posted_review(self, job: Job, ctx: Context, ws: Workspace) -> dict:
-        """The review's comment on the pull request, as an earlier attempt posted it ({} when none is)."""
+        """The review's comment on the pull request, as an earlier attempt of this worker posted it ({} when
+        none is): under the operator's login, or under a review identity's (`config.review_identities`, which
+        every host of the project writes under) when its marker names this worker (another host's review of
+        the job is not the one this worker's repair answers)."""
         repo, pr, head = ctx.cfg.repositories.content, ws.extra["pr"], ws.extra["head"]
+        own, shared = ctx.operator.lower(), review_identities(ctx.cfg)
         for c in reversed(ctx.gh.api(f"repos/{repo}/issues/{pr}/comments?per_page=100", paginate=True) or []):
-            if (c.get("user") or {}).get("login", "").lower() == ctx.operator.lower() and same_review(
-                    c.get("body") or "", job.id, head):
+            login, text = (c.get("user") or {}).get("login", "").lower(), c.get("body") or ""
+            if same_review(text, job.id, head) and (login == own or login in shared and prreviews.prreview_marker(
+                    text).get("worker") == ctx.worker_id):
                 return c
         return {}
+
+    def update_scope_label(self, ctx: Context, ws: Workspace, pr: int) -> str:
+        """`[prreview] scope_label` on the pull request when the review's `Scope:` line flags the roadmap as
+        possibly out of scope (`prreviews.scope_statement`), written as `label` is (`gh.pr_writer`: the
+        host's review identity, else the operator). The worker never takes the label off, and never puts it
+        back: a pull request whose timeline holds an `unlabeled` event of it is one a maintainer decided on,
+        and it is left alone. A label not written is reported, not raised: the review stands."""
+        repo, name = ctx.cfg.repositories.content, ctx.cfg.prreview.scope_label
+        scope = prreviews.scope_statement(ws.report.read_text(encoding="utf-8") if ws.report.is_file() else "")
+        if not name or not scope or not scope[0]:
+            return ""
+        try:
+            timeline = ctx.gh.api(f"repos/{repo}/issues/{pr}/timeline?per_page=100", paginate=True) or []
+            events = [e.get("event") for e in timeline
+                      if isinstance(e, dict) and e.get("event") in ("labeled", "unlabeled")
+                      and str((e.get("label") or {}).get("name") or "").lower() == name.lower()]
+            if "unlabeled" in events:
+                return f"not labelled {name}: it was taken off #{pr} before, and a maintainer decides"
+            if events:
+                return f"{name} kept"
+            pr_writer(ctx).write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [name]})
+            return f"labelled {name}"
+        except GHError as exc:
+            return f"{name} not written ({str(exc).splitlines()[0][:160]})"
 
     def update_label(self, job: Job, ctx: Context, pr: int, head: str, status: str) -> str:
         """`[prreview] label` on the pull request when the review accepts the head it still has and the
@@ -2627,7 +2665,7 @@ class PRReviewLane(Lane):
                 held = errors_hold(ctx.cfg, str(job.inputs.get("owner") or ""),
                                    events_from_api(got.reviews, got.comments, got.inline))
                 if held and label in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
+                    pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
                     return f"{label} removed ({held})"
                 if held:
                     return f"not labelled {label}: {held}"
@@ -2635,10 +2673,10 @@ class PRReviewLane(Lane):
                     return f"{label} kept"
                 if ctx.cfg.prreview.label_waits_for_checks:
                     return f"labelled later: board sync adds {label} once no round of #{pr} is under way or due"
-                ctx.gh.write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [label]})
                 return f"labelled {label}"
             if label in have:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{quote(label, safe='')}")
                 return f"{label} removed"
             return ""
         except GHError as exc:
