@@ -474,6 +474,23 @@ def scope_statement(report: str) -> tuple[bool, str] | None:
     return EMPHASIS.sub("", text).strip().lower().startswith(SCOPE_FLAG), text
 
 
+def scope_statements(report: str) -> list[str]:
+    """The text of every `Scope:` statement line of a report, in order, read as `_provenance` reads the first:
+    outside code fences and outside `## For the human reviewers`."""
+    out, fenced, human = [], False, False
+    for line in (report or "").split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+        if fenced:
+            continue
+        if line.startswith("## "):
+            human = bool(HUMAN_HEADING.match(line))
+        m = PROVENANCE_LINE.match(line)
+        if m and m.group(1) == SCOPE and not human and m.group(2).strip():
+            out.append(m.group(2).strip())
+    return out
+
+
 def scope_form(text: str) -> tuple[str, str] | None:
     """(`mainstream`, `flagged` or `decided`, the reason after the dash) of a `Scope:` statement's text in one of
     its three forms, its emphasis stripped; None for a text in none."""
@@ -524,9 +541,12 @@ SCOPE_LINE_LEAD = f"**{SCOPE}:** "
 def scope_decided_line(text: str) -> str:
     """The line a pull-request review's comment shows under its verdict when its report's `Scope:` line takes the
     third form (`scope_decided`): `**Scope:** in scope by a maintainers' decision — <the decision, the test it
-    meets, the other tests>`, the statement's text on one line with its emphasis stripped. An ordinary line, not a
-    warning: nothing is flagged, and a reader of the pull request sees on what ground the roadmap is in scope."""
-    return SCOPE_LINE_LEAD + " ".join(EMPHASIS.sub("", text).split())
+    meets, the other tests>`, the statement's text on one line with the emphasis around the form's words
+    stripped. An ordinary line, not a warning: nothing is flagged, and a reader of the pull request sees on what
+    ground the roadmap is in scope."""
+    flat = " ".join(text.split())
+    m = re.match(r"[*_]*(" + SCOPE_BY_DECISION + r")[*_]*", flat, re.IGNORECASE)
+    return SCOPE_LINE_LEAD + (m.group(1) + flat[m.end():] if m else EMPHASIS.sub("", flat))
 
 
 def render(head: str, verdict: str, report: str, marker: dict, conditional: list[str] | None = None, *,

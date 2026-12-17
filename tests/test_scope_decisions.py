@@ -99,7 +99,10 @@ def assert_carries(text: str, step: bool) -> None:
                    ("Scope: in scope by a maintainers' decision — <at most 70 words: which decision (its number and "
                     "its first words), which test it meets here and for which source or subject, and the result of "
                     "the other tests with their evidence>"),
-                   "carries a line of the third form as it stands, when the decision it names is still above"):
+                   "carries a line of the third form as it stands, when the decision it names is still above",
+                   "A decision bears on the scope alone: it excuses no error",
+                   ("A re-review whose earlier line is of the second form makes the check again when a decision "
+                    "above may cover the test that line names")):
         assert phrase in said, phrase
     bullet = words(lane_base.SCOPE_DECISIONS_BULLET)
     assert said.index(HEADING) < said.index("- **Scope.** The project plans") < said.index(bullet)
@@ -107,6 +110,7 @@ def assert_carries(text: str, step: bool) -> None:
     if step:
         assert said.index("0. **Scope and fit, first.**") < said.index(step0) < said.index("1. **Principles.**")
         assert said.index(step0) < said.index("**When it fails, stop there**")
+        assert "and so does one of which you doubt whether a decision covers it" in step0
     else:
         assert step0 not in said
 
@@ -124,7 +128,8 @@ def test_the_key_parses_and_an_entry_that_is_not_a_non_empty_string_is_refused()
     assert config.parse(with_key(json.dumps(DECISIONS)), "example").prreview.scope_decisions == DECISIONS
     refused = re.escape("prreview.scope_decisions must list the maintainers' decisions on scope, each a non-empty "
                         "string of plain sentences")
-    for bad in ('[""]', '["   "]', '["A decision.", 3]', '[["A decision."]]'):
+    long = json.dumps(["A decision. " + "x" * 1200])
+    for bad in ('[""]', '["   "]', '["A decision.", 3]', '[["A decision."]]', '["A decision. <!-- hidden -->"]', long):
         with pytest.raises(config.ConfigError, match=refused):
             config.parse(with_key(bad), "example")
     with pytest.raises(config.ConfigError, match=re.escape("prreview.scope_decisions: expected list, got str")):
@@ -407,3 +412,40 @@ def test_a_re_review_carries_a_line_of_the_third_form(review_env, quiet_git):  #
     assert body.split("\n")[0].endswith(f"(incremental re-review since {H2[:7]})")
     assert body.split("\n")[2:5] == ["Verdict: APPROVE (roadmap `Foo`)", "", LINE]
     assert prreviews.prreview_marker(body)["scope"] == "decided" and scope_posts(gh) == []
+
+
+
+# --- one statement of the scope, shown as written ------------------------------------------------------------------
+
+def test_a_report_with_scope_lines_in_different_forms_is_refused(tmp_path):
+    lane, ws = lane_for(new_job("PRREVIEW-Foo~1")), SimpleNamespace(job_dir=tmp_path)
+    (tmp_path / "brief.md").write_text("Close with the line `Source independence:`, ... and the line `Scope:` ...")
+    flag = "Scope: POSSIBLY OUT OF SCOPE — the headline targets are carried by an unrefereed deposit only."
+
+    def different(report: str) -> list[str]:
+        return [p for p in lane.provenance_problems(ws, report, line=False, scope_decisions=True)
+                if p.startswith("report: it has `Scope:` lines in different forms")]
+
+    for first in (DECIDED, "> " + DECIDED, "    " + DECIDED, MAINSTREAM):
+        report = (f"# Review of Foo\n\n**Verdict:** needs_changes\n\n{first}\n\nSome text.\n\n{flag}\n\n"
+                  "## For the human reviewers\n\n- none\n")
+        [problem] = different(report)
+        assert "flagged" in problem and "a report states its scope once" in problem, first
+    # The same form twice is taken, and a line in a code fence or under the human reviewers' heading is no statement.
+    twice = (f"# Review of Foo\n\n**Verdict:** needs_changes\n\n{DECIDED}\n\n{DECIDED}\n\n"
+             "## For the human reviewers\n\n- none\n")
+    assert not different(twice)
+    quoted = (f"# Review of Foo\n\n**Verdict:** needs_changes\n\n{DECIDED}\n\n```\n{flag}\n```\n\n"
+              f"## For the human reviewers\n\n- {flag}\n")
+    assert not different(quoted)
+    assert prreviews.scope_statements(quoted) == [DECIDED.split(": ", 1)[1]]
+
+
+def test_the_line_the_comment_shows_keeps_the_reason_as_written():
+    reason = 'decision 2 ("Roadmaps of C*-algebras") meets it: K_*(A) and f_* are computed, and __init__ is named.'
+    for statement in ("in scope by a maintainers' decision — " + reason,
+                      "*In scope by a maintainers’ decision* — " + reason):
+        line = prreviews.scope_decided_line(statement)
+        assert line.startswith("**Scope:** ") and line.endswith(" — " + reason), line
+        assert "*In scope" not in line and "decision* —" not in line
+

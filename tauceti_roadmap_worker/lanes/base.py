@@ -503,8 +503,10 @@ which test it meets here and for which source or subject, and the result of the 
 
 The first form stays for a roadmap that passes every test on its own, and the second for one that fails a test no \
 decision covers. A re-review that writes an earlier report's `Scope:` line again carries a line of the third form as \
-it stands, when the decision it names is still above; when it is not, make the check again. The comment shows a \
-line of the third form under its verdict, so that a reader sees on what ground the roadmap is in scope."""
+it stands, when the decision it names is still above; when it is not, make the check again. A re-review whose \
+earlier line is of the second form makes the check again when a decision above may cover the test that line \
+names. A comment the worker posts shows a line of the third form under its verdict, so that a reader sees on \
+what ground the roadmap is in scope."""
 SCOPE_DECISIONS_BULLET = (" A test whose failure a decision of the project's maintainers on scope (above) covers is "
                           "met by that decision, by the rule given there: it is no flag, and no bullet here.")
 
@@ -1098,6 +1100,11 @@ class Lane:
                                 "that passes goes on with the review")
             elif form[0] == "decided" and not scope_decisions:
                 problems.append(SCOPE_NO_DECISION)
+            forms = {f[0] for x in prreviews.scope_statements(report) if (f := prreviews.scope_form(x))}
+            if len(forms) > 1:
+                problems.append("report: it has `Scope:` lines in different forms (" + ", ".join(sorted(forms)) + "): "
+                                "a report states its scope once; keep the line that gives the result of the check, "
+                                "and begin no other line with `Scope:`")
         flags = prreviews.human_flags(report)
         if flags is None:
             problems.append(f"report: no `## {prreviews.HUMAN_SECTION}` section with its bullets: one for each question "

@@ -2535,7 +2535,10 @@ scope_decisions = [
 
 A decision taken out of the list stops applying at the next review: a roadmap it covered is checked as
 before. A worker built before the setting warns `unknown key prreview.scope_decisions` and flags as it did:
-install the build on every host that reviews before recording a decision.
+install the build on every host that reviews, and on every host that runs `reformat-reviews` (an older build
+rebuilds a comment without its `**Scope:** in scope by a maintainers' decision` line), before recording a
+decision. Recording a decision reviews nothing by itself: a pull request that carries the scope label, or whose
+review stopped at the scope check, stays as it is until a maintainer takes the label off or its head moves.
 
 An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
 repository was deleted, or the ref was never written) is read from GitHub's test merge of it

@@ -825,9 +825,10 @@ def validate(cfg: Config) -> None:
            for k, v in cfg.prreview.decisions.items()):
         problems.append("prreview.decisions maps a pull request number to the decisions of the human reviewers for "
                         "it: non-empty sentences of at most 1200 characters, without HTML comments")
-    if any(not isinstance(x, str) or not x.strip() for x in cfg.prreview.scope_decisions):
+    if any(not isinstance(x, str) or not x.strip() or "<!--" in x or len(x) > 1200
+           for x in cfg.prreview.scope_decisions):
         problems.append("prreview.scope_decisions must list the maintainers' decisions on scope, each a non-empty "
-                        "string of plain sentences")
+                        "string of plain sentences of at most 1200 characters, without HTML comments")
     if cfg.prreview.diff_cap_lines < 1:
         problems.append("prreview.diff_cap_lines must be at least 1")
     if cfg.prreview.enabled and not re.fullmatch(r"[^\s,][^,]{0,49}", cfg.prreview.label or ""):
