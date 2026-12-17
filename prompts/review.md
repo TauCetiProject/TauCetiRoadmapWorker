@@ -122,11 +122,12 @@ nowhere); the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
    Lean file where there is one and the suppliers as they are now.
 8. **Copyright, licences and scope** (the section of that name below). The wording against the
    sources, the arrangement against the table of contents of the source cited most, and reuse: each
-   is a finding as that section says. Close with the line `Source independence:` and the line
-   `Research link:` (how the roadmap connects to research mathematics); an acceptance without either is
-   refused. What a human must decide (whether the subject is mainstream research
-   mathematics, a licence) is not a finding: it goes under `## For the human reviewers`, and a
-   report without that section is refused.
+   is a finding as that section says. Close with the line `Source independence:`, the line
+   `Research link:` (how the roadmap connects to research mathematics) and the line `Scope:`
+   (mainstream mathematics, or possibly out of scope); an acceptance without the first two is
+   refused, and any report without the third. What a human must decide (whether the subject is
+   mainstream research mathematics, a licence) is not a finding: it goes under
+   `## For the human reviewers`, and a report without that section is refused.
 
 ## Deliverables
 

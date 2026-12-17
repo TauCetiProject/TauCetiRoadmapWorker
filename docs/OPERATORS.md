@@ -206,11 +206,54 @@ tauceti-roadmap --conf $CONF work --worker-id alice-port --only port,fix,gate --
   are your host's, and list the App's login (`<slug>[bot]`) in `[board] bot_logins`, or the notes it
   writes do not count as the board's. A write the App is refused (a permission it lacks, a token that
   could not be made, its own rate limit) is made under your login instead, so nothing stops; the token
-  is kept half an hour and is never printed.
+  is kept half an hour and is never printed, a command that fails is run again only after five minutes,
+  and while GitHub halts or pauses the App its writes go straight to your login.
+
+  The rest of the host's visible traffic, the worker's own writes on the roadmap repository's pull
+  requests, moves to a review identity the same way: `[worker] review_token_command` names a command
+  that prints an installation token of a GitHub App installed on the roadmap repository with **Pull
+  requests: read and write**, **Issues: read and write**, **Contents: read** and **Metadata: read**. The
+  AI review comments, the replies to reviews (`Fixed in …`, `Reply to …`), the housekeeping notes (posted,
+  rebuilt by `reformat-reviews`, taken back when a `layout` push is refused), the labels the worker puts
+  on pull requests and takes off, its edits of their titles and descriptions (a repair's rewrite of the
+  text, the merge-order paragraph, the summary block) and switching a pull request back to draft then
+  carry that token, in a bucket of their own (`<state>/gh-writes-review.json`, the same two rates), with
+  the same fallback to your login. Opening a pull request, pushing to its branch (the commits of `layout`
+  and `overview` included), merging it, changing its base, every write to another repository and every
+  write of the board's identity stay as they were; no pull-request review is ever submitted under either
+  login. List the App's login (`<slug>[bot]`) in the project file's `[roadmap] review_bot_logins`: every
+  host of the project then reads a comment under it as the same comment of a pool member, one of the
+  workers' own reviews, replies and notes, never as a review by another party that waits for an answer,
+  nor as a word of the pull request's author, on a thread that mixes it with the comments your login
+  wrote before. The command is used only while that list names a login (`doctor` warns otherwise): the
+  replies of an App no host recognises would read as reviews to answer. For the same reason, before its
+  first write in a process (and again with each new token) the worker asks GitHub which login the token
+  writes as (GraphQL's `viewer`), and writes under it only when the list names that login; when it does
+  not, or GitHub does not answer, your login writes everything, and the worker says so once, with the
+  login found and those listed (in its round log; other commands on standard error), as it says the first
+  write the App is refused. `doctor` shows the login (row `review identity`) and whether the token
+  reads the roadmap repository. The list takes App logins only, never `github-actions[bot]` (the login of
+  every workflow) nor one of `[replies] ignore_logins` or `held_logins`, and only an App whose key the
+  project's hosts alone hold, that writes nothing anyone else can make it write: every comment under a
+  listed login gets a pool member's trust (its chore and aggregate records accept, its replies answer
+  reviews). Set the command in the overlay. It may be the same command as `board_token_command` (list
+  the App's login in `[board] bot_logins` too): the two identities then share one token, one bucket
+  (`gh-writes-board.json`) and one pause when GitHub limits the App; two different commands for one App
+  get a bucket each, and may make up to twice the two rates.
+
+  The list needs `schema_version = 2` at the top of the project file: a worker too old to know the
+  review identity reads the version as one it does not support and refuses to start, where it would read
+  every comment of the App as another party's review, file a gate round for each and take the acceptance
+  label off. Roll it out in this order: (1) upgrade the worker on every host of the project and on the
+  hosted runner (`board.yml` installs `main` at each run); (2) set `schema_version = 2` and list the login
+  in `[roadmap] review_bot_logins` in the project file; (3) only then set `review_token_command` in a
+  host's overlay. A looping worker restarts on its own once the installed build changes (step 1); an
+  older one still running at step 2 goes on with the configuration it loaded until it stops, and then
+  refuses to start.
 
   | status | outcome |
   |---|---|
-  | 0 | submitted, parked (`needs-references`) or blocked |
+  | 0 | submitted, parked (`needs-references`), blocked, or closed as `moot` |
   | 75 | nothing done: idle, or the job was skipped |
   | 76 | an agent's usage limit |
   | 77 | GitHub's primary rate limit |
@@ -321,7 +364,22 @@ brief, never a failed round):
   mathematics, a licence it could not settle), as facts, or `- none`. These are not findings and
   change no verdict. A report without the section, and an acceptance or a red-team pass without the
   line, is refused (`Lane.provenance_problems`) when its brief asked for them, and the posted
-  comment says under its verdict how many questions it raises (`prreviews.human_notice`);
+  comment says under its verdict how many questions it raises (`prreviews.human_notice`). Every
+  report also states its scope in one line, in one of two forms: `Scope: mainstream mathematics — <the
+  refereed sources of the headline targets, each with its journal or publisher and year>`, or `Scope:
+  POSSIBLY OUT OF SCOPE — <the test that fails, with the evidence>`. The two tests are the field (a
+  roadmap whose headline targets are statements of physics, chemistry, finance or another field is
+  flagged, even when every step is a correct computation) and published mathematics (the headline
+  targets and the central notions are stated in a refereed journal or by an established academic
+  publisher; a deposit repository, a site that hosts manuscripts without refereeing, a personal page or
+  a code repository does not count, whatever else the README cites for background); the earlier cases
+  (unpublished notes, recreational or competition mathematics, no later theory) are flagged as well. A
+  report of a round briefed for the line that lacks it, or writes it in neither form, is refused, whatever
+  its verdict (`prreviews.scope_statement`, `prreviews.scope_form`). The line changes no verdict and no
+  count of findings. A flagged report's comment opens, directly under its verdict line, with a warning
+  (`> [!WARNING]`, `**Possibly out of scope.**` and the reason, then the sentence that a maintainer
+  decides and that this is no finding), and its marker says `"scope": "flagged"`; a pull request whose
+  review is flagged gets `[prreview] scope_label` ("A roadmap possibly out of scope", below);
 * `scratch/signatures.md` (lanes that elaborate, with the pin's Lake packages ready): the elaborated
   type of every declaration of Suggested.lean (`#check @name` appended to a copy, elaborated with
   `[gates] elaborate` and `--json`, split like a command line and run without a shell), and the
@@ -345,8 +403,9 @@ on the supplier's open job on the board (or on the design's own issue when it ha
 A round that stops before it submits or parks its job (the lane fails, git or GitHub raises, the
 agent hits a usage limit, its lease is lost, or you press Ctrl-C) releases the lease and puts the job
 back to `state:available` with a "Released by worker" note (a job that needs a human goes to
-`state:blocked` instead). Either move is made only while the job is still as the round left it: the
-issue's newest "Claimed for" comment names this worker, no other owner holds a live lease on the
+`state:blocked` instead, and one with nothing left to do is closed: `moot`, below). Either move is
+made only while the job is still as the round left it: the issue's newest "Claimed for" comment
+names this worker, no other owner holds a live lease on the
 job, and its labels, read again just before the write, still say `state:claimed`. A job another
 worker took over, or that was submitted or finished meanwhile, is left as it is (logged `<JOB>: left
 as it is, not set to available: <why>`). A usage limit is any agent run whose stdout or
@@ -377,6 +436,68 @@ A fault before any agent runs (a brief that does
 not render, a checkout that fails) is on the operator's side: the job is released as
 `setup-failed`, not counted against it, and the worker process leaves it alone until it restarts.
 
+A round whose job has nothing left to do, and never will, ends `moot` (logged `<JOB> moot: <why>`):
+
+* a gate round whose pull request was merged or closed, as a read of the pull request says. One that is
+  only missing from the listing of open roadmap pull requests, or that cannot be read, is released as
+  `setup-failed` with `pull request #N is not an open roadmap pull request`;
+* a gate round none of whose reviews waits for an answer any more (a review's repair or a hand reply
+  answered it), once something has happened on the pull request since the round was filed (a review, a
+  comment or an inline comment newer than the round's issue). A round whose submission has started on
+  this worker goes on and finishes its kept run. Three others are released as `setup-failed` with the
+  one message `#N: no unanswered review`, so that the job's issue does not tell them apart:
+  - nothing has happened on the pull request since the round was filed. The board filed it on its own
+    reading of the same events, and a worker that reads them otherwise (another build, a configuration
+    it has not reloaded yet) would otherwise close a round at every board run and see it filed again; so
+    a round is closed at most once per new event, and a read that returns no events closes nothing;
+  - its own reply is on the pull request, posted less than a day ago, and it left nothing to the
+    operator: the worker whose kept run posted the reply may still owe the board submission, kept in that
+    worker's folder, and finishes it when it takes the job. A day is longer than that worker's retries and
+    its ordinary pauses (not than a usage limit that resets later still, which then costs the board's
+    copy of the report, the reply being posted); past it the round is closed;
+  - what waits is by a login this host answers by hand (`[worker] held_logins`): a `board sync` run
+    without that setting filed the round and would file it again, and a worker of another host, if one
+    may take the job, answers it.
+
+  These rounds stay open: each worker process claims each of them once, releases it, and leaves it
+  alone until it restarts (`setup-failed`), as for a fault before the agent. A round kept because
+  nothing has happened since it was filed includes one whose answer arrived between the board's reading
+  and the creation of its issue, one whose review was withdrawn by an edit, and one that a change of
+  settings or of the worker made needless for every host. Each ends by itself at the next review or
+  comment on the pull request (closed, or answered) or when the pull request is merged or closed; an
+  operator may also close its issue by hand;
+* a red-team pass or a red-team fix on a roadmap pull request that was merged. One whose pull request was
+  closed without a merge may be reopened, and nothing would file the job again: it is released as
+  `setup-failed` with `pull request #N is not an open roadmap pull request` (see "Known limits").
+
+Instead of releasing the job, the worker closes it the way the board closes a round nobody needs:
+`state:done` with the `superseded` label, the issue closed, and the comment ``<why>. This job has
+nothing left to do; closed by worker `<id>`.`` (``Pull request #905 was merged. …``, ``#905: no
+unanswered review is left. …``). As for a release, the close is made only while the issue's newest
+"Claimed for" comment names this worker and its labels, read again just before the write, still say
+`state:claimed`; a job moved on since is left as it is (logged `<JOB>: left as it is, not closed:
+<why>`). No failure is counted, the run kept for the job (if any) is forgotten, and the worker process
+never takes the job again. When the board refuses a write, nothing is forced: a job whose state could
+not be written stays claimed (logged `<JOB>: left as it is, not closed: the board refused a write
+(…)`), the stale-claim release puts it back, and a later process finds it moot again; a job set done
+whose issue could not be closed (logged `<JOB>: set done, not closed: …`) is taken by nobody, and the
+next `board sync` closes it when it is a gate round (a red-team job stays done on its open issue until
+a person closes it). That close adds no comment: when the worker's comment was the write refused, the
+issue shows `state:done` and `superseded` with no reason, which only the worker's log gives. GitHub's
+rate limit or a halt during the close stops it where it is, as for a release, and the round is then
+logged as GitHub's (`github-limited`, `halted`), not `moot`; a kept run is forgotten whenever the state
+was written. A worker without write access to the board closes nothing: its claim was never written,
+so the close finds no claim of its own (`left as it is, not closed: its issue carries no claim`); the
+board closes the gate rounds of closed pull requests (see "Board maintenance"), and the other rounds
+stay as they are. A one-shot `work` round that ends `moot` exits 0, also when the close was not
+written; the job may then still be `available` for the next round a supervisor starts.
+
+Nothing has to be done by hand to bring back a gate round closed this way: when a review of its pull
+request waits, the next `board sync` files a new round, numbered after it. A red-team pass or fix closed
+this way (its pull request was merged) comes back only by hand, should it have been closed by mistake:
+reopen its issue, remove the `superseded` label and set `state:available` (its only state label); a
+worker that still reads the pull request as merged closes it again.
+
 **Upgrading.** At startup a worker copies the briefs and issue templates of its build into
 `workers/<id>/build/<version>+<hash>/` and renders only from that copy, so reinstalling the tool
 (`uv tool install --force ...`) under a running worker cannot mix new briefs with old code. At
@@ -395,10 +516,18 @@ skipped by that worker (the count is in `workers/<id>/attempts.json`; delete the
 the worker try it again); other workers may still try it. The design lane is capped per
 operator per day (`[design] daily_cap`), counted in `design-ledger.jsonl` on the host.
 
-Disk space: the port, red-team, red-team fix and gate lanes check out and build the roadmap repository,
-so a worker does not start one when the state directory's disk has less than 20 GB free (it logs
-`skip <JOB>: only N GB free …` and takes other work), and `doctor` warns below 40 GB. A full disk never
-crashes the worker loop: the round is logged and the worker waits for its next poll.
+Disk space: the port, red-team, red-team fix, gate and pull-request review lanes check out and build
+the roadmap repository, so a worker does not start one when the state directory's disk has less than
+`[worker] min_free_gb` GB free (default 20, at least 2; a host's setting, so it can go in the overlay):
+it logs `skip <JOB>: only N GB free …` and takes other work. `doctor` names that floor and warns below
+40 GB. Fetching the shared Lake packages of a pin stays at 20 GB whatever the setting says (a ready pin
+costs nothing). Below 20 GB, a build job whose pin is ready runs; one whose pin is not ready stops at
+its setup, before any agent run, review or push (its build would make Lake fetch the packages itself): the
+worker logs `skip <JOB>: its Lake packages are not ready and fetching them needs 20 GB free (N GB free)`,
+puts the job back to `state:available` without counting a failed attempt, and leaves it while that pin
+is not ready and the disk below 20 GB (the pin is kept in the job's folder, `lake-wait.json`). Lower the
+setting only on a host whose pins are provisioned; the worker never fetches a pin below 20 GB. A full
+disk never crashes the worker loop: the round is logged and the worker waits for its next poll.
 
 Job folders: a worker removes its own job folders (`workers/<id>/jobs/<JOB>/`: briefs, agent logs,
 scratch) that nothing has written to for `[worker] keep_job_days` days (default 3; 0 keeps them all;
@@ -1084,7 +1213,7 @@ read as an instruction.
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
 | gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
-| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
+| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
 headline theorems the finished roadmap will prove, stated now against the pinned Mathlib and Tau
@@ -1493,6 +1622,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `label` | `"ai-found-no-errors"` | the label an accepted head carries on the content repository |
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
+| `scope_label` | `""` | the label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope (for example `possibly-out-of-scope`; "A roadmap possibly out of scope", below); the worker never takes it off nor puts it back once someone has, and the approval label is never on a pull request that carries it; empty: no label (the comment still opens with the warning) |
 | `pinned_packages` | `{ TauCeti = "TauCeti", Mathlib = "mathlib" }` | the library packages whose pins a pull request's imports are checked against before the approval label stands, and by `roadmaps stale-imports` (the approval label, below): root module name -> the package's name in `lake-manifest.json`; an import of any other root is not checked; `{}`: none is |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
@@ -2188,7 +2318,7 @@ may label its pull requests (TauCetiRoadmap's `dependency-labels.yml`).
 approval is all that stands between it and a merge. That is: it carries the acceptance label
 (`[prreview] label`, which with `label_waits_for_checks` is off while a review round of the pull request
 is under way or a check of its text is due) and not the label of a review its author has yet to answer (`[replies]
-awaiting_author`), it waits for nothing by the reading above (and every answer that reading needs
+awaiting_author`), nor the label of a review that flagged its scope (`[prreview] scope_label`), it waits for nothing by the reading above (and every answer that reading needs
 came), it is no draft, no approving review stands and no reviewer requests changes, it is not in the
 merge queue, it does not conflict with its base branch, and its Lean files import no library module that
 the pins of its merge lack ("Imports the pins lack", below). The first two are read from the run's own
@@ -2200,7 +2330,7 @@ unknown, or a pull request GitHub gave no answer for, keeps the label as it is (
 is (GitHub has not said whether it merges)`). The log reads `#N: <label> added (ai-found-no-errors,
 waits for nothing, and no approving review yet)` and `#N: <label> removed (it is approved)`, `(it waits
 for another pull request)`, `(it does not carry ai-found-no-errors)`, `(it carries awaiting-author)`,
-`(it is a draft)`, `(a reviewer
+`(it carries <scope label>)`, `(it is a draft)`, `(a reviewer
 requests changes)`, `(it is in the merge queue)`, `(it conflicts with its base branch)` or `(merged)`.
 The label follows the acceptance label and the dependency label with the delay of one run: a head
 accepted or approved between two runs is relabelled at the next. Two removals do not wait: `board
@@ -2251,12 +2381,36 @@ on their own reading, without waiting for the AI review to accept it (a family o
 contributors wait for, say). Listing its number in `[prreview] handed_over_prs` says so on the labels:
 the run puts the approval label on it whatever else it carries or waits for (`#N: <label> added (handed
 over by an operator: prreview.handed_over_prs)`) and takes it off only once an approving review stands
-(`(it is approved)`) or it merges; `board sync` takes `awaiting-author` off it, writes no reply label,
+(`(it is approved)`) or it merges, except while it carries `[prreview] scope_label` (`(it carries <scope
+label>)`): whether it belongs in the project comes first; `board sync` takes `awaiting-author` off it, writes no reply label,
 files no gate round for its reviews (`#N <name>: handed over by an operator
 (prreview.handed_over_prs)`), and leaves its approval label alone when the acceptance label goes. The
 setting does not stop the review rounds (`operator_prs` does, for rounds the operator files) and gives
 no acceptance label: what the reviews found stays on the pull request for whoever approves it. Take
 the number out of the list to return the pull request to the ordinary rules.
+
+**A roadmap possibly out of scope** (`[prreview] scope_label`). Every AI review states in its report's
+`Scope:` line whether the roadmap is mainstream mathematics: its subject is mathematics, not physics,
+chemistry, finance or another field, and its headline targets and central notions are stated in refereed
+journals or by established academic publishers, whose venues the reviewer checked. A review in doubt
+flags. A flag is a statement of fact for the maintainers, not a finding: it changes neither the verdict
+nor the count of findings, so a review may accept a roadmap and flag it. The comment of a flagged review
+opens, directly under its verdict line, with a GitHub warning block: `**Possibly out of scope.**`, the
+reviewer's reason and evidence, and the sentence that a maintainer decides whether the roadmap belongs in
+the project, that this is not a finding and does not change the verdict and, when `scope_label` is set,
+that the label marks the pull request until then. With `scope_label` set, the lane that posts the review
+puts the label on the pull request, through the same writer as the acceptance label (the review identity
+of `[worker] review_token_command`, else the operator's token); the round's summary says `labelled <scope
+label>`, `<scope label> kept`, `not labelled <scope label>: it was taken off #N before, and a maintainer
+decides`, or `<scope label> not written (...)` when GitHub refused the write, which does not fail the
+review. The worker never takes the label off. Only a maintainer does, once they have decided that the
+roadmap belongs; the worker reads the pull request's timeline before it labels, and a pull request from
+which the label was ever taken off (an `unlabeled` event of it) is left alone by every later review,
+flagged or not. While the label is on, the pull request does not get the approval label and loses it at
+the next `roadmaps dependency-labels` run, handed over or not. The label must exist in the content
+repository: create it there beforehand (for example `possibly-out-of-scope`, with a description saying
+that a maintainer decides). Empty, the default: no label is written, and the comment still opens with the
+warning.
 
 An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
 repository was deleted, or the ref was never written) is read from GitHub's test merge of it
@@ -2404,21 +2558,22 @@ anybody else rewrote is a change like any other and is reviewed.
 ### Rebuilding the posted reviews (`reformat-reviews`)
 
 A review comment is posted in this layout, top to bottom: the header lines the tools read (`🤖 AI
-review (<agent>, <model>) of <sha>`, `Verdict:`, `Reviewed head:`, `Roadmap folder:`), a
+review (<agent>, <model>) of <sha>`, `Verdict:`, the warning that the roadmap is possibly out of scope
+when the report's `Scope:` line flags it, `Reviewed head:`, `Roadmap folder:`), a
 `**Summary.**` of two to four sentences (the verdict in words, the main findings by their titles,
 the counts, and what is left for a human to decide), then `## Findings`, `## Small corrections
 (non-blocking)`, `## Format notes (non-blocking)`, `## Questions for the author`, `## For the human
 reviewers` and `## Source issues`, each only when it has something, then one collapsed block
 (`<details><summary>What was checked</summary>`: the sentence on the worker's gate, the state of the
 earlier findings, what could not be verified), then the marker. `## Verified sound` with its
-adversarial table, `Source independence:` and `Research link:` stay in the job's report on the board
-and are not posted.
+adversarial table, `Source independence:`, `Research link:` and a `Scope:` line that flags nothing stay
+in the job's report on the board and are not posted.
 
 `tauceti-roadmap reformat-reviews` rebuilds the comments posted before this layout, in place and
 without a model: for every open roadmap pull request (or those named with `--pr`), the latest AI review
 of each roadmap folder, when it is ours (posted by the operator running it, or by a `--login` given;
-the token must be allowed to edit it). It keeps the header lines, the findings, the questions for the
-human reviewers and the source issues word for word, composes the summary from the verdict, the
+the token must be allowed to edit it). It keeps the header lines, the warning on the scope, the
+findings, the questions for the human reviewers and the source issues word for word, composes the summary from the verdict, the
 findings' own titles and their counts by severity, folds the gate's sentence, `## Previous findings`,
 `## Not verifiable`, `## Deferred findings` and any paragraph under no heading into the collapsed
 block, and leaves out `## Verified sound`, the two provenance statements, the status sentence and the
@@ -2550,8 +2705,10 @@ tauceti-roadmap --conf $CONF board sync --yes      # targets → TARGET jobs; on
                                                    # PR labels;
                                                    # GATE jobs when humans await a reply (none while
                                                    # a round of that roadmap is open or waits for
-                                                   # references); of a roadmap's rounds waiting for
-                                                   # references, all but the newest superseded;
+                                                   # references); GATE jobs nobody holds whose PR is
+                                                   # merged or closed superseded; of a roadmap's
+                                                   # rounds waiting for references, all but the
+                                                   # newest superseded;
                                                    # the pinned "Review queue" issue;
                                                    # held PRs back to draft;
                                                    # with [prreview] enabled: a PRREVIEW job per
@@ -2624,6 +2781,27 @@ also keeps only the newest of a roadmap's open rounds parked for references: eac
 done, labelled `superseded` and closed with `Superseded by GATE-<Name>~k, which waits on the same
 references` (logged `GATE-<Name>~j: superseded by GATE-<Name>~k (waits on the same references)`;
 `; dry run: not written` without `--yes`). A round a worker took meanwhile is left alone.
+
+Before that, every `board sync` closes each open gate round that no worker holds (`available`, or
+parked for references: never one claimed, submitted or blocked) whose pull request reads closed, merged
+or not: it is set done, labelled `superseded` and closed with `#N was merged: nothing is left for this
+round to answer` (or `was closed`), logged `GATE-<Name>~k: superseded (#N was merged)` (`; dry run: not
+written` without `--yes`); a round a worker took meanwhile is left alone. A pull request the listing of
+open roadmap pull requests shows is open and is not read again (one listing a run, made only when such
+a round exists, the listing the "pull requests" step reads too; when the listing fails, the step is
+skipped and closes nothing). Each other one is read once a
+run: a read that fails or says open leaves its rounds as they are, since being absent from the listing
+does not make a pull request closed. A parked round is never claimed, so without this pass it would
+wait for ever, and hold back every later round of its roadmap. A round parked for references on an open
+pull request that has nothing left to answer stays parked: it waits for the references to be answered
+or waived, and the worker that then claims it closes it as `moot` when something has happened on the
+pull request since it was filed (see "Running a fleet"). A round closed as superseded, by a worker or by
+the board, holds back no later round and counts as a round: when a review of its pull request waits
+(on a reopened pull request too; a reopening alone files nothing), the next `board sync` files a round
+numbered after it; nothing is done by hand. One
+set done whose issue could not be closed is closed by the next `board sync` (logged `GATE-<Name>~k:
+closed (set done by an earlier run that could not close it)`), without a comment of its own: a round
+whose closing comment was the refused write shows no reason on its issue.
 
 **Requests a gate round cannot carry out (`operator`).** A gate round commits only inside its
 roadmap's folder. Its report heads every section `## H01 (<login>) — <disposition>` and settles each
@@ -2718,11 +2896,10 @@ gate round of its own. `board sync` also closes the round once its pull request 
 (merged or closed: `… done (#N is closed)`); a read that fails or answers anything else leaves it.
 When the issue cannot be closed, the round is left done on an open issue (logged `GATE-<Name>~k: set
 done, not closed (…)`) and a later `board sync` closes it (`… closed (set done by an earlier run
-that could not close it)`). The operator may close the issue by hand at any time. Do not move the
-job back to `state:available`: its comment no longer waits for a round, so a worker's attempt stops
-before its agent (`#N: no unanswered review`, released as a setup failure, not counted), and
-meanwhile the job, open and not blocked, holds back every later gate round of its roadmap until a
-person closes it.
+that could not close it)`). The operator may close the issue by hand at any time. Moving the job
+back to `state:available` does not run it again: its comment no longer waits for a round, so the
+worker that claims it stops before its agent and closes it as `moot` (`#N: no unanswered review is
+left`), unless another review waits by then, which the round answers.
 
 No gate round is filed for a pull request that revises a completed roadmap in place: one whose head
 holds `<completed_dir>/<Name>/README.md` and no `<active_dir>/<Name>/` (logged `#N: gate round not
@@ -3135,7 +3312,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`; removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space"); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |
@@ -3261,7 +3438,9 @@ reach) is not built yet.
   On a pull request of the pool, another pool member's comment in their own words is a review. A
   note that only says what was done to the branch must open with one of `[replies]
   housekeeping_prefixes` (`Merged main into this branch`, `Housekeeping at <sha7>`, …): it is then
-  neither a review nor a reply, and the labels stay as they are.
+  neither a review nor a reply, and the labels stay as they are. A comment under a login of `[roadmap]
+  review_bot_logins` (the review identity, see "Running a fleet") is read as such a pool member's on
+  every pull request, the pool's and others', and is never a word of the author's side.
   A comment of the author's side (the author's, or another answerer's in reply form) that opens with
   an attribution line, a first line that only says who or what wrote it, is read from the text after
   that line: a review marker in the line (`*🤖 Written by Claude (Opus 5.5)*`) does not make it a
@@ -3314,6 +3493,10 @@ reach) is not built yet.
   request feeds the agents' search and the citation resolver only.
 * A job parked for references is run again from the start once answered; its earlier partial work
   stays only in that worker's job folder (`unsubmitted/`).
+* A red-team pass or red-team fix on a roadmap pull request closed without a merge is not closed: each
+  worker process that claims it releases it as `setup-failed` (`pull request #N is not an open roadmap
+  pull request`), and it runs again if the pull request is reopened. Close its issue by hand once the
+  pull request is abandoned.
 * A `local:` requirement is recorded on the answered job only: a later job of the roadmap (its
   review, say) that needs the text runs on any worker and lists the text as unavailable when its
   operator does not hold it.
