@@ -453,6 +453,14 @@ TEMP_ROOTS = re.compile(board.TEMP_ROOT)
 OVERLAP_LINE = re.compile(r"(?m)^[\s>*_-]*Overlap check\**\s*:")      # the line a review closes its overlap audit with
 SOURCE_LINE = re.compile(r"(?m)^[\s>*_-]*Source independence\**\s*:")  # ... and its check of wording and arrangement
 RESEARCH_LINE = re.compile(r"(?m)^[\s>*_-]*Research link\**\s*:")      # ... and how the roadmap connects to research
+# What a report's `Scope:` line holds (`Lane.provenance_problems`), said to a report that lacks it.
+SCOPE_FORMS = (": every report states, beside `Research link:` and not as a bullet of `## For the human reviewers`, "
+               "whether the roadmap is mainstream mathematics, in one of two forms: `Scope: mainstream mathematics — "
+               "<the refereed sources that state the headline targets, each with its journal (volume, year) or "
+               "publisher and year as verified>` or `Scope: POSSIBLY OUT OF SCOPE — <which test fails, the field or "
+               "published mathematics, with the evidence: the field of the headline targets; each headline source "
+               "with its venue, or \"no refereed source found\" with what was searched>` (the section on copyright, "
+               "licences and scope)")
 
 
 def scrub_paths(text: str, state: Path, home: Path) -> str:
@@ -992,9 +1000,12 @@ class Lane:
 
     def provenance_problems(self, ws: Workspace, report: str, *, line: bool) -> list[str]:
         """What a report lacks when its brief asked for the check of copyright, licences and scope: the
-        `## For the human reviewers` section (with `- none` when nothing is flagged) and, when `line`
-        (an acceptance, a red-team pass), the `Source independence:` line and, in a round whose brief
-        asks for it, the `Research link:` line. A round briefed before the check existed owes none."""
+        `## For the human reviewers` section (with `- none` when nothing is flagged); when `line` (an
+        acceptance, a red-team pass), the `Source independence:` line and, in a round whose brief asks for
+        it, the `Research link:` line; and, whatever the verdict, in a round whose brief asks for it, the
+        `Scope:` line in one of its two forms (`prreviews.scope_statement`, `prreviews.scope_form`): the
+        line flags a roadmap that is possibly out of scope, whether or not the review asks for changes. A
+        round briefed before a check or a line existed owes none."""
         briefs = [p.read_text(encoding="utf-8", errors="replace") for p in ws.job_dir.glob("brief*.md")]
         if not any("`Source independence:`" in b for b in briefs):
             return []
@@ -1007,6 +1018,11 @@ class Lane:
             problems.append("report: no `Research link:` line: it says in at most 60 words which published results or "
                             "lines of current research the roadmap's headline targets serve, or `none found` (the "
                             "section on copyright, licences and scope)")
+        if any("`Scope:`" in b for b in briefs):
+            scope = prreviews.scope_statement(report)
+            if scope is None or not prreviews.scope_form(scope[1]):
+                problems.append(("report: no `Scope:` line" if scope is None else
+                                 "report: the `Scope:` line is in neither of its two forms") + SCOPE_FORMS)
         if prreviews.human_flags(report) is None:
             problems.append(f"report: no `## {prreviews.HUMAN_SECTION}` section with its bullets: one for each question "
                             "a human decides (the scope, a licence), or `- none`")
