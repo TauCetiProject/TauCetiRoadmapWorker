@@ -25,6 +25,7 @@ from .design import manifest_problems
 from .package import build_tauceti_imports
 
 SAMPLE_SIZE = 15
+STATUSES = ("accepted", "needs_changes", "rejected")      # a review's verdicts (a pull-request review has one more)
 
 
 def sample_items(readme: str) -> list[str]:
@@ -43,19 +44,20 @@ def seeded_sample(items: list[str], k: int, seed: str) -> list[str]:
 
 
 def verdict_problems(data: dict, job_id: str, declared: set[str] | None = None, subject: str = "design",
-                     adding: bool = False) -> list[str]:
+                     adding: bool = False, statuses: tuple[str, ...] = STATUSES) -> list[str]:
     """`subject`: a package acceptance lists no finding at all (the same rule as the pull-request
     review: a repair, whatever its priority, is requested with `needs_changes` and applied by a fix
     round before the package is ported; under `[board] settle_minor` the intake records the
     acceptance itself once the repair of a review with P3 findings only is in, `boardpr.accept_settled`);
     a design acceptance may carry non-blocking notes. `adding` (`[roadmap] supplier_gaps = "add"`): no
-    acceptance is conditional on gaps, so a verdict that names any is refused."""
+    acceptance is conditional on gaps, so a verdict that names any is refused. `statuses`: the verdicts
+    the review may give (a pull-request review's include `scope_check`)."""
     review = data.get("review") if isinstance(data, dict) else None
     if not isinstance(review, dict):
         return ["verdict file: no review object"]
     problems = []
-    if review.get("status") not in ("accepted", "needs_changes", "rejected"):
-        problems.append("verdict file: status must be accepted, needs_changes or rejected")
+    if review.get("status") not in statuses:
+        problems.append(f"verdict file: status must be {', '.join(statuses[:-1])} or {statuses[-1]}")
     if review.get("reviewer") != f"independent-review-{job_id}":
         problems.append(f"verdict file: reviewer must be independent-review-{job_id}")
     if review.get("status") == "accepted" and int(review.get("blocking") or 0) > 0:

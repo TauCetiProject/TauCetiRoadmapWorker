@@ -65,10 +65,12 @@ from . import (
     summary,
 )
 from .board import Job, Outcome
-from .config import STAMP, adds_to_suppliers, ignored_logins, stamped
-from .gh import GHError, GHHalt, GHRateLimited, transient
+from .config import STAMP, adds_to_suppliers, ignored_logins, review_identities, stamped
+from .gh import GHError, GHHalt, GHRateLimited, pr_writer, transient
 from .lanes.base import open_roadmap_prs, pr_answerers, sibling_readmes
+from .lanes.errata import pr_state
 from .lanes.port import pr_number_from_report
+from .lanes.prreview import scope_label_events
 from .lanes.report import report_problems, section, verdict_of
 from .lanes.pr import events_from_api
 from .lanes.target import parse_triage
@@ -1914,7 +1916,8 @@ def open_feedback(cfg, owner: str, events: list[replies.Event]) -> tuple[list[re
     r = cfg.replies
     return replies.open_feedback(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
                                  ignored_logins(cfg), maintainers=set(r.maintainer_logins),
-                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                 maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                 identities=review_identities(cfg))
 
 
 def operator_only(cfg, owner: str, events: list[replies.Event]) -> str:
@@ -1933,7 +1936,8 @@ def settle_operator_rounds(ctx, rounds: list[Job], still: dict[int, set[str]], u
     or its pull request reads `closed` (read once; a read that fails or answers anything else, an open pull
     request this run did not list included, leaves it as it is). The state is written only while the round
     is still blocked. A close that fails leaves the round done on an open issue (logged `set done, not
-    closed`); such rounds (`unclosed`: done, open, with `operator_comments`) are closed by the next runs.
+    closed`); such rounds (`unclosed`: done, open, with `operator_comments`, and those a close as
+    `superseded` left open, by `supersede` or a worker's `close_moot`) are closed by the next runs.
     One line per round."""
     out = []
     for job in rounds:
@@ -1975,6 +1979,40 @@ def close_issue(ctx, job: Job) -> str:
 def round_key(job: Job) -> tuple[int, int]:
     """A job's place among the rounds of its roadmap: its round, then its issue."""
     return board.parse_job_id(job.id).round, job.number or 0
+
+
+GATE_UNTAKEN = ("available", "needs-references")     # an open gate round no worker holds and no human parked
+
+
+def supersede_closed_pr_gates(ctx, yes: bool = False) -> list[str]:
+    """`board sync`: an open gate round nobody holds (`GATE_UNTAKEN`: never one claimed, submitted or
+    blocked) whose pull request reads closed, merged or not, is closed as superseded (`supersede`, only
+    while it is still in that state): it has nothing left to answer, a round parked for references is
+    never claimed (so a worker never finds it moot), and while it stays open no later gate round of its
+    roadmap is filed (`sync_pull_requests`). A pull request `open_roadmap_prs` lists (one listing, made
+    only when such a round exists, as the "pull requests" step reads it; a listing that fails stops the
+    pass) is open and costs nothing more; one missing
+    from it is not therefore closed: each is read once (`pr_state`), and a read that fails or says open
+    leaves its rounds. When it reopens, a review that still waits gets a round at the next `board sync`.
+    Written with `yes` only; one line per round."""
+    untaken = [j for j in sorted(ctx.board.kind_jobs("gate", "open"), key=round_key)
+               if j.state in GATE_UNTAKEN and review_pr(j)]
+    if not untaken:
+        return []
+    states: dict[int, str] = {p["pr"]: "open" for p in open_roadmap_prs(ctx)}
+    out = []
+    for job in untaken:
+        pr = review_pr(job)
+        if pr not in states:
+            states[pr] = pr_state(ctx, pr)
+        if states[pr] == "open":
+            continue
+        if not yes:
+            out.append(f"{job.id}: superseded (#{pr} was {states[pr]}; dry run: not written)")
+        elif supersede(ctx, job, f"#{pr} was {states[pr]}: nothing is left for this round to answer",
+                       expect=job.state, closing="This round is no longer needed"):
+            out.append(f"{job.id}: superseded (#{pr} was {states[pr]})")
+    return out
 
 
 def supersede_waiting_gates(ctx, yes: bool = False) -> list[str]:
@@ -2046,14 +2084,15 @@ def errors_hold(cfg, owner: str, events: list[replies.Event]) -> str:
     the review is answered, whoever wrote it. Every writer of the label asks this one function, with the
     same events: `sync_pull_requests` takes the label off, `sync_pr_reviews` takes it off and does not
     put it back, and the review lane does not add it (`PRReviewLane.update_label`), so no two of them
-    undo each other. Once the review is answered (a reply in reply form, or a fix and its reply; on a
-    pull request of an author outside the pool, the author's own later comment in any words), the
-    label follows the AI reviews again: an accepted head that did not move gets it back at the next
-    sync, with no new review."""
+    undo each other. Once the review is answered (a reply in reply form, a fix and its reply, or a reply
+    that addresses the reviewer as `@login`; on a pull request of an author outside the pool, the
+    author's own later comment in any words), the label follows the AI reviews again: an accepted head
+    that did not move gets it back at the next sync, with no new review."""
     r = cfg.replies
     found = replies.unanswered_errors(events, pr_answerers(cfg, owner), r.review_markers, r.housekeeping_prefixes,
                                       r.error_cues, ignore=ignored_logins(cfg), maintainers=set(r.maintainer_logins),
-                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                      identities=review_identities(cfg))
     if not found:
         return ""
     first, why = found[0]
@@ -2074,7 +2113,8 @@ def sync_pull_requests(ctx) -> list[str]:
     """The awaiting-author / awaiting-review labels of every open roadmap pull request the workers
     manage (`open_roadmap_prs`), a GATE job when a review waits for a reply (none while a pool
     review repairs it: `repairing_review`; none for a completed roadmap revised in place:
-    `revises_completed`; none for requests a round left to the operator alone: `operator_only`, and the
+    `revises_completed`; none while the pull request carries `[prreview] scope_label`, whose scope a
+    maintainer decides first; none for requests a round left to the operator alone: `operator_only`, and the
     round blocked for them holds back no later one: `waits_on_operator`, and is closed once nothing it left
     waits: `settle_operator_rounds`), and held pull requests back to draft. With `[prreview] enabled`, the
     acceptance label (`[prreview] label`) and the approval label come off a pull request on which a
@@ -2087,23 +2127,24 @@ def sync_pull_requests(ctx) -> list[str]:
     repo = cfg.repositories.content
     r = cfg.replies
     jobs = ctx.board.all_jobs()
-    held = set()
     try:
-        held = set((ctx.state / "hold-draft.txt").read_text(encoding="utf-8").split())
+        listed = (ctx.state / "hold-draft.txt").read_text(encoding="utf-8").split()
     except OSError:
-        pass
+        listed = []
+    drafts = {int(x) for x in listed if x.isdigit()}      # the pull requests held as drafts, by number
     prs = open_roadmap_prs(ctx)
     reader = prbatch.PullReader(ctx.gh, repo, [p["pr"] for p in prs], cfg.board.graphql_batch)
     operator_rounds = [j for j in jobs if j.kind == "gate" and j.under_way(("blocked",)) and waits_on_operator(j)]
-    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",)) and j.inputs.get("operator_comments")]
+    unclosed = [j for j in jobs if j.kind == "gate" and j.under_way(("done",))
+                and (j.inputs.get("operator_comments") or board.SUPERSEDED_LABEL in j.labels)]
     still: dict[int, set[str]] = {}       # pull request -> refs still left to the operator, where a round waits on them
     for p in prs:
         number = p["pr"]
         pulled = reader.get(number)
         data = pulled.pull
-        if str(number) in held and not data.get("draft"):
+        if int(number) in drafts and not data.get("draft"):
             try:
-                ctx.gh.cli_write("pr", "ready", str(number), "--undo", "-R", repo)
+                pr_writer(ctx).cli_write("pr", "ready", str(number), "--undo", "-R", repo)
                 out.append(f"#{number}: held, converted back to draft")
             except GHError as exc:
                 out.append(f"#{number}: held, but not converted back to draft ({exc})")
@@ -2114,7 +2155,8 @@ def sync_pull_requests(ctx) -> list[str]:
                                           housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
                                           ignore=ignored_logins(cfg), awaiting_author=r.awaiting_author,
                                           awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
-                                          maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"])
+                                          maintainer_prefix=r.maintainer_review_prefix, owner=p["owner"],
+                                          identities=review_identities(cfg))
         have = {label["name"] for label in data.get("labels", [])}
         if number in cfg.prreview.handed_over_prs:
             # An operator handed it to the maintainers (`[prreview] handed_over_prs`): the approval label
@@ -2122,7 +2164,8 @@ def sync_pull_requests(ctx) -> list[str]:
             # author comes off, no reply label is written and no gate round is filed.
             try:
                 if r.awaiting_author in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(r.awaiting_author, safe='')}")
             except GHError as exc:
                 out.append(f"#{number}: labels on {repo} not changed ({exc})")
             out.append(f"#{number} {p['name']}: handed over by an operator (prreview.handed_over_prs)")
@@ -2132,19 +2175,20 @@ def sync_pull_requests(ctx) -> list[str]:
             # (`deplabels`, which keeps that label, would take it off only at its next run)
             drop = [*drop, cfg.prreview.approval_label]
         accept = cfg.prreview.label if cfg.prreview.enabled else ""
-        held = errors_hold(cfg, p["owner"], events) if accept and accept in have else ""
-        if held:
+        scope = cfg.prreview.scope_label
+        hold = errors_hold(cfg, p["owner"], events) if accept and accept in have else ""
+        if hold:
             # a review points out errors: the acceptance label is off until it is answered
             # (`sync_pr_reviews` puts it back then), and with it the approval label
             drop = [*drop, *(x for x in (accept, cfg.prreview.approval_label) if x and x not in drop)]
         try:   # a token of the board alone (its workflow's) cannot write to the roadmap repository
             if want and want not in have:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [want]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [want]})
             for label in drop:
                 if label in have:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label, safe='')}")
-            if held:
-                out.append(f"#{number}: {accept} removed ({held})")
+                    pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(label, safe='')}")
+            if hold:
+                out.append(f"#{number}: {accept} removed ({hold})")
         except GHError as exc:
             out.append(f"#{number}: labels on {repo} not changed ({exc})")
         if want == r.awaiting_author:
@@ -2168,6 +2212,10 @@ def sync_pull_requests(ctx) -> list[str]:
                 out.append(f"#{number}: gate round not filed: {waiting.id} is waiting for references")
             elif repairing is not None:
                 out.append(f"#{number}: gate round deferred: review {repairing.id} is repairing")
+            elif not open_round and scope and scope in have:
+                # the scope gate: no repair while a maintainer decides whether the roadmap belongs in the project
+                out.append(f"#{number}: gate round not filed: it carries {scope} (a maintainer decides its scope "
+                           "first)")
             elif not open_round and revises_completed(ctx, p):
                 out.append(f"#{number}: gate round not filed: {p['name']} is a completed roadmap revised in place "
                            "(answered by hand)")
@@ -2591,15 +2639,17 @@ def head_worker(comments: list[dict], head: str) -> str:
 
 
 def supersede(ctx, job: Job, note: str, expect: str = "available",
-              closing: str = "This review is no longer needed") -> bool:
+              closing: str = "This review is no longer needed", by: str = "the board") -> bool:
     """Close a job nobody has taken (still in state `expect`) as done, its issue labelled `superseded`
-    with `note` and `closing`: it stays a job of the board (its round and head count), and is never
+    with `note` and `closing`, signed `by` (a worker closing its own claimed job that has nothing left to
+    do: `worker.close_moot`): it stays a job of the board (its round and head count), and is never
     taken. False when a worker took it meanwhile (it is left to finish). The label goes on in the same
     write as `state:done`, so a job whose issue could not be closed after it is known by them
-    (`sync_pr_reviews` closes such a review round on a later pass)."""
+    (`sync_pr_reviews` closes such a review round on a later pass, `settle_operator_rounds` such a gate
+    round)."""
     if not ctx.board.set_state(job, "done", expect=expect, labels=(board.SUPERSEDED_LABEL,)):
         return False
-    ctx.board.close(job, f"{note}. {closing}; closed by the board.", board.SUPERSEDED_LABEL)
+    ctx.board.close(job, f"{note}. {closing}; closed by {by}.", board.SUPERSEDED_LABEL)
     return True
 
 
@@ -2719,15 +2769,17 @@ def settled_lines(ctx, folders, jobs: list[Job], head: str, p, texts) -> int | N
 def chore_accepted(ctx, repo: str, number: int, head: str, why: str, p, threads: dict,
                    batch: int) -> tuple[bool, str]:
     """(whether a chore review accepts `head`, '' or why not): the latest comment on the pull request
-    whose chore record (`replies.chore_record`) names `head`, by a pool member or a
-    `[review] comment_reviewers` login, with status `accepted`. A chore gets no folder review
-    (`why` says so); its AI review is of the whole change and is posted by the operator who ran it."""
+    whose chore record (`replies.chore_record`) names `head`, by a pool member, a review identity
+    (`[roadmap] review_bot_logins`) or a `[review] comment_reviewers` login, with status `accepted`. A
+    chore gets no folder review (`why` says so); its AI review is of the whole change and is posted by the
+    operator who ran it."""
     if number not in threads:
         try:
             threads[number] = prbatch.PullReader(ctx.gh, repo, [number], batch).comments(number)
         except GHError:
             threads[number] = None
     trusted = {str(x).lower() for x in list(ctx.cfg.roadmap.pool) + list(ctx.cfg.review.comment_reviewers)}
+    trusted |= review_identities(ctx.cfg)
     for c in reversed(threads.get(number) or []):
         record = replies.chore_record(c.get("body") or "")
         if not record or record.get("head") != head:
@@ -3002,10 +3054,11 @@ def layout_note(source: str, head: str, folders, kind: str = "order", tags: bool
 
 
 def layout_trusted(cfg) -> set[str]:
-    """The logins whose layout records count for an overview pass: the pool, the maintainers and the
-    listed comment reviewers (lower case)."""
+    """The logins whose layout records count for an overview pass (and whose records keep an aggregate's
+    acceptance, `aggregate_recorded`): the pool, the review identities the workers write under
+    (`[roadmap] review_bot_logins`), the maintainers and the listed comment reviewers (lower case)."""
     return {str(x).lower() for x in (*cfg.roadmap.pool, *cfg.replies.maintainer_logins,
-                                     *cfg.review.comment_reviewers) if x}
+                                     *cfg.review.comment_reviewers) if x} | review_identities(cfg)
 
 
 def overview_recorded(ctx, repo: str, number: int, head: str, threads: dict, batch: int) -> bool | None:
@@ -3060,8 +3113,8 @@ def note_layout(ctx, repo: str, number: int, source: str, head: str, folders, th
     if any((layout_record(c.get("body") or "") or {}).get("head") == head for c in threads[number]):
         return ""
     try:
-        ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": layout_note(source, head, folders,
-                                                                                          kind, tags)})
+        pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments",
+                             {"body": layout_note(source, head, folders, kind, tags)})
     except GHError as exc:
         return f"#{number}: layout note not posted ({str(exc).splitlines()[0][:160]})"
     what = ("only changes the section tags of the README of" if kind == "tags"
@@ -3428,7 +3481,8 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
 
 
 def review_pr(job: Job) -> int:
-    """The pull request a PRREVIEW job reviews (its `pr` input), 0 when it names none."""
+    """The pull request a PRREVIEW job reviews, or a gate round answers (its `pr` input), 0 when it names
+    none."""
     try:
         return int(job.inputs.get("pr") or 0)
     except (TypeError, ValueError):
@@ -3605,6 +3659,18 @@ def sync_pr_reviews(ctx, only: int = 0, lock=None, out: list[str] | None = None,
       it except the author (`PRReviewLane.eligible`). The count is the step's own: a step a full pass
       does for a run that asked (below) stands for that run, which would file up to `per_run` if it did
       the step itself, so its rounds count against neither the pass's `per_run` nor another's.
+    * The scope gate, on exactly when `[prreview] scope_label` is set: a pull request that carries that
+      label, however it got there (a review that stopped at the scope check, a maintainer, an operator), is
+      filed no review round and no check of its text, its rounds nobody took are closed as superseded
+      (those an operator files aside: `operator_check`, `operator_prs`), and `[prreview] label` is off it,
+      an acceptance carried or not; rounds under way finish, and their acceptance does not put the label on
+      (`PRReviewLane.update_label`). Once a maintainer has taken the label off (the pull request does not
+      carry it, and its timeline has an `unlabeled` event of it: `decided`, one read per pull request and
+      run, made only for one a round is about to be filed for), its rounds are filed as usual, each with
+      `scope_decided`, whose brief tells the review not to stop at the check, and a folder whose latest
+      review of the head stopped at the scope check, or whose rounds of the head were all closed while the
+      label was on, gets a full review. A run reads the label with the head (`unmoved`): one added or taken
+      off since the listing leaves the pull request to the next run.
     A label the token cannot change (a hosted board run's token may not write to the content
     repository) is reported, not raised.
 
@@ -3900,10 +3966,42 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                                              lambda: overview_recorded(ctx, repo, number, head, threads, batch))
         return kept[number]
 
+    def scoped(entry: dict) -> bool:
+        """Whether #N (`entry`, as the listing gives its labels) carries `[prreview] scope_label`: a maintainer
+        decides its scope first, and no review work is done for it meanwhile (the scope gate, above)."""
+        return bool(p.scope_label) and p.scope_label in entry.get("labels", [])
+
+    decisions: dict[int, bool | None] = {}
+
+    def decided(number: int) -> bool | None:
+        """Whether a maintainer decided the scope of #number, which does not carry the scope label: its
+        timeline has an `unlabeled` event of the label (`lanes.prreview.scope_label_events`; the worker never
+        takes it off). One read per pull request and run, made only for one a round is about to be filed for
+        or whose folder stopped at the scope check; None when GitHub did not answer (no round is filed for
+        it this run). False without the gate, and nothing is read."""
+        if not p.scope_label:
+            return False
+        if number not in decisions:
+            try:
+                decisions[number] = "unlabeled" in scope_label_events(ctx.gh, repo, number, p.scope_label)
+            except GHError as exc:
+                decisions[number] = None
+                out.append(f"#{number}: not filed this run (its timeline could not be read: "
+                           f"{str(exc).splitlines()[0][:160]})")
+        return decisions[number]
+
     def close_moved(entry: dict) -> None:
-        """Closes the rounds of #N nobody took that name a head it has left (the rule above)."""
+        """Closes the rounds of #N nobody took that name a head it has left (the rule above), and every round
+        of it nobody took while it carries the scope label, but for those an operator files (`operator_check`,
+        `operator_prs`)."""
         number, head = int(entry["pr"]), entry.get("head", "")
+        held = scoped(entry) and number not in p.operator_prs
         for job in [j for j in reviews if j.state == "available" and pr_of(j) == number]:
+            if held and not job.inputs.get("operator_check"):
+                note = f"Superseded: #{number} carries {p.scope_label}, and a maintainer decides its scope first"
+                if supersede(ctx, job, note):
+                    out.append(f"#{number}: {job.id} superseded (it carries {p.scope_label})")
+                continue
             if head == job.inputs.get("head"):
                 continue
             if board.prreview_folder(job) in tags_found.get(number, ()):
@@ -3976,10 +4074,11 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
 
     def unmoved(entry: dict) -> bool:
         """Whether a read of #N made under the lock after the listing finds it open, at the head of the
-        listing and with its review label as the listing gave it (`PullReader.current`: the node the
-        slice's batch read returned for it, whether or not it holds every review and comment; one REST
-        read when the batch returned none, as with `[board] graphql_batch` 0 or a query that failed). One
-        that moved, or that could not be read, is left to the next run."""
+        listing and with its review label and its scope label as the listing gave them
+        (`PullReader.current`: the node the slice's batch read returned for it, whether or not it holds
+        every review and comment; one REST read when the batch returned none, as with `[board]
+        graphql_batch` 0 or a query that failed). One that moved, or that could not be read, is left to
+        the next run."""
         number = int(entry["pr"])
         if not readers:
             readers.append(prbatch.PullReader(ctx.gh, repo, [number], batch))
@@ -3994,13 +4093,16 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             out.append(f"#{number}: left to the next run (it could not be read again: {failure})")
             return False
         head = str((pull.get("head") or {}).get("sha") or "")
-        labelled = p.label in {str(x.get("name") or "") for x in pull.get("labels") or []}
+        names = {str(x.get("name") or "") for x in pull.get("labels") or []}
+        labelled = p.label in names
         if pull.get("state") != "open":
             why = "it was closed"
         elif head != entry.get("head"):
             why = f"its head moved to {head[:7]}"
         elif p.label and labelled != (p.label in entry.get("labels", [])):
             why = f"{p.label} was {'added' if labelled else 'taken off'}"
+        elif p.scope_label and (p.scope_label in names) != scoped(entry):
+            why = f"{p.scope_label} was {'added' if p.scope_label in names else 'taken off'}"
         else:
             return True
         moved.add(number)
@@ -4105,11 +4207,12 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         write that fails is reported, and #N is undecided. Whether the label is off."""
         number = int(entry["pr"])
         try:
-            ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+            pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
             label_on[number] = False
             out.append(f"#{number}: {p.label} removed ({why})")
             if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                pr_writer(ctx).write("DELETE",
+                                     f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                 out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
         except GHError as exc:
             undecided.add(number)
@@ -4122,6 +4225,13 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         number, head, author = int(entry["pr"]), entry.get("head", ""), entry.get("author", "")
         labelled = p.label in entry.get("labels", [])
         label_on[number] = labelled
+        if scoped(entry):
+            # The scope gate: while a maintainer decides whether the roadmap belongs in the project, no
+            # acceptance stands, the reviews' or a carried one (a folder that stopped at the check was not
+            # reviewed), and the label comes off with the approval label.
+            if labelled:
+                label_off(entry, f"it carries {p.scope_label}")
+            return
         # (a pull request whose folders all changed in their section tags only is filed no round; its label
         # follows the rule of any head on its whole plan: an earlier head's acceptance carried to this one)
         folders, why = plans_all[number] if number in tags_whole else plans[number]
@@ -4138,11 +4248,12 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             # whatever the reviews say; they go on as usual below. A review that points out errors keeps
             # it off until the review is answered, in the same way.
             try:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed ({asked or errors})")
                 labelled = label_on[number] = False
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             except GHError as exc:
                 unlabelled.append(str(exc).splitlines()[0][:160])
@@ -4282,7 +4393,7 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                     out.append(f"#{number}: {p.label} not added ("
                                + (errors or "its reviews and comments could not be read") + ")")
             elif accepted and not labelled:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
                 out.append(f"#{number}: {p.label} added ("
                            + (carried_note if carried_note
                               else f"the roadmap folders at {head[:7]} are those of {unchanged[number][:7]}"
@@ -4297,13 +4408,14 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                               + (f"all {len(folders)} roadmap folders" if len(folders) > 1 else "it")) + ")")
                 label_on[number] = True
             elif labelled and not accepted:
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 label_on[number] = False
                 out.append(f"#{number}: {p.label} removed ({reason})")
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
                     # no accepted head, so a human approval is not all it needs: `roadmaps
                     # dependency-labels`, which keeps this label, would take it off only at its next run
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
         except GHError as exc:
             undecided.add(number)
@@ -4339,11 +4451,16 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
     def file_round(number: int, entry: dict, folder: str, ours: list[Job], mine: list[Job], extra: dict,
                    dispute: bool = False, note: str = "", answered: str = "", final: bool = False) -> bool:
         """Create one PRREVIEW job of `folder` of pull request `number` at its current head; False when
-        it was not filed this run (its comments could not be read). `answered`: the review of this
-        folder whose answer at the unmoved head the round reads (a dispute or a text round); the worker
-        that answered it is the one that may not take the round (`answer_worker`), else the worker
-        that produced the head (`head_worker`)."""
+        it was not filed this run (its comments or, under the scope gate, its timeline could not be read).
+        `answered`: the review of this folder whose answer at the unmoved head the round reads (a dispute
+        or a text round); the worker that answered it is the one that may not take the round
+        (`answer_worker`), else the worker that produced the head (`head_worker`). Under the scope gate a
+        round of a pull request whose scope a maintainer decided (`decided`) says so (`scope_decided`): its
+        brief tells the review not to stop at the scope check."""
         nonlocal made
+        known = decided(number)
+        if known is None:
+            return False
         head, author = entry.get("head", ""), entry.get("author", "")
         leaf = folder.rsplit("/", 1)[-1]
         inputs = {"pr": number, "head": head, "owner": author, "name": leaf, "folder": folder}
@@ -4367,6 +4484,8 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             unread = set(on_now) - (supplier_records(ctx, [before], texts).get(before.id, set()) if before else set())
             if inputs["rereview"] and (unread or extra.get("supplier_check")):
                 inputs["supplier_check"] = sorted(unread | set(extra.get("supplier_check") or []))
+        if known:
+            inputs["scope_decided"] = True
         # A pass before the final review, or the final review after the passes: a full review on the
         # review models, whatever the passes changed (`review_stage`; `final`: a pass left this head).
         passes = [j for j in ours if j.inputs.get("pre") and board.SUPERSEDED_LABEL not in j.labels]
@@ -4416,11 +4535,11 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         """The roadmap folders `file_for` may file rounds for, by its conditions on the pull request (the
         order of the pass, `pass_order`): none for a chore, a pull request whose folders changed in their
         tags only, an author `[prreview] authors` and `skip_authors` leave out, a human approval, one of
-        `operator_prs`, or one a gate round of which is open."""
+        `operator_prs`, one that carries the scope label (`scoped`), or one a gate round of which is open."""
         number = int(entry["pr"])
         folders, why = plans[number]
         if (why or number in tags_whole or not entry.get("head") or not author_reviewed(p, entry.get("author", ""))
-                or entry.get("approved") or number in p.operator_prs
+                or entry.get("approved") or number in p.operator_prs or scoped(entry)
                 or any(pr_of(g) == number and g.state in OPEN_ROUND for g in gate_rounds)):
             return {}
         return folders
@@ -4442,6 +4561,10 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         if number in tags_part:
             out.append(f"#{number}: not reviewed (tags only): " + ", ".join(tags_part[number]))
         if not folders or not author_reviewed(p, author) or not head:
+            return
+        if scoped(entry):
+            # The scope gate: no review round, no check of the text, while a maintainer decides the scope.
+            out.append(f"#{number}: no round filed: it carries {p.scope_label} (a maintainer decides its scope first)")
             return
         if entry.get("approved"):
             # A human has approved this head. A round that ends in a repair pushes to the branch, and
@@ -4490,6 +4613,26 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
             # ... and so does a pass that asked for nothing at an earlier head, when the folder holds the
             # files it read: the head moved in another folder (`passed_folders`).
             after_pass = after_pass or (not same and folder in passed_at(number, folders, mine, head))
+            if p.scope_label and same and not after_pass:
+                # The scope gate: a folder whose latest review of this head stopped at the scope check, or whose
+                # rounds of this head were all closed while the pull request carried the label, has not been
+                # reviewed. Once a maintainer has decided the scope (`decided`) it gets a full review; until then,
+                # nothing more (the label is not on it: its review could not write it).
+                verdict = latest_verdict(ctx, same, head, texts) if read_here else None
+                stopped = (verdict or {}).get("status") == prreviews.SCOPE_CHECK
+                closed = not read_here and all(board.SUPERSEDED_LABEL in j.labels for j in same)
+                if (stopped or closed) and decided(number):
+                    if made >= p.per_run:
+                        waiting += 1
+                    else:
+                        file_round(number, entry, folder, ours, mine, {"rereview": False},
+                                   note=" (a full review: a maintainer decided its scope)")
+                    continue
+                if stopped:
+                    if decided(number) is False:
+                        out.append(f"#{number}: no round filed for {folder}: its review of {head[:7]} stopped at the "
+                                   f"scope check, and no maintainer has taken {p.scope_label} off")
+                    continue
             if same and not after_pass:
                 # 2026-11-02: a review answered without moving the head (the reply's answered record names the
                 # reviewed head: a dispute) gets one more round, a full review by another worker; a head whose
@@ -4654,7 +4797,8 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
         if state and errors == "" and events is not None and any(
                 not oid or oid not in recorded.get(folder, ()) for folder, oid in mine.items()) and all(mine.values()):
             try:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/comments", {"body": aggregate_note(head, mine)})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/comments",
+                                     {"body": aggregate_note(head, mine)})
                 out.append(f"#{number}: acceptance recorded for {len(mine)} roadmap folder"
                            f"{'s' if len(mine) != 1 else ''} at {head[:7]} (aggregate)")
             except GHError as exc:
@@ -4664,13 +4808,14 @@ def _pr_reviews(ctx, out: list[str], only: int, lock, known: list[Job] | None = 
                 out.append(f"#{number}: {p.label} not checked (aggregate: "
                            + (note if state is None else "its reviews and comments could not be read") + ")")
             elif state and not errors and not labelled:
-                ctx.gh.write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
+                pr_writer(ctx).write("POST", f"repos/{repo}/issues/{number}/labels", {"labels": [p.label]})
                 out.append(f"#{number}: {p.label} added (aggregate: {note})")
             elif labelled and (not state or errors):
-                ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
+                pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.label, safe='')}")
                 out.append(f"#{number}: {p.label} removed (aggregate: {errors or note})")
                 if p.approval_label and p.approval_label in entry.get("labels", []) and number not in p.handed_over_prs:
-                    ctx.gh.write("DELETE", f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
+                    pr_writer(ctx).write("DELETE",
+                                         f"repos/{repo}/issues/{number}/labels/{quote(p.approval_label, safe='')}")
                     out.append(f"#{number}: {p.approval_label} removed ({p.label} is off)")
             elif state and errors:
                 out.append(f"#{number}: {p.label} not added (aggregate: {errors})")

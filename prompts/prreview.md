@@ -74,6 +74,41 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
 
 ## The review, in this order
 
+0. **Scope and fit, first.** __SCOPE_GATE__Before any other step, check that this roadmap belongs in
+   the project, by the tests of the Scope bullet of the section on copyright, licences and scope
+   (below): the field, published mathematics, personal mathematics (the pull request's author is
+   `__OWNER__`), and importance and fit. State each with its evidence. When the pull request revises a
+   roadmap on its base branch (`__PR_TEXT__` says whether it does), the check is of what it adds: a new
+   section or target must be a statement that the roadmap's subject needs and that the literature the
+   roadmap cites, or other refereed literature, states; a lemma of the contributor's own devising
+   attached to an existing roadmap fails, however correct; corrections, repairs a review asked for,
+   and changes that add no target pass without more. When in doubt, the check fails: a maintainer's
+   look costs minutes, a wasted review costs hours, and its verdict reads as an endorsement. When the
+   check passes, write the `Scope:` line in its first form and go on with step 1. **When it fails,
+   stop there**, unless the first sentence of this step says otherwise: do no other step of this
+   review (no findings, no adversarial table, no small corrections, no format notes), set the verdict
+   to `scope_check`, and write the short report below, in exactly this form and nothing else:
+
+       # Review of __ROADMAP__ (pull request #__PR__ at __HEAD7__)
+       **Verdict:** scope check
+
+       Scope: POSSIBLY OUT OF SCOPE — <which test fails, with the evidence, at most 90 words>
+
+       <the evidence, at most 200 words in all: the field of the headline targets; each source that
+       carries a headline target or defines a central notion, with its venue as verified; the authors
+       and owners of the manuscripts and repositories it cites, against the pull request's author; the
+       theory or line of research the headline targets serve, with the refereed source that shows it,
+       or that you found none; how far its lowest rung is from what is formalised>
+
+       ## For the human reviewers
+
+       - <the one question a maintainer decides: whether the roadmap belongs in the project, and what
+         puts it in doubt>
+
+   A nested roadmap's report has its second line (`Folder: ...`, below) after the first, as every
+   report does. The verdict file says `"status": "scope_check"`, with `"findings": 0` and
+   `"blocking": 0`. The worker posts only that the roadmap was not reviewed, with the reason of the
+   `Scope:` line, and labels the pull request for a maintainer.
 1. **Principles.** A route-specific shortcut, a re-planned roadmap, an upward or cyclic supply,
    copied passages, a computational algorithm, sorry'd data or a `set_option` is a blocking finding.
 2. **Sources: a seeded sample.** Verify against the text, at its locator, every locator the README
@@ -144,17 +179,18 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    this step.
 9. **Copyright, licences and scope** (the section of that name below). The wording against the
    sources, the arrangement against the table of contents of the source cited most, and reuse: each
-   is a finding as that section says. Close with the line `Source independence:` and the line
-   `Research link:` (how the roadmap connects to research mathematics); an acceptance without either is
-   refused. What a human must decide (whether the subject is mainstream research
-   mathematics, a licence) is not a finding: it goes under `## For the human reviewers`, and a
-   report without that section is refused.
+   is a finding as that section says. Close with the line `Source independence:`, the line
+   `Research link:` (how the roadmap connects to research mathematics) and the line `Scope:` of
+   step 0 (mainstream mathematics, or possibly out of scope); an acceptance without the first two is
+   refused, and any report without the third. What a human must decide (whether the subject is
+   mainstream research mathematics, a licence) is not a finding: it goes under
+   `## For the human reviewers`, and a report without that section is refused.
 
 ## Deliverables
 
 - `__VERDICT_FILE__`:
 
-      {"review": {"status": "accepted" | "needs_changes" | "rejected", "reviewer": "independent-review-__JOB__",
+      {"review": {"status": "accepted" | "needs_changes" | "rejected" | "scope_check", "reviewer": "independent-review-__JOB__",
                   "head": "__HEAD__", "pr": __PR__, "folder": "__FOLDER_REL__", "date": "<YYYY-MM-DD>",
                   "findings": <number of findings>, "blocking": <number of P1 and P2 findings>,
                   "corrections": <number of small corrections>, "format_notes": <number of format notes>,
@@ -163,8 +199,10 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
   `accepted`: no finding, and the adversarial table with its values: this roadmap folder is ready
   for a human's final approval. Small corrections and format notes do not stop an acceptance.
   `needs_changes`: at least one finding (P1 or P2). `rejected`: edits cannot repair it (it re-plans
-  an existing roadmap, its scope is wrong).
-- `__REPORT__`, in this order:
+  an existing roadmap, its scope is wrong). `scope_check`: step 0 stopped the review, and the report
+  is the short one of that step.
+- `__REPORT__`, in this order (a review that step 0 stopped writes the short report of that step
+  instead):
   - first line `# Review of __ROADMAP__ (pull request #__PR__ at __HEAD7__)`__FOLDER_LINE__, then
     `**Verdict:** <accepted | needs changes | rejected>`;
   - `**Summary.**` two to four plain sentences: the verdict in words, the main findings (the
@@ -202,7 +240,10 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
   format notes, the questions for the author, the questions for the human reviewers and the source
   issues; what was checked (the automatic checks in a sentence, the earlier findings, what could not
   be verified, the checks set aside) goes into one collapsed block; the `## Verified sound` table and
-  the `Source independence:` and `Research link:` lines stay in the report on the board. Write
+  the `Source independence:`, `Research link:` and `Scope:` lines stay in the report on the board,
+  except that a `Scope:` line of the second form opens the comment, under its verdict, as a warning
+  that the roadmap is possibly out of scope. A review that step 0 stopped is posted as its verdict,
+  `NOT REVIEWED — SCOPE CHECK NEEDED`, and that warning alone. Write
   nothing else: do not describe the roadmap or restate what a passage says, do not list what you
   found correct passage by passage, do not explain your method, and do not praise. Brevity never
   drops a finding or a computed value: it drops the prose around them. The comment may not exceed

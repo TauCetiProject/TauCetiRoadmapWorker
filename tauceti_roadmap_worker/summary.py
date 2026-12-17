@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import agents, prompts
-from .gh import GHError
+from .gh import GHError, pr_writer
 
 MARK_OPEN, MARK_CLOSE = "<!-- roadmap-summary -->", "<!-- /roadmap-summary -->"
 BLOCK = re.compile(re.escape(MARK_OPEN) + r".*?" + re.escape(MARK_CLOSE), re.DOTALL)
@@ -401,7 +401,7 @@ def _refresh_one(ctx, n: int, *, agent: str, model: str, force: bool, missing: b
     new = apply(now, text)
     if new is None:
         return unreadable
-    ctx.gh.write("PATCH", f"repos/{repo}/pulls/{n}", {"body": new})
+    pr_writer(ctx).write("PATCH", f"repos/{repo}/pulls/{n}", {"body": new})
     (workdir / "record.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     return f"#{n} {names}: wrote {what} ({len(text.split())} words)"
 

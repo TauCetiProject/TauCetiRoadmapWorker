@@ -75,6 +75,7 @@ tauceti-roadmap --conf $CONF status                        # the board's jobs by
 tauceti-roadmap --conf $CONF usage --by lane               # the tokens this host's agent runs used
 tauceti-roadmap --conf $CONF roadmaps grep 'Poisson summation'   # search every open roadmap pull request
 tauceti-roadmap --conf $CONF roadmaps overlaps                    # shared roadmaps, cited ids a revision drops
+tauceti-roadmap --conf $CONF roadmaps stale-imports               # imports the library pins of each merge lack
 ```
 
 ## Where things live
@@ -152,7 +153,7 @@ available again once every key is answered.
 | `redteam` | independent passes on the draft pull request by different agents, each round followed by a fix |
 | `gate` | answer the human reviewers of the draft pull request: fix, push, reply finding by finding |
 | `errata` | read a roadmap's sources at the locators it cites and register their misprints, errors and gaps |
-| `prreview` | the AI review of one roadmap folder (nested ones included) of a pull request by any author: one comment with a verdict; the `ai-found-no-errors` label (put on by `board sync`) once every roadmap folder of the head is accepted and no review round or check of its text is still to come, and off while a review that points out errors waits for an answer; a human approves and merges |
+| `prreview` | the AI review of one roadmap folder (nested ones included) of a pull request by any author: one comment with a verdict; the `ai-found-no-errors` label (put on by `board sync`) once every roadmap folder of the head is accepted and no review round or check of its text is still to come, and off while a review that points out errors waits for an answer; `[prreview] scope_label` when the review flags the roadmap as possibly out of scope; with that label set, a review that fails the check of scope and fit stops there (`NOT REVIEWED — SCOPE CHECK NEEDED`) and nothing more is reviewed until a maintainer removes the label; a human approves and merges |
 | `report` | triage a roadmap report a Tau Ceti worker left in a library pull request merged on GitHub or Forgejo (filed by `board sync` with `[reports] enabled`): `confirmed` with the correction, `rejected`, or `needs-human`; a person answers anything but a rejection and closes the issue |
 
 ## Filing targets
@@ -196,7 +197,16 @@ Each remark says, in plain words, what is wrong, why it matters, how the reviewe
 smallest change; the worker's automatic checks are evidence the reviewer weighs, never findings by
 themselves, and a review names no check's label, worker file or job. The AI review of a pull request
 is posted with a short summary at the top, the remarks under their headings, and what was checked
-folded into one block; its evidence stays in the board's report.
+folded into one block; its evidence stays in the board's report. Every review also states whether the
+roadmap is mainstream mathematics (its `Scope:` line: a subject of mathematics, not of physics or
+another field, with headline targets that refereed journals or established publishers state, that are
+not the author's own, and that a named theory uses); one
+that flags it as possibly out of scope opens its comment, under the verdict, with a warning that a
+maintainer decides, and puts `[prreview] scope_label` on the pull request, which only a maintainer
+takes off. With that label set, a pull-request review checks scope and fit first and reviews nothing
+else of a roadmap that fails: its comment says `NOT REVIEWED — SCOPE CHECK NEEDED`, the label goes on,
+and no review work is done for the pull request until a maintainer removes the label (then the roadmap
+is reviewed in full) or closes it.
 
 ## Roadmap READMEs, and bringing open pull requests into line
 

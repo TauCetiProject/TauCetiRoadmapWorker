@@ -8,7 +8,7 @@ for a dead one; once the heartbeat loses it, the round writes nothing more to Gi
 run for the next attempt. The lease is released when the round ends, whatever the outcome (a
 submitted job is then held by its pull request, a parked one by its request). A round that stops
 before either puts the job back to `state:available`, unless the board has moved it on from this
-worker's claim meanwhile.
+worker's claim meanwhile; one whose job has nothing left to do (`moot`) closes it as superseded.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from .board import Job
 from .config import AGENTS, STAGE_ORDER
 from .gh import GHError, GHHalt, GHRateLimited
 from .lanes import Context, LaneResult, lane_for
-from .lanes.base import LIMIT_WORK_NOTED, LaneBlocked, pending_path
+from .lanes.base import LIMIT_WORK_NOTED, LaneBlocked, LaneDeferred, LaneMoot, clear_pending, pending_path
 
 MAX_ATTEMPTS = 3
 EX_HALTED = 78     # TauCetiWorker's code for a worker that GitHub's answers about the account stopped
@@ -466,7 +466,7 @@ def board_origins(ctx: Context, jobs: list[Job], now=time.time) -> dict[str, str
 def work_once(base: Context, only: tuple[str, ...] | None, job_id: str = "", order: list[str] | None = None,
               log=print, avoid: set[str] | None = None, paused: dict[str, dt.datetime] | None = None,
               noted: dict[str, dt.datetime] | None = None) -> LaneResult:
-    """One round. `avoid`: jobs this process already failed to set up (left alone, silently).
+    """One round. `avoid`: jobs this process already failed to set up or found moot (left alone, silently).
     `paused`: agent families out of quota, until when; their jobs are skipped, logged once per pause
     (`noted` keeps which pauses were logged). A worker that is the overflow for a kind (`work
     --overflow`, `held_back`) leaves the jobs of that kind that have not waited long enough, silently;
@@ -578,8 +578,14 @@ def run_job(ctx: Context, job: Job, lane, key: str, log=print, held: bool = True
         result.agent = result.agent or ctx.agent
     except NotAvailable as exc:
         result = LaneResult(job.id, "taken", str(exc))
+    except LaneDeferred as exc:
+        # As a job that was not eligible: released, no failure counted, and `eligible` leaves it from now on.
+        log(f"skip {job.id}: {exc}")
+        result = LaneResult(job.id, "skipped", str(exc))
     except LaneBlocked as exc:
         result = LaneResult(job.id, "blocked", str(exc))
+    except LaneMoot as exc:       # (a LaneError too: before the clause that releases every other one)
+        result = LaneResult(job.id, "moot", str(exc))
     except GHHalt as exc:
         result = LaneResult(job.id, "halted", str(exc))
     except GHRateLimited as exc:
@@ -612,7 +618,7 @@ _last_dispatch = [0.0]
 
 
 def request_board_run(ctx: Context, result: LaneResult, log=print, clock=time.monotonic) -> bool:
-    """After a round that submitted, parked, blocked or released a job, ask GitHub to run the board
+    """After a round that submitted, parked, blocked, closed or released a job, ask GitHub to run the board
     workflow now (`workflow_dispatch`), so the intake does not wait for an unreliable schedule. Off
     with `[board] dispatch = false`; failures are ignored (the schedule stays the fallback)."""
     cfg = ctx.cfg.board
@@ -635,8 +641,12 @@ def release(ctx: Context, job: Job, result: LaneResult, log=print) -> None:
     Either move is made only while the job is as this round left it, `claimed` by this worker
     (`claim_problem`, then its labels read again just before the write): a job another worker or the
     board has moved on since (taken over, submitted, done) is left as it is, so a stale round never
-    overwrites a newer state."""
+    overwrites a newer state. A round whose job has nothing left to do (`moot`) closes it instead
+    (`close_moot`)."""
     if ctx.dry_run:
+        return
+    if result.status == "moot":
+        close_moot(ctx, job, result, log)
         return
     if result.status == "blocked":
         state = "blocked"
@@ -655,6 +665,34 @@ def release(ctx: Context, job: Job, result: LaneResult, log=print) -> None:
         return  # no write access to the board: `board stale --release` frees the claim later
     if why:
         log(f"{job.id}: left as it is, not set to {state}: {why}")
+
+
+def close_moot(ctx: Context, job: Job, result: LaneResult, log=print) -> None:
+    """End a round whose job has nothing left to do (`LaneMoot`): the job is closed the way the board closes
+    a round nobody needs (`intake.supersede`: `state:done` with the `superseded` label, a comment saying
+    why, the issue closed), only while it is still `claimed` by this worker (`claim_problem`, then
+    `expect="claimed"`), and its kept run, if any, is forgotten. No failure is counted. A job moved on since
+    is left as it is. A board that refuses a write leaves the job as far as the writes went: still claimed
+    (the stale-claim release puts it back, and a later attempt finds it moot again), or done on an open
+    issue, which no listing of jobs to take shows (`board sync` closes a gate round's:
+    `intake.settle_operator_rounds`). `GHRateLimited` and `GHHalt` go on to the caller, as from `release`."""
+    from .intake import supersede      # here, as `job_bound` imports boardpr: none of the board's code at import
+    why = claim_problem(ctx, job)
+    detail = result.detail[:600]
+    try:
+        if not why and not supersede(ctx, job, detail[:1].upper() + detail[1:], expect="claimed",
+                                     closing="This job has nothing left to do", by=f"worker `{ctx.worker_id}`"):
+            why = "its issue is no longer `state:claimed`"
+    except GHError as exc:
+        why = f"the board refused a write ({str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__})"
+    finally:
+        # Never claimed again once its state is written, whatever stops the close after that (a refused
+        # write, or GitHub's limit or halt, which go on to the caller): a run kept for it has nothing to finish.
+        if job.state == "done":
+            clear_pending(ctx, job)
+    if why:
+        log(f"{job.id}: " + ("set done, not closed" if job.state == "done" else "left as it is, not closed")
+            + f": {why}")
 
 
 def claim_problem(ctx: Context, job: Job) -> str:
@@ -797,7 +835,7 @@ def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=p
     idle = idle_sleep or ctx.cfg.worker.idle_seconds
     parked: dict[str, float] = {}   # jobs this worker parked -> idle seconds left to watch for the answer
     quick = False                    # the next idle wait is short
-    avoid: set[str] = set()          # jobs this process failed to set up
+    avoid: set[str] = set()          # jobs this process failed to set up or found moot
     paused: dict[str, dt.datetime] = {}   # agent family -> end of its usage limit
     noted: dict[str, dt.datetime] = {}    # pauses already logged by work_once
     blind: dict[str, int] = {}            # agent family -> its limits in a row with no reset time and no work
@@ -849,7 +887,7 @@ def work_loop(ctx: Context, only, order_fn, idle_sleep: int | None = None, log=p
             parked[result.job] = PARKED_WATCH
         else:
             parked.pop(result.job, None)
-        if result.status == "setup-failed":
+        if result.status in ("setup-failed", "moot"):     # a moot job too, should its close not have gone through
             avoid.add(result.job)
         if result.status == "submitted":
             blind.pop(result.agent, None)

@@ -3,13 +3,13 @@ pull request, rebuilt in place in the posted layout (`prreviews.render_posted`),
 
 For every open pull request that adds or changes a roadmap folder (any author's), the command reads its
 comments, takes the AI review comments (`prreviews.read_posted`), and keeps the latest of each roadmap
-folder. When that comment is ours (posted by the operator running the command, or a login given with
-`--login`), it is rebuilt: the header lines as they are, a summary composed from the verdict, the
-findings' own titles and the counts, the findings, the questions for the human reviewers and the source
-issues word for word, and what was checked (the gate's sentence, the earlier findings, what could not
-be verified) in one collapsed block; `## Verified sound`, `Source independence:` and `Research link:`
-are left out. Old reviews have no small corrections or format notes: their findings, P3 ones included,
-stay findings.
+folder. When that comment is ours (posted by the operator running the command, a login given with
+`--login`, or, on a host that writes under one, a review identity of `[roadmap] review_bot_logins`), it
+is rebuilt: the header lines as they are, a summary composed from the verdict, the findings' own titles
+and the counts, the findings, the questions for the human reviewers and the source issues word for word,
+and what was checked (the gate's sentence, the earlier findings, what could not be verified) in one
+collapsed block; `## Verified sound`, `Source independence:` and `Research link:` are left out. Old
+reviews have no small corrections or format notes: their findings, P3 ones included, stay findings.
 
 Nothing the pipeline reads may change: the verdict, the reviewed head, the folder, the findings' ids,
 severities and titles, the marker, the questions for the human reviewers and the source issues
@@ -29,8 +29,8 @@ from __future__ import annotations
 import time
 
 from . import openroadmaps, prbatch, prreviews, replies
-from .config import ignored_logins
-from .gh import GHError, GHHalt, GHRateLimited
+from .config import ignored_logins, review_identities
+from .gh import GHError, GHHalt, GHRateLimited, pr_writer
 from .lanes.base import pr_answerers
 
 UNDER_WAY = ("claimed", "submitted")
@@ -90,7 +90,8 @@ def rebuilt(cfg, c: dict, owner: str) -> tuple[str | None, str]:
 def run(ctx, *, numbers=(), logins=(), write: bool = False, pace: float = 1.0, limit: int = 0, report=print,
         sleep=time.sleep) -> list[str]:
     """The command: every open roadmap pull request (or those `numbers`), the latest AI review of each
-    of its roadmap folders, rebuilt when it is ours (`ctx.operator`, or one of `logins`). With `write`
+    of its roadmap folders, rebuilt when it is ours (`ctx.operator`, one of `logins`, or a review identity
+    of the project's, `config.review_identities`, when the host has one: `ctx.review_identity`). With `write`
     the comments are edited `pace` seconds apart, at most `limit` (0: all)."""
     cfg, repo, out = ctx.cfg, ctx.cfg.repositories.content, []
 
@@ -116,7 +117,9 @@ def run(ctx, *, numbers=(), logins=(), write: bool = False, pace: float = 1.0, l
     for j in jobs:
         if j.under_way(UNDER_WAY):
             busy.setdefault(pr_of(j), []).append(f"{j.id} is {j.state}")
-    ours = {str(x).lower() for x in (ctx.operator, *logins) if x}
+    # The identities' reviews only where this host writes under one: elsewhere the edit would be the operator's.
+    ours = {str(x).lower() for x in (ctx.operator, *logins) if x} | (
+        review_identities(cfg) if getattr(ctx, "review_identity", None) is not None else set())
     todo = [e for e in sorted(listed, key=lambda e: int(e["pr"])) if int(e["pr"]) not in busy]
     reader = prbatch.PullReader(ctx.gh, repo, [int(e["pr"]) for e in todo], cfg.board.graphql_batch)
     edited, before, after = 0, 0, 0
@@ -152,7 +155,7 @@ def run(ctx, *, numbers=(), logins=(), write: bool = False, pace: float = 1.0, l
                 if edited:
                     sleep(pace)
                 try:
-                    ctx.gh.write("PATCH", f"repos/{repo}/issues/comments/{c['id']}", {"body": new})
+                    pr_writer(ctx).write("PATCH", f"repos/{repo}/issues/comments/{c['id']}", {"body": new})
                 except GHError as exc:
                     say(f"{where}: comment {c.get('id')} not edited: {str(exc).splitlines()[0][:160]}")
                     continue

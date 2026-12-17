@@ -8,6 +8,7 @@
     tauceti-roadmap roadmaps refresh | list | grep <regex> | show <Name> [--file F] | resolve <README.md>
     tauceti-roadmap roadmaps overlaps [<Name> | <README.md>] [--pr N]
     tauceti-roadmap roadmaps dependency-labels [--label NAME] [--approval-label NAME] [--yes]
+    tauceti-roadmap roadmaps stale-imports [--pr N]       imports the library pins of each merge lack
     tauceti-roadmap usage [--worker-id ID] [--by lane|kind|job|agent|model|worker|day|label] [--since DATE]
     tauceti-roadmap gate <worktree> <Name> [--base origin/main] [--json] [--out FILE]
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
@@ -65,7 +66,7 @@ from . import (
 from . import targets as target_files
 from . import usage as usage_mod
 from .board import KINDS, Board
-from .gh import GH, GHError, GHHalt, GHRateLimited
+from .gh import GH, GHError, GHHalt, GHRateLimited, Identity
 
 OK, WARN, FAIL = "ok", "warn", "FAIL"
 
@@ -80,16 +81,40 @@ def _load(args) -> config.Config:
     return cfg
 
 
+def _identity_writer(cfg, gh, command: str, bucket: str) -> GH | None:
+    """A `GH` that writes under the second identity whose token `command` prints, with the write budget
+    `bucket` of its own (`throttle.for_identity`); None without a command, and in a dry run (which writes
+    nothing)."""
+    if not command or gh.dry_run:
+        return None
+    writer = GH(token_command=command)
+    writer.throttle = throttle.for_identity(cfg, bucket)    # its own budget: GitHub counts each identity apart
+    writer.cache_dir = None                                 # it writes only: nothing to cache
+    return writer
+
+
 def _board(cfg, gh) -> Board:
     """The board as `gh` reads it, keeping its own books under the host's second identity when
     `[worker] board_token_command` names one (never in a dry run, which writes nothing)."""
-    command = cfg.worker.board_token_command
-    if not command or gh.dry_run:
-        return Board(cfg, gh)
-    writer = GH(token_command=command)
-    writer.throttle = throttle.for_board(cfg)       # its own budget: GitHub counts each identity apart
-    writer.cache_dir = None                         # it writes only: nothing to cache
-    return Board(cfg, gh, writer)
+    writer = _identity_writer(cfg, gh, cfg.worker.board_token_command, "board")
+    return Board(cfg, gh, writer) if writer else Board(cfg, gh)
+
+
+def _review_identity(cfg, gh, board: Board | None = None) -> Identity | None:
+    """The identity the worker's own writes on roadmap pull requests go out under (`gh.pr_writer`) when
+    `[worker] review_token_command` names one and `[roadmap] review_bot_logins` lists the logins its
+    comments are recognised by (without them they would read as another party's); None otherwise, and in a
+    dry run: the operator writes them. It writes only while its token writes as one of those logins
+    (`Identity.check`). A command equal to `board_token_command` shares the writer of `board` (the board's
+    identity): one token, one bucket and one pause for the one App behind both."""
+    command = cfg.worker.review_token_command
+    if command and board is not None and board.writer is not board.gh and command == cfg.worker.board_token_command:
+        writer = board.writer
+    else:
+        writer = _identity_writer(cfg, gh, command, "review")
+    if not writer or not cfg.roadmap.review_bot_logins:
+        return None
+    return Identity(gh, writer, logins=config.review_identities(cfg), name="review identity")
 
 
 def throttle_cmd(args) -> int:
@@ -135,16 +160,20 @@ def _tool_version(cmd: str) -> str:
         return ""
 
 
-def free_space_row(state: Path) -> tuple[str, str, str] | None:
-    """The doctor's line on free space where the state directory lives (a warning below 40 GB)."""
+def free_space_row(state: Path, floor: float | None = None) -> tuple[str, str, str] | None:
+    """The doctor's line on free space where the state directory lives, against `floor` (`[worker]
+    min_free_gb`, default 20 GB), below which the lanes that build the roadmap stop: a warning below 40 GB,
+    or below the floor when that is higher."""
     from .lanes.base import MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, free_gb
+    floor = MIN_FREE_GB_BUILD if floor is None else floor
     free = free_gb(state)
     if free is None:
         return None
-    if free >= MIN_FREE_GB_WARN:
-        return OK, "free space", f"{free:.0f} GB free on the state directory's disk"
-    return WARN, "free space", (f"{free:.0f} GB free on the state directory's disk (below {MIN_FREE_GB_WARN} GB; port, "
-                                f"red-team and gate lanes stop below {MIN_FREE_GB_BUILD} GB)")
+    stop = f"the build lanes (port, red team, red-team fix, gate, pull-request review) stop below {floor:g} GB"
+    warn = max(MIN_FREE_GB_WARN, floor)
+    if free >= warn:
+        return OK, "free space", f"{free:.0f} GB free on the state directory's disk ({stop})"
+    return WARN, "free space", f"{free:.0f} GB free on the state directory's disk (below {warn:g} GB; {stop})"
 
 
 def claims_row(cfg: config.Config, ns: str) -> tuple[str, str, str]:
@@ -163,6 +192,26 @@ def board_labels_row(repo: str, permissions: dict) -> tuple[str, str, str]:
         return OK, "board labels", f"{repo}: this login sets state labels"
     return WARN, "board labels", (f"{repo}: this login cannot set state labels; its claims, parks and releases "
                                   "reach the board only when `board sync` mirrors them")
+
+
+def review_identity_row(cfg: config.Config, gh) -> tuple[str, str, str] | None:
+    """The doctor's line on the review identity (`[worker] review_token_command`, used only while `[roadmap]
+    review_bot_logins` lists a login: the configuration's warning says so otherwise): the login its token
+    writes as, a warning when the list does not name it or it cannot be told (the operator then writes
+    everything), or when the token cannot read the roadmap repository (its writes would fail there)."""
+    identity = _review_identity(cfg, gh)
+    if identity is None:
+        return None
+    why = identity.check()
+    if why:
+        return WARN, "review identity", why
+    repo = cfg.repositories.content
+    try:
+        identity.writer.api(f"repos/{repo}")
+    except (GHError, GHHalt, GHRateLimited) as exc:
+        return WARN, "review identity", (f"writes as {identity.writer.viewer()}, but its token cannot read {repo} "
+                                         f"({(str(exc).splitlines() or [''])[0][:160]}): install the App there")
+    return OK, "review identity", f"writes as {identity.writer.viewer()} on {repo}"
 
 
 def doctor(args) -> int:
@@ -220,6 +269,9 @@ def doctor(args) -> int:
             except GHError as exc:
                 add((FAIL, f"repository {label}", f"{repo}: {exc}"))
         add(claims_row(cfg, claims.namespace_for(cfg, gh, login)))
+        row = review_identity_row(cfg, gh)
+        if row:
+            add(row)
         if cfg.roadmap.merge_order_repo != "local":
             repo = r.packages_repo() if cfg.roadmap.merge_order_repo == "packages" else r.content
             try:
@@ -237,7 +289,7 @@ def doctor(args) -> int:
             add((OK, "state directory", str(state)))
         except OSError as exc:
             add((FAIL, "state directory", f"{state}: {exc}"))
-        row = free_space_row(state)
+        row = free_space_row(state, cfg.worker.min_free_gb)
         if row:
             add(row)
         cache = sources.cache_root(state)
@@ -422,15 +474,20 @@ def work(args) -> int:
         if not args.dry_run:
             raise SystemExit(f"claims: {why}")
         print(f"warning: claims: {why}", file=sys.stderr)
-    ctx = Context(cfg=cfg, gh=gh, board=_board(cfg, gh), claims=cl, worker_id=paths.sanitize_worker_id(args.worker_id),
+    b = _board(cfg, gh)
+    ctx = Context(cfg=cfg, gh=gh, board=b, claims=cl, worker_id=paths.sanitize_worker_id(args.worker_id),
                   operator=operator, agent=agent, model=model, conf=_local_conf(args, cfg), dry_run=args.dry_run,
-                  agent_fixed=bool(args.agent), model_fixed=bool(args.model), overflow=overflow)
+                  agent_fixed=bool(args.agent), model_fixed=bool(args.model), overflow=overflow,
+                  review_identity=_review_identity(cfg, gh, b))
     try:
         held = hold_worker_dir(ctx.wdir)
     except WorkerBusy as exc:
         raise SystemExit(str(exc)) from None
     with held:
         log = watch.round_logger(ctx.wdir)
+        if ctx.review_identity is not None:
+            ctx.review_identity.say = log           # what it does not write is said once, in the round log
+        b.identity.say = log
         started = build.build_id()
         build.snapshot(ctx.wdir, started)
         log(f"worker {ctx.worker_id} as @{operator}, {agent} ({model}), claims in {cl.repo}, state {ctx.wdir}, "
@@ -483,8 +540,8 @@ def work(args) -> int:
 # The exit status of a one-shot `work` round, by outcome; anything else (failed, setup-failed) is 1. A
 # supervisor that starts one round at a time tells waiting from failing without reading the log.
 # 75-78 are TauCetiWorker's codes for no progress, an admission wait, a GitHub wait and a halt.
-ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "dry-run": 0, "idle": 75, "skipped": 75, "taken": 75,
-              "limited": 76, "github-limited": 77, "halted": 78, "interrupted": 130}
+ROUND_EXIT = {"submitted": 0, "needs-references": 0, "blocked": 0, "moot": 0, "dry-run": 0, "idle": 75, "skipped": 75,
+              "taken": 75, "limited": 76, "github-limited": 77, "halted": 78, "interrupted": 130}
 
 
 def round_end(args, ctx, result, began: dt.datetime) -> int:
@@ -646,8 +703,10 @@ def _bot_context(args, cfg, dry: bool):
         login = gh.login()
     except GHError:
         login = "unknown"
-    return Context(cfg=cfg, gh=gh, board=_board(cfg, gh), claims=None, worker_id="board", operator=login,
-                   agent="", model="", conf=_local_conf(args, cfg), dry_run=dry)
+    b = _board(cfg, gh)
+    return Context(cfg=cfg, gh=gh, board=b, claims=None, worker_id="board", operator=login,
+                   agent="", model="", conf=_local_conf(args, cfg), dry_run=dry,
+                   review_identity=_review_identity(cfg, gh, b))
 
 
 def merge_order(args) -> int:
@@ -937,10 +996,18 @@ def aggregates_text(index: dict) -> str:
 
 def roadmaps_cmd(args) -> int:
     """The open roadmap pull requests: refresh the host's index, list, search, show a file, resolve a
-    README's citations, list their overlaps, keep the dependency label (`dependency-labels`). Only
-    `refresh` and `dependency-labels` read GitHub; the rest works from the local mirror."""
+    README's citations, list their overlaps, keep the dependency label (`dependency-labels`), list the
+    imports the library pins of their merge lack (`stale-imports`). Only `refresh`, `dependency-labels`
+    and `stale-imports` read GitHub; the rest works from the local mirror."""
     cfg = _load(args)
     state = cfg.state_dir()
+    if args.action == "stale-imports":
+        from . import pinnedimports
+        index = openroadmaps.refresh(GH(), cfg, force=True, any_file=True)
+        for line in pinnedimports.report(state, index, cfg.prreview.pinned_packages, only=args.pr,
+                                         trusted=set(cfg.roadmap.pool)):
+            print(line)
+        return 0
     if args.action == "dependency-labels":
         from . import deplabels
         label = args.label or cfg.prreview.dependency_label
@@ -1328,6 +1395,7 @@ def _board_steps(args, cfg, ctx, intake, write: bool, lock=None) -> int:
         steps = [("filers", lambda: filers.refresh(ctx)), ("targets", lambda: intake.sync_targets(ctx)),
                  ("states", lambda: intake.sync_states(ctx, shared)), ("expired", lambda: intake.sync_expired(ctx, shared)),
                  ("leases", lambda: intake.sync_leases(ctx, shared)),
+                 ("gate rounds of closed pull requests", lambda: intake.supersede_closed_pr_gates(ctx, yes=write)),
                  ("waiting gate rounds", lambda: intake.supersede_waiting_gates(ctx, yes=write)),
                  ("pull requests", lambda: intake.sync_pull_requests(ctx)),
                  ("pull-request reviews", lambda: (intake.locked_pr_reviews(ctx, lock) if lock is not None
@@ -1546,8 +1614,10 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--all", action="store_true", help="include done jobs and closed issues")
 
     r = sub.add_parser("roadmaps", help="the open roadmap pull requests: refresh the index, list, search them, show a "
-                                        "file, resolve a README's citations, list their overlaps")
-    r.add_argument("action", choices=["refresh", "list", "grep", "show", "resolve", "overlaps", "dependency-labels"])
+                                        "file, resolve a README's citations, list their overlaps, list the imports "
+                                        "their merge's library pins lack")
+    r.add_argument("action", choices=["refresh", "list", "grep", "show", "resolve", "overlaps", "dependency-labels",
+                                      "stale-imports"])
     r.add_argument("target", nargs="?", default="", help="grep: a pattern (extended regex); show: a roadmap name; "
                                                          "resolve: a README.md; overlaps: a roadmap name or a "
                                                          "README.md (none: every open pull request)")
@@ -1557,7 +1627,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--lean-only", action="store_true")
     r.add_argument("--limit", type=int, default=200, help="grep: at most this many lines")
     r.add_argument("--pr", type=int, default=0,
-                   help="show, overlaps: this pull request's copy (show: an aggregate's too)")
+                   help="show, overlaps: this pull request's copy (show: an aggregate's too); stale-imports: only "
+                        "this pull request")
     r.add_argument("--file", default="README.md", choices=["README.md", "Suggested.lean"], help="show: which file")
     r.add_argument("--name", default="", help="resolve, overlaps: the roadmap's own name (default: the README's "
                                               "folder)")

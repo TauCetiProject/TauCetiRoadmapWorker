@@ -9,6 +9,9 @@ request descriptions with the error text.
 
 Pull request and issue edits use the REST endpoints (`PATCH repos/.../pulls/N`), not
 `gh pr edit`, which fails on repositories that still have classic Projects.
+
+A host may write part of its traffic under a second identity (`Identity`: a GitHub App's token, a budget
+of its own, the operator's login when the App is refused).
 """
 
 from __future__ import annotations
@@ -20,9 +23,10 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 def error_detail(body: str) -> str:
@@ -69,6 +73,7 @@ HALT = re.compile(r"HTTP 401|Bad credentials|account (?:was|has been|is) suspend
 RATE_LIMITED = re.compile(r"API rate limit exceeded|rate limit exceeded for|secondary rate limit|abuse detection",
                           re.IGNORECASE)
 RATE_PAUSE = 900      # seconds: the CLI's error does not carry the reset time
+NOT_MODIFIED = re.compile(r"\bHTTP 304\b")     # the status in `gh`'s error, never a 304 inside a path
 # One 401 among good answers is GitHub's own (a token it briefly failed to check), and it halted a whole
 # host for half an hour on 2026-11-12. A 401 refuses the request before anything is done, so the same
 # request is sent again, a write included, and only a 401 that stands halts. A suspension halts at once.
@@ -92,6 +97,7 @@ def looks_like_api_error(text: str) -> bool:
 
 
 TOKEN_SECONDS = 1800     # how long a token from `GH.token_command` is used before the command is asked again
+TOKEN_RETRY = 300        # seconds a token command that failed is not run again (each write would wait for it)
 READ_DELAYS = (2, 5, 15)     # seconds before the second, third and fourth try of a read GitHub answered 5xx or not at all
 
 
@@ -122,10 +128,13 @@ class GH:
     fence: object = None         # called before every write; it raises to refuse the write
     # A second identity: a command that prints a token (an installation token of a GitHub App, say), which
     # every call of this object then carries in place of the caller's own. The token is kept
-    # `TOKEN_SECONDS` and never printed. Empty: the caller's own identity (the default).
+    # `TOKEN_SECONDS` and never printed (nor shown by `repr`). A command that fails is not run again for
+    # `TOKEN_RETRY` seconds. Empty: the caller's own identity (the default).
     token_command: str = ""
-    _token: str = ""
+    _token: str = field(default="", repr=False)
     _token_at: float = 0.0
+    _token_failed: float = 0.0
+    _viewer: tuple = ()          # (the time of the token, the login it writes as): `viewer`, kept with the token
 
     def _env(self) -> dict | None:
         """The environment `gh` runs in: the caller's, with `GH_TOKEN` from `token_command` when there is one."""
@@ -133,16 +142,38 @@ class GH:
             return None
         now = self.clock()
         if not self._token or now - self._token_at > TOKEN_SECONDS:
+            if self._token_failed and now - self._token_failed < TOKEN_RETRY:
+                raise GHError(f"token command: failed {now - self._token_failed:.0f} s ago, not run again before "
+                              f"{TOKEN_RETRY} s")
             try:
                 made = subprocess.run(shlex.split(self.token_command), capture_output=True, text=True, timeout=60,
                                       check=False)
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                self._token_failed = now
                 raise GHError(f"token command: {type(exc).__name__}") from exc
             token = made.stdout.strip()
             if made.returncode != 0 or not token or "\n" in token:
+                self._token_failed = now
                 raise GHError(f"token command: exit {made.returncode}, no token")
-            self._token, self._token_at = token, now
+            self._token, self._token_at, self._token_failed = token, now, 0.0
         return {**os.environ, "GH_TOKEN": self._token}
+
+    def viewer(self) -> str:
+        """The login this object writes as, as REST and every reading of a comment names it (`prbatch.login`: an
+        App's is `<slug>[bot]`), from GraphQL's `viewer`, which an installation token answers (REST's `user`
+        refuses one); '' when GitHub did not say (the probe failed: not verified). With `token_command` the
+        answer, a failure included, is kept with the token: the next token is asked again."""
+        fresh = not self.token_command or (self._token and self.clock() - self._token_at <= TOKEN_SECONDS)
+        if self._viewer and fresh and self._viewer[0] == self._token_at:
+            return self._viewer[1]
+        from .prbatch import login         # (it reads through this module)
+        try:
+            found = login((self.graphql("query { viewer { __typename login } }") or {}).get("viewer"))["login"]
+        except (GHError, GHHalt, GHRateLimited, ValueError, AttributeError):
+            found = ""
+        found = "" if found == "ghost" else found
+        self._viewer = (self._token_at, found)
+        return found
 
     def _read(self, args: list[str]) -> str:
         """A read (GET), tried again after a transient failure (a 5xx answer, a timeout, a dropped
@@ -224,8 +255,10 @@ class GH:
         try:
             out = self._read(args)
         except GHError as exc:
-            # `gh api` exits 1 on a 304 although it printed the status line; that is the hit we asked for.
-            if entry is not None and "304" in str(exc) and not RATE_LIMITED.search(str(exc)):
+            # `gh api` exits 1 on a 304 although it printed the status line; that is the hit we asked for. The
+            # status as `gh` reports it (`gh: HTTP 304`, `<message> (HTTP 304)`), never the digits anywhere in
+            # the error, whose text carries the path (`repos/o/r/pulls/1304`).
+            if entry is not None and NOT_MODIFIED.search(str(exc)) and not RATE_LIMITED.search(str(exc)):
                 self.calls -= 1
                 self.cache_hits += 1
                 return entry["body"]
@@ -380,3 +413,101 @@ class GH:
         """The raw contents of a file at a ref (empty ref = default branch)."""
         suffix = f"?ref={ref}" if ref else ""
         return self._read(["api", f"repos/{repo}/contents/{path}{suffix}", "-H", "Accept: application/vnd.github.raw"])
+
+
+# Answers that say a second identity may not make a write (a permission its App lacks, a token that could
+# not be made): the write is made as the operator instead. Any other failure is the request's own and is
+# raised as it would be for the operator.
+WRITER_REFUSED = re.compile(r"Resource not accessible by integration|HTTP 403|token command:", re.IGNORECASE)
+
+
+class Identity:
+    """Writes made under a second identity of the host: `writer`, a `GH` whose `token_command` prints a token
+    of a GitHub App, with a write budget of its own (`throttle.for_identity`). A write that identity is
+    refused (`WRITER_REFUSED`), or cannot make (halted, out of its rate limit, without a token), is made
+    under the operator's own login (`gh`) instead, and counted in `refused`: a missing permission slows the
+    host and stops nothing. A dry run, and an identity that is the operator's own, write as the operator.
+    The operator's fence guards both: it is asked before the write, and by `writer` again after its wait for
+    a write slot. The host has two: the board's bookkeeping on its job issues (`board.Board`, `[worker]
+    board_token_command`) and the worker's own writes on roadmap pull requests (`pr_writer`, `[worker]
+    review_token_command`).
+
+    With `logins`, the identity writes only once the login its token writes as (`GH.viewer`, asked before its
+    first write and kept with the token) is one of them; else, and when that login cannot be told, the operator
+    writes (`check` says why). Whatever the identity does not write, `say` reports once per process (the first
+    refusal, a login that is not listed), each line under the identity's `name`; a writer GitHub halted or
+    paused is not asked meanwhile."""
+
+    def __init__(self, gh, writer=None, logins=None, say=None, name: str = "second identity"):
+        self.gh = gh
+        self.writer = writer or gh
+        if self.writer is not gh and getattr(self.writer, "fence", None) is None:
+            self.writer.fence = lambda: check_fence(self.gh)    # (asked again after its own wait for a slot)
+        self.refused = 0
+        self.logins = None if logins is None else {str(x).lower() for x in logins}
+        self.name = name
+        self.say = say or (lambda line: print(f"warning: {line}", file=sys.stderr))
+        self.said: set[str] = set()
+
+    @property
+    def dry_run(self) -> bool:
+        return self.gh.dry_run
+
+    def write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
+        return self._made(lambda g: g.write(method, path, payload))
+
+    def cli_write(self, *args: str) -> str:
+        return self._made(lambda g: g.cli_write(*args))
+
+    def check(self) -> str:
+        """'' when `writer` may write as far as its login goes (no `logins`, or its token writes as one of them);
+        else why the operator writes instead, with the login the token writes as and those it may write as."""
+        if self.logins is None:
+            return ""
+        login = self.writer.viewer()
+        if login.lower() in self.logins:
+            return ""
+        listed = ", ".join(sorted(self.logins)) or "none"
+        return (f"its token writes as {login}, which is not a login it may write under ({listed}); the operator's "
+                "login writes instead" if login else
+                f"the login its token writes as could not be told (it may write under {listed}); the operator's "
+                "login writes instead")
+
+    def _once(self, key: str, line: str) -> None:
+        if key not in self.said:
+            self.said.add(key)
+            self.say(f"{self.name}: {line}")
+
+    def _made(self, call):
+        if self.writer is self.gh or self.gh.dry_run:
+            return call(self.gh)
+        check_fence(self.gh)
+        why = self.check()
+        if why:
+            self._once(why, why)
+            return call(self.gh)
+        if getattr(self.writer, "halted", "") or \
+                getattr(self.writer, "paused_until", 0.0) > getattr(self.writer, "clock", time.time)():
+            why = "GitHub halted or paused it"      # its own wait for a write slot would be for nothing
+        else:
+            try:
+                return call(self.writer)
+            except (GHHalt, GHRateLimited) as exc:
+                why = str(exc)
+            except GHError as exc:
+                if not WRITER_REFUSED.search(str(exc)):
+                    raise
+                why = str(exc)
+        self.refused += 1
+        self._once("refused", f"a write was refused ({(why.splitlines() or [''])[0][:160]}); writes it is refused "
+                              "are made under the operator's login")
+        return call(self.gh)
+
+
+def pr_writer(ctx):
+    """What the worker's own writes on the roadmap repository's pull requests go through: their comments
+    (reviews, replies, housekeeping notes; posted, edited and deleted), their labels, the edits of their titles
+    and descriptions, and switching them between draft and ready. The host's review identity (`ctx.
+    review_identity`, an `Identity`) when it has one, else the operator's `ctx.gh`. Opening a pull request,
+    pushing to it, merging it and changing its base stay with `ctx.gh`."""
+    return getattr(ctx, "review_identity", None) or ctx.gh

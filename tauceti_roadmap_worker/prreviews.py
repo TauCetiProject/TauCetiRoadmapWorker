@@ -24,11 +24,13 @@ The AI review of a roadmap pull request on the content repository (`render_pr_re
 posted layout (`render_posted`): first line `🤖 AI review (<agent>, <model>) of <sha40>` (an incremental
 re-review adds ` (incremental re-review since <sha7>)`), its verdict `APPROVE`, `CHANGES NEEDED` or
 `REJECT` with the roadmap it is about (`pr_verdict_line`; on a pull request with several roadmap
-folders, a sentence under it says so), the head and folder reviewed, a `**Summary.**`, the findings
+folders, a sentence under it says so), a warning when the report's `Scope:` line flags the roadmap as
+possibly out of scope (`scope_alert`), the head and folder reviewed, a `**Summary.**`, the findings
 (F01…), small corrections (C01…) and format notes (N01…) apart, the questions, one collapsed block of
 what was checked, and its own marker (`tauceti-roadmap-prreview`). Only findings decide a verdict;
 nothing reads a small correction or a format note as one. Comments posted before this layout are read
-too (`read_posted`).
+too (`read_posted`). A review that stopped at the scope check (`render_scope_check`) is its first line,
+`Verdict: NOT REVIEWED — SCOPE CHECK NEEDED` with its roadmap, the warning and the marker alone.
 A comment whose first line is `reviewing` (optionally `reviewing (<agent>)`) claims the open review.
 Only the shapes are read; everything else in a comment is data. This module is the pure part:
 parsing, the contract a review or pass is held to whichever route it came by (`contract_problems`),
@@ -408,24 +410,28 @@ def human_notice(report: str) -> str:
             f"{'do' if len(flags) != 1 else 'does'} not change the verdict.")
 
 
-PROVENANCE_LABELS = ("Source independence", "Research link")
+SCOPE = "Scope"
+PROVENANCE_LABELS = ("Source independence", "Research link", SCOPE)
 PROVENANCE_LINE = re.compile(r"^[\s>*_-]*(" + "|".join(PROVENANCE_LABELS) + r")\**\s*:\**\s*(.*)$")
 
 
-def provenance_lines(report: str) -> list[str]:
-    """A report's `Source independence:` and `Research link:` statements, each as one line
-    `**Label:** text` (the first of each, with the lines that continue it up to a blank line, a list
-    item, a heading or the other statement), in that order: what a comment shows under its verdict,
-    because the report states them among its checks, where the humans who approve seldom read."""
+def _provenance(report: str) -> dict[str, str]:
+    """Label -> the text of the report's first statement of it (with the lines that continue it up to a
+    blank line, a list item, a heading or another statement), outside code fences. A `Scope:` line
+    inside `## For the human reviewers` is one of that section's bullets, not the statement."""
     found: dict[str, list[str]] = {}
-    current, fenced = None, False
+    current, fenced, human = None, False, False
     for line in (report or "").split("\n"):
         if re.match(r"^\s*(```|~~~)", line):
             fenced, current = not fenced, None
         if fenced:
             continue
+        if line.startswith("## "):
+            human = bool(HUMAN_HEADING.match(line))
         m = PROVENANCE_LINE.match(line)
-        if m:
+        if m and m.group(1) == SCOPE and human:
+            current = None
+        elif m:
             current = found.setdefault(m.group(1), []) if m.group(1) not in found else None
             if current is not None:
                 current.append(m.group(2).strip())
@@ -433,25 +439,92 @@ def provenance_lines(report: str) -> list[str]:
             current.append(line.strip())
         else:
             current = None
-    return [f"**{label}:** " + " ".join(x for x in found[label] if x) for label in PROVENANCE_LABELS
-            if " ".join(found.get(label, [])).strip()]
+    return {label: text for label in PROVENANCE_LABELS if (text := " ".join(x for x in found.get(label, []) if x))}
+
+
+def provenance_lines(report: str) -> list[str]:
+    """A report's `Source independence:`, `Research link:` and `Scope:` statements, each as one line
+    `**Label:** text` (`_provenance`), in that order: what a comment shows under its verdict, because
+    the report states them among its checks, where the humans who approve seldom read."""
+    return [f"**{label}:** {text}" for label, text in _provenance(report).items()]
+
+
+# The `Scope:` line takes one of two forms: `mainstream mathematics — <the refereed sources>`, or
+# `POSSIBLY OUT OF SCOPE — <the test that fails, with the evidence>`, which flags the roadmap to the
+# maintainers. Emphasis is no part of the form.
+SCOPE_FLAG = "possibly out of scope"
+SCOPE_FORM = re.compile(r"^(mainstream mathematics|possibly out of scope)\s*(?:—|–|-+|:)\s*(\S.*)$", re.IGNORECASE)
+EMPHASIS = re.compile(r"(?<!\w)[*_]+|[*_]+(?!\w)")
+
+
+def scope_statement(report: str) -> tuple[bool, str] | None:
+    """The report's `Scope:` statement as (flagged, its text), or None when it has none (`_provenance`:
+    the first such line outside code fences and outside `## For the human reviewers`, with its
+    continuation). Flagged: the text, its emphasis stripped, opens with "possibly out of scope", in any case."""
+    text = _provenance(report).get(SCOPE)
+    if text is None:
+        return None
+    return EMPHASIS.sub("", text).strip().lower().startswith(SCOPE_FLAG), text
+
+
+def scope_form(text: str) -> tuple[str, str] | None:
+    """(`mainstream` or `flagged`, the reason after the dash) of a `Scope:` statement's text in one of its
+    two forms, its emphasis stripped; None for a text in neither."""
+    m = SCOPE_FORM.match(EMPHASIS.sub("", text).strip())
+    if not m:
+        return None
+    return ("flagged" if m.group(1).lower() == SCOPE_FLAG else "mainstream"), m.group(2).strip()
+
+
+SCOPE_ALERT_LEAD = "> [!WARNING]"
+SCOPE_ALERT_TITLE = "> **Possibly out of scope.**"
+SCOPE_ALERT_NOTE = ("A maintainer decides whether this roadmap belongs in the project. This is not a finding and "
+                    "does not change the verdict.")
+SCOPE_LABEL_NOTE = " The label `{label}` marks the pull request until then."
+# The note of a review that stopped at the scope check (`render_scope_check`): nothing else was reviewed.
+SCOPE_CHECK_NOTE = "This roadmap has not been reviewed. A maintainer decides whether it belongs in the project"
+SCOPE_CHECK_LABEL = "; the review runs once the label `{label}` is removed."
+
+
+def scope_alert(text: str, label: str = "", unreviewed: bool = False) -> str:
+    """The warning a comment opens with, under its verdict, when its report flags the scope: the reason the
+    `Scope:` line gives after the dash (the whole text when it has no dash), as a sentence, and, with `label` (the
+    `[prreview] scope_label` of a review of a pull request), that the label marks the pull request. `unreviewed`:
+    the review stopped at the scope check, and the note says that the roadmap has not been reviewed and that
+    the review runs once the label is removed."""
+    form = scope_form(text)
+    reason = form[1] if form else " ".join(text.split())
+    reason = reason[:1].upper() + reason[1:]
+    if unreviewed:
+        note = SCOPE_CHECK_NOTE + (SCOPE_CHECK_LABEL.format(label=label) if label else ".")
+    else:
+        note = SCOPE_ALERT_NOTE + (SCOPE_LABEL_NOTE.format(label=label) if label else "")
+    return "\n".join([SCOPE_ALERT_LEAD, f"{SCOPE_ALERT_TITLE} {reason}".rstrip(), ">", f"> {note}"])
 
 
 def render(head: str, verdict: str, report: str, marker: dict, conditional: list[str] | None = None, *,
            preamble: list[str] = (), mark: str = MARK) -> str:
     """A worker's report in the comment shape: `head` (the first line), the verdict (and the gaps an
-    acceptance is conditional on), the `preamble` lines, the findings numbered F01, F02, ... with
-    their severity, the report's other sections, and the worker's marker (`mark`). A report that flags
-    something for the human reviewers says so before its findings (`human_notice`), after the
-    report's statements on its sources and on research (`provenance_lines`)."""
+    acceptance is conditional on), the warning that the roadmap is possibly out of scope when the
+    report's `Scope:` line flags it (`scope_alert`; its marker then says `"scope": "flagged"`), the
+    `preamble` lines, the findings numbered F01, F02, ... with their severity, the report's other
+    sections, and the worker's marker (`mark`). A report that flags something for the human reviewers
+    says so before its findings (`human_notice`), after the report's statements on its sources, on
+    research and on its scope (`provenance_lines`; a flagged scope is the warning instead)."""
     findings, rest = report_findings(report)
+    scope = scope_statement(report)
+    flagged = bool(scope and scope[0])
     lines = [head, "", f"Verdict: {verdict}", ""]
     if conditional:
         lines[-1:] = ["Conditional on the announced gaps: " + ", ".join(f"`{g}`" for g in conditional), ""]
+    if flagged:
+        lines += [scope_alert(scope[1]), ""]
+        marker = {**marker, "scope": "flagged"}
     if preamble:
         lines += [*preamble, ""]
     for stated in provenance_lines(report):
-        lines += [stated, ""]
+        if not (flagged and stated.startswith(f"**{SCOPE}:**")):
+            lines += [stated, ""]
     notice = human_notice(report)
     if notice:
         lines += [notice, ""]
@@ -478,9 +551,13 @@ def errata_head(agent: str, sha: str) -> str:
 
 # The verdict line of a pull-request review (`pr_verdict_line`): an acceptance reads `Verdict: APPROVE
 # (roadmap `<Folder>`)`, which the gate lane's reading of the timeline (`replies.APPROVE_VERDICT`) never
-# takes for a review to answer; the others read as a review that asks for changes. Comments posted
-# before the line named its roadmap read `Verdict: APPROVE` alone, and every reader takes both.
-PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "rejected": "REJECT"}
+# takes for a review to answer; nor does it take a review that stopped at the scope check
+# (`replies.SCOPE_CHECK_VERDICT`: a maintainer decides, not the author); the others read as a review that
+# asks for changes. Comments posted before the line named its roadmap read `Verdict: APPROVE` alone, and
+# every reader takes both.
+SCOPE_CHECK = "scope_check"          # the status of a review that stopped at the scope check
+PR_VERDICTS = {"accepted": "APPROVE", "needs_changes": "CHANGES NEEDED", "rejected": "REJECT",
+               SCOPE_CHECK: "NOT REVIEWED — SCOPE CHECK NEEDED"}
 # The sentence under the verdict line of a review of one roadmap folder of several.
 PR_COVERS = ("This review covers one of the {n} roadmaps this pull request changes; the pull request is accepted "
              "when each of them is.")
@@ -509,7 +586,8 @@ def pr_review_head(agent: str, model: str, sha: str, since: str = "") -> str:
 def pr_verdict_line(status: str, roadmap: str = "") -> str:
     """The verdict line of a pull-request review of the roadmap folder `roadmap` (relative to the active
     directory, `RepresentationTheory/CompactGroups` for a nested one): `Verdict: APPROVE (roadmap
-    `<roadmap>`)`, `CHANGES NEEDED` or `REJECT` likewise; the verdict alone when no folder is given."""
+    `<roadmap>`)`, `CHANGES NEEDED`, `REJECT` or `NOT REVIEWED — SCOPE CHECK NEEDED` likewise; the verdict
+    alone when no folder is given."""
     verdict = PR_VERDICTS.get(status, PR_VERDICTS["needs_changes"])
     return f"Verdict: {verdict}" + (f" (roadmap `{roadmap}`)" if roadmap else "")
 
@@ -522,12 +600,15 @@ PR_ACCEPTED_ONE_OF = ("The AI review accepts this roadmap folder at this head. T
 
 def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed: str,
                      validation: str = "", conditional: list[str] | None = None, *, folder: str = "",
-                     others: int = 0, pass_note: str = "", roadmap: str = "", tags_only=()) -> str:
+                     others: int = 0, pass_note: str = "", roadmap: str = "", tags_only=(),
+                     scope_label: str = "") -> str:
     """A pull-request review's comment, in the posted layout (`render_posted`): `head`
     (`pr_review_head`), the verdict line naming the roadmap folder `roadmap` (`pr_verdict_line`), with
     `others` other roadmap folders of the pull request the sentence that the review covers one of them
     (`PR_COVERS`), the folders `tags_only` that changed in their section tags only and are no part of the
-    acceptance (`PR_TAGS_ONLY`), and the gaps an acceptance is conditional on; the head reviewed (`Reviewed head:
+    acceptance (`PR_TAGS_ONLY`), and the gaps an acceptance is conditional on; when the report's `Scope:`
+    line flags the scope, the warning that the roadmap is possibly out of scope (`scope_alert`, naming
+    `scope_label` when one is set; the marker then says `"scope": "flagged"`); the head reviewed (`Reviewed head:
     <sha>`), the roadmap folder (`folder`), `pass_note` for a pass before the
     final review, then the report's `**Summary.**` (composed by `posted_summary` when the report has
     none: with `others` other roadmap folders an acceptance covers this one only), its findings
@@ -536,10 +617,15 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
     checked: the sentence on the worker's checks (`validation`), the earlier findings, what could not
     be verified, the checks set aside as false positives; then the marker `tauceti-roadmap-prreview`
     ({job, head, verdict, agent, model, worker, mode}: `incremental`, `change` or `full`). `## Verified sound`,
-    `Source independence:` and `Research link:` stay in the report and are not posted."""
+    `Source independence:`, `Research link:` and a `Scope:` line that flags nothing stay in the report and are
+    not posted."""
     p = posted_from_report(report)
     p.head = head
     p.verdict_line = pr_verdict_line(status, roadmap)
+    scope = scope_statement(report)
+    if scope and scope[0]:
+        p.scope = scope_alert(scope[1], scope_label)
+        marker = {**marker, "scope": "flagged"}
     p.covers = PR_COVERS.format(n=others + 1) if others else ""
     if tags_only:
         names = ", ".join(f"`{f}/`" for f in tags_only)
@@ -554,6 +640,31 @@ def render_pr_review(head: str, status: str, report: str, marker: dict, reviewed
     if p.summary and status == "accepted" and others and "other roadmap folder" not in p.summary:
         p.summary += " " + others_sentence(others).replace("Accepted for this roadmap folder. ", "")
     p.markers = [f"<!-- {PRREVIEW_MARK} {json.dumps(marker, sort_keys=True)} -->"]
+    return render_posted(p)
+
+
+SCOPE_CHECK_REPORT = re.compile(r"^\W*verdict\W*scope[ _]check\W*$", re.IGNORECASE)
+
+
+def stopped_at_scope(report: str) -> bool:
+    """Whether a pull-request review's report is one that stopped at the scope check: a line before its first
+    `## ` section reads `**Verdict:** scope check`."""
+    top, _sections = report_sections(report)
+    return any(SCOPE_CHECK_REPORT.match(line.strip()) for line in top)
+
+
+def render_scope_check(head: str, report: str, marker: dict, *, roadmap: str = "", scope_label: str = "") -> str:
+    """The comment of a pull-request review that stopped at the scope check (status `scope_check`): `head`
+    (`pr_review_head`), `Verdict: NOT REVIEWED — SCOPE CHECK NEEDED (roadmap `<roadmap>`)`, the warning with
+    the reason the report's `Scope:` line gives (`scope_alert`, unreviewed: the roadmap has not been reviewed,
+    a maintainer decides, and the review runs once `scope_label` is removed), and the marker, which says
+    `"scope": "flagged"`. Nothing else: no summary, no remark and no block of what was checked, since nothing
+    else was reviewed."""
+    p = Posted(head)
+    p.verdict_line = pr_verdict_line(SCOPE_CHECK, roadmap)
+    scope = scope_statement(report)
+    p.scope = scope_alert(scope[1] if scope else "", scope_label, unreviewed=True)
+    p.markers = [f"<!-- {PRREVIEW_MARK} {json.dumps({**marker, 'scope': 'flagged'}, sort_keys=True)} -->"]
     return render_posted(p)
 
 
@@ -582,7 +693,8 @@ def review_folder(body: str) -> str:
 # --- the posted layout of a pull-request review, and the reading of both its forms -------------------
 #
 # The comment a pull-request review posts reads, top to bottom: the header lines tools read (the
-# `🤖 AI review` line, `Verdict:`, `Reviewed head:`, `Roadmap folder:`), a `**Summary.**` of two to four
+# `🤖 AI review` line, `Verdict:`, the warning that the roadmap is possibly out of scope when its report
+# flags that, `Reviewed head:`, `Roadmap folder:`), a `**Summary.**` of two to four
 # sentences, then `## Findings`, `## Small corrections (non-blocking)`, `## Format notes (non-blocking)`,
 # `## Questions for the author`, `## For the human reviewers` and `## Source issues`, each only when it
 # has something, then one collapsed block of what was checked, then the marker. Comments posted before
@@ -635,6 +747,7 @@ class Posted:
     verdict_line: str = ""
     covers: str = ""                                            # the sentence under it, one roadmap of several
     conditional_line: str = ""
+    scope: str = ""                                             # the warning on the scope (`scope_alert`)
     reviewed: str = ""                                          # the `Reviewed head:` line
     folder: str = ""                                            # the `Roadmap folder:` line
     pass_note: str = ""
@@ -652,9 +765,9 @@ class Posted:
 
     @property
     def verdict(self) -> str:
-        m = re.search(r"(APPROVE|CHANGES NEEDED|REJECT)", self.verdict_line)
-        return {"APPROVE": "accepted", "CHANGES NEEDED": "needs_changes", "REJECT": "rejected"}.get(
-            m.group(1) if m else "", "")
+        m = re.search(r"(APPROVE|CHANGES NEEDED|REJECT|NOT REVIEWED)", self.verdict_line)
+        return {"APPROVE": "accepted", "CHANGES NEEDED": "needs_changes", "REJECT": "rejected",
+                "NOT REVIEWED": SCOPE_CHECK}.get(m.group(1) if m else "", "")
 
     def section(self, heading: str) -> str:
         return next((text for h, text in self.sections if h == heading), "")
@@ -737,6 +850,8 @@ def read_posted(body: str) -> Posted | None:
             p.verdict_line = para[0]
             p.covers = next((x for x in para[1:] if x.startswith((PR_COVERS_LEAD, PR_TAGS_ONLY_LEAD))), "")
             p.conditional_line = next((x for x in para[1:] if x.startswith("Conditional on")), "")
+        elif lead == SCOPE_ALERT_LEAD and len(para) > 1 and para[1].startswith(SCOPE_ALERT_TITLE) and not p.scope:
+            p.scope = text
         elif lead.startswith("Reviewed head:") and not p.reviewed:
             p.reviewed = para[0]
         elif lead.startswith("Roadmap folder:") and not p.folder:
@@ -783,7 +898,10 @@ def _clip(title: str, limit: int = 160) -> str:
 def posted_summary(p: Posted) -> str:
     """The `**Summary.**` a review comment opens with, composed from its parts: the verdict in words,
     the main findings by their own titles (P1 and P2 first), the counts of findings, small corrections
-    and format notes, and what is left for a human to decide. Two to four sentences."""
+    and format notes, and what is left for a human to decide. Two to four sentences. '' for a review
+    that stopped at the scope check: its warning says all there is (`render_scope_check`)."""
+    if p.verdict == SCOPE_CHECK:
+        return ""
     questions = len(_bullets(p.section(HUMAN_SECTION)))
     asked = len(_bullets(p.section(QUESTIONS_HEADING)))
     minor = []
@@ -814,6 +932,8 @@ def posted_summary(p: Posted) -> str:
         left.append(f"{_plural(asked, 'question')} for the author")
     if questions:
         left.append(f"{_plural(questions, 'question')} for the human reviewers, which do not change the verdict")
+    if p.scope:
+        left.append("the scope of the roadmap for a maintainer to decide")
     sentences.append("It leaves " + " and ".join(left) + "." if left else "Nothing is left for a human to decide.")
     return SUMMARY_LEAD + " " + " ".join(sentences[:4])
 
@@ -848,8 +968,10 @@ def posted_details(p: Posted) -> str:
 def render_posted(p: Posted, pin: str = "") -> str:
     """The comment of `p` in the posted layout, with the text-version pin `pin` when given (`pin_marker`)."""
     out = [p.head, "", p.verdict_line] + [x for x in (p.covers, p.conditional_line) if x] + [""]
-    out += [x for line in (p.reviewed, p.folder, p.pass_note) if line for x in (line, "")]
-    out += [p.summary or posted_summary(p), ""]
+    out += [x for line in (p.scope, p.reviewed, p.folder, p.pass_note) if line for x in (line, "")]
+    summary = p.summary or posted_summary(p)
+    if summary:                          # (none for a review that stopped at the scope check)
+        out += [summary, ""]
     for heading, remarks in ((FINDINGS_HEADING, p.findings), (CORRECTIONS_HEADING, p.corrections),
                              (NOTES_HEADING, p.notes)):
         if remarks:
@@ -894,7 +1016,7 @@ def posted_identity(body: str) -> tuple:
     """What the pipeline reads from a review comment, which a reformatting must leave as it was: the
     first line's agent, model, head and incremental base, the verdict and the gaps it is conditional on,
     the reviewed head and the folder, the findings' ids, severities and titles (`findings_with_bodies`),
-    the marker, the questions for the human reviewers and the source issues."""
+    the marker, the questions for the human reviewers, the source issues and the warning on the scope."""
     p = read_posted(body)
     if p is None:
         return ()
@@ -902,7 +1024,7 @@ def posted_identity(body: str) -> tuple:
     return (p.agent, p.model, p.sha, p.since, p.verdict, tuple(gaps), p.reviewed.strip(), p.folder.strip(),
             tuple((f, s, t) for f, s, t, _b in findings_with_bodies(body)),
             json.dumps(prreview_marker(body), sort_keys=True), tuple(human_flags(body) or []),
-            json.dumps(source_issues(body), sort_keys=True))
+            json.dumps(source_issues(body), sort_keys=True), p.scope.strip())
 
 
 def reformat_posted(body: str, version: str) -> str | None:
