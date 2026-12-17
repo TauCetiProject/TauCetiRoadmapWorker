@@ -363,11 +363,15 @@ class PRReview:
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
     # The label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope
-    # (not mainstream mathematics: the subject is another field's, or no refereed source states the headline
-    # targets). The lane that posts the review adds it through the identity that writes `label`; the worker
-    # never takes it off, and never puts it back on a pull request it was taken off (a maintainer decided).
-    # While it is on, the pull request does not get `approval_label`, and loses it. The label must exist in
-    # the content repository. Empty: no label is written; the comment still opens with the warning.
+    # (not mainstream mathematics: the subject is another field's, no refereed source states the headline
+    # targets, they are the author's own, or they serve nothing one can name). Set, it is also the scope gate:
+    # a review checks scope and fit first and, when the check fails, stops there (`scope_check`) and puts the
+    # label on; while it is on, `board sync` files no review round, check of the text or gate round for the
+    # pull request, and neither `label` nor `approval_label` stands on it; once a maintainer takes it off,
+    # the reviews run in full. The lane that posts the review adds it through the identity that writes
+    # `label`; the worker never takes it off, and never puts it back on a pull request it was taken off (a
+    # maintainer decided). The label must exist in the content repository. Empty: no gate and no label; a
+    # review still states the scope, and the comment of a flagged one still opens with the warning.
     scope_label: str = ""
     # The library packages whose pins an open roadmap pull request's imports are checked against before it
     # gets the approval label (and by `roadmaps stale-imports`): root module name -> the package's name in
