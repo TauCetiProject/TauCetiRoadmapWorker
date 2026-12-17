@@ -313,6 +313,18 @@ pinned_packages = { TauCeti = "TauCeti", Mathlib = "mathlib" }
 # the label in the content repository first (e.g. "possibly-out-of-scope"). Empty: no gate and no label; a
 # review still states the scope, and the comment of a flagged one still opens with the warning.
 scope_label = ""
+# Decisions the maintainers took on the scope of the project, recorded once here and read by every later
+# review that checks scope (all of them, the board's own reviews and passes included). One string each, in
+# plain sentences: what it covers (a subject, or the source that carries the headline targets), which test
+# of the scope check it meets, and what still applies. A decision covers what it says and nothing more: a
+# test whose failure it covers is met (the review flags nothing on that ground, does not stop at the check,
+# puts no label on, and writes `Scope: in scope by a maintainers' decision — ...`, which its comment shows
+# under the verdict); a test that fails and that no decision covers fails as before. Taking `scope_label` off
+# a pull request decides that one pull request; a decision here decides every roadmap it covers, before any
+# label. The text is public: every review reads it, and a comment names the decision it applies.
+# Empty: no decision, and the reviews read as without the setting. A worker built before the setting reads the
+# key as unknown and flags as it did: install this build on every host that reviews before recording a decision.
+# scope_decisions = ["Roadmaps whose headline targets the Example formal library carries are in scope although that library is not refereed, since the project's library builds on its definitions. This meets the test of published mathematics for what that library carries, and nothing else: the field, personal mathematics and importance and fit still apply, and a headline target that library does not carry needs a refereed source."]
 per_run = 3
 # Each roadmap folder of an accepted pull request whose title and description are not what its review
 # read (they changed since, or the review predates the check of the text against the change: its

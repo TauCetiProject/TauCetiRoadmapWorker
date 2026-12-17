@@ -47,6 +47,7 @@ from . import board, claims, depgraph, explorer, prompts, prreviews, sources
 from .board import Job, Outcome
 from .config import STAMP, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
 from .gh import GHError, check_fence
+from .lanes.base import scope_decision_values
 
 NEEDS_REVIEW = "needs-review"
 BRIEF_MARK = "tauceti-roadmap-review-brief"
@@ -100,7 +101,8 @@ def raw(ctx, sha: str, path: str) -> str:
 
 def brief(ctx, job: Job, pr: dict) -> str:
     """The brief a browser model reads on the pull request: the job, the files at the head, the
-    principles, the review shape, and the rules for sources it cannot hold."""
+    principles, the review shape, the rules for sources it cannot hold, and the maintainers' recorded
+    decisions on scope as every reviewing brief gives them (`lanes.base.scope_decision_values`)."""
     cfg, head = ctx.cfg, pr["head"]["sha"]
     pkg = board.package_dir(cfg.board.packages_dir, job.name)
     j = board.parse_job_id(job.id)
@@ -121,7 +123,7 @@ def brief(ctx, job: Job, pr: dict) -> str:
               "CONTENT_REPO": cfg.repositories.content, "ACTIVE_DIR": cfg.roadmap.active_dir,
               "COMPLETED_DIR": cfg.roadmap.completed_dir, "MAX_LEAN_LINES": str(cfg.gates.max_lean_lines),
               "KIND": "red-team pass" if job.kind == "redteam" else "review", "GAPS": web_gaps(ctx, pkg, head),
-              "SIGN": web_signing(ctx, job), "PACKAGE": pkg}
+              "SIGN": web_signing(ctx, job), "PACKAGE": pkg, **scope_decision_values(cfg)}
     if design:
         mode = gap_mode(cfg)
     return (prompts.render("review-web", values, mode=mode)
