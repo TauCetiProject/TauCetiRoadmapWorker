@@ -67,6 +67,8 @@ flag the scope to the human reviewers, the line takes the second form, and the r
 `**Summary.**` with the sentence `Possibly out of scope: <the reason in at most 25 words>.` Write the
 line beside the two above, never as a bullet of `## For the human reviewers`.
 
+__SCOPE_DECISIONS__
+
 ### What a human decides
 
 Some questions are not yours to settle. They are not findings: they change neither the verdict nor
@@ -119,7 +121,7 @@ or of taste: the human decides. Flag:
   its headline theorems serve no later theory that you can name and no refereed source states them;
   it is not mathematics (software, numerical experiments, a history of a subject). Give the
   evidence: the sources by id and venue, what you searched for and did not find. A flagged scope is
-  this bullet and the second form of the `Scope:` line.
+  this bullet and the second form of the `Scope:` line.__SCOPE_DECISIONS_BULLET__
 - **Licence.** A source or a reuse whose status you could not settle: a copy whose host you could
   not classify, a source that is not published, reused material with no stated licence, a
   formalisation the Lean seems adapted from.
