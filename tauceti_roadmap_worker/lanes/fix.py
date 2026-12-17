@@ -20,10 +20,11 @@ from pathlib import Path
 from .. import additions, board, gates, gitops, prreviews, replies
 from ..board import Job
 from ..config import adds_to_suppliers, gap_mode
-from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED, Context, Lane, LaneError, Workspace,
-                   accepted_mode, board_reports, checkout_board_pr, count, dropped_names, ensure_in_order_logged,
-                   gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs, order_path, owe, owes,
-                   repair_order_file, scan_problems, settle, sibling_checkouts, sibling_readmes)
+from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED, Context, Lane, LaneError, LaneMoot,
+                   Workspace, accepted_mode, board_reports, checkout_board_pr, count, dropped_names,
+                   ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
+                   order_path, owe, owes, repair_order_file, scan_problems, settle, sibling_checkouts, sibling_readmes)
+from .errata import pr_state
 from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
                       package_gate, package_scan)
 from .pr import fresh_worktree, pr_branch_worktree, remove_worktree
@@ -370,6 +371,11 @@ class RedTeamFixLane(Lane):
         prs = open_roadmap_prs(ctx)
         mine = next((p for p in prs if p["pr"] == pr), None)
         if not mine:
+            # A merged pull request takes no repair on its branch, and what would follow (the next red-team
+            # round on it) has no head to read; one closed without a merge may be reopened, and since nothing
+            # files this repair again, it waits.
+            if pr_state(ctx, pr) == "merged":
+                raise LaneMoot(f"pull request #{pr} was merged")
             raise LaneError(f"pull request #{pr} is not an open roadmap pull request")
         ws.extra.update(prs=prs, siblings=sibling_checkouts(ctx, prs, skip=job.name), pr=pr, branch=mine["branch"])
         if adds_to_suppliers(ctx.cfg):
@@ -453,6 +459,6 @@ class RedTeamFixLane(Lane):
             applied = sum(1 for _, how in rows if how.startswith("applied"))
             body = (f"Red-team repairs at `{new[:7]}`: {applied} of {len(rows)} internal findings applied, the rest "
                     f"disputed with evidence. {replies.validation_sentence(new[:7], ws.extra['gate'])}")
-            self.comment_once(ctx, repo, pr, body, lambda text: text.strip() == body.strip())
+            self.comment_once(ctx, repo, pr, body, lambda text: text.strip() == body.strip(), review=True)
             settle(ctx, job, CONTENT_COMMENT)
         return f"red-team round {job.round} repaired on #{pr} at {new[:7]}"

@@ -7,16 +7,21 @@ import shutil
 from pathlib import Path
 
 from .. import gitops, replies
-from .base import Context, Workspace, free_gb
+from ..config import ignored_logins, review_identities
+from ..gh import pr_writer
+from .base import Context, Workspace, defer_unfetched, free_gb
 from .lake import (CACHE_GET, CACHE_GET_TIMEOUT, PIN_FILES, LakeSetup, ensure_lake_cache, lake_pin,  # noqa: F401
                    link_lake_packages, prepare_lake, shared_packages)
 
 
 def fresh_worktree(ctx: Context, content: Path, name: str, kind: str, ws: Workspace | None = None) -> Path:
     """A detached worktree of the content checkout at its current HEAD (origin/<branch>), with its
-    Lake packages linked to the machine's shared copy for its pin (`wire_worktree`)."""
+    Lake packages linked to the machine's shared copy for its pin (`wire_worktree`). With a workspace,
+    the job is deferred when its pin cannot be fetched for disk space (`defer_unfetched`)."""
     wt = _add_worktree(content, ctx.wdir / kind / name)
     wire_worktree(ctx, content, wt, ws)
+    if ws is not None:
+        defer_unfetched(ctx, ws, wt)
     return wt
 
 
@@ -109,13 +114,16 @@ def release_branch(content: Path, branch: str, keep: Path | None = None) -> list
 
 def pr_branch_worktree(ctx: Context, content: Path, name: str, pr: int, branch: str,
                        ws: Workspace | None = None) -> tuple[Path, str]:
-    """A worktree on the pull request's branch at its current head, wired for the branch's own pin.
+    """A worktree on the pull request's branch at its current head, wired for the branch's own pin (with a
+    workspace, the job is deferred when that pin cannot be fetched for disk space, `defer_unfetched`).
     Returns (worktree, head sha)."""
     wt = _add_worktree(content, ctx.wdir / "pr" / name)
     fetched = gitops.fetch_pr_head(wt, pr)        # the head ref, or the test merge's second parent
     release_branch(content, branch, keep=wt)      # an earlier lane's worktree may still hold the branch
     gitops.git(wt, "checkout", "-q", "-B", branch, fetched)
     wire_worktree(ctx, content, wt, ws)
+    if ws is not None:
+        defer_unfetched(ctx, ws, wt)
     return wt, gitops.git(wt, "rev-parse", "HEAD").strip()
 
 
@@ -171,19 +179,21 @@ def events_from_api(reviews: list[dict], comments: list[dict], inline: list[dict
 
 
 def flip_labels(ctx: Context, pr: int, events: list[replies.Event], head_sha: str, owner, answerers=()) -> str:
-    """`owner` is the author; `answerers` the logins whose replies count as the author's (the pool)."""
+    """`owner` is the author; `answerers` the logins whose replies count as the author's (the pool, and the
+    review identities: `base.pr_answerers`). The labels are written through `gh.pr_writer`."""
     r = ctx.cfg.replies
     owners = {owner, *answerers}
     want, drop = replies.wanted_label(events, owners, head_sha, markers=r.review_markers,
                                       housekeeping=r.housekeeping_prefixes, approvers=r.approvers,
-                                      ignore=set(r.ignore_logins), awaiting_author=r.awaiting_author,
+                                      ignore=ignored_logins(ctx.cfg), awaiting_author=r.awaiting_author,
                                       awaiting_review=r.awaiting_review, maintainers=set(r.maintainer_logins),
-                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner)
+                                      maintainer_prefix=r.maintainer_review_prefix, owner=owner,
+                                      identities=review_identities(ctx.cfg))
     repo = ctx.cfg.repositories.content
     have = {label["name"] for label in ctx.gh.api(f"repos/{repo}/issues/{pr}/labels")}
     if want and want not in have:
-        ctx.gh.write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [want]})
+        pr_writer(ctx).write("POST", f"repos/{repo}/issues/{pr}/labels", {"labels": [want]})
     for label in drop:
         if label in have:
-            ctx.gh.write("DELETE", f"repos/{repo}/issues/{pr}/labels/{label}")
+            pr_writer(ctx).write("DELETE", f"repos/{repo}/issues/{pr}/labels/{label}")
     return want or "approved"

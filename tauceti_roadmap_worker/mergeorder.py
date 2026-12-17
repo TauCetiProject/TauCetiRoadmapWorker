@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import depgraph
-from .gh import GHError
+from .gh import GHError, pr_writer
 
 
 def _order(ctx) -> list[str]:
@@ -371,6 +371,6 @@ def refresh(ctx, only: set[int] | None = None, listing: bool = False) -> list[st
         elif new == body:
             lines.append(f"#{p['pr']} {p['name']}: unchanged")
         else:
-            ctx.gh.write("PATCH", f"repos/{repo}/pulls/{p['pr']}", {"body": new})
+            pr_writer(ctx).write("PATCH", f"repos/{repo}/pulls/{p['pr']}", {"body": new})
             lines.append(f"#{p['pr']} {p['name']}: merge order updated")
     return lines

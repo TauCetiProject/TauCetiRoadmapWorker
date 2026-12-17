@@ -6,7 +6,8 @@
 # A URL is fetched once per start and saved in the project state directory
 # (~/.local/state/tauceti/projects/<project.name>/tauceti-roadmap.toml).
 # The format this file is written in. A worker refuses a version it does not read before doing any
-# work; within a version, keys it does not know are warnings (`doctor` lists them).
+# work; within a version, keys it does not know are warnings (`doctor` lists them). 2: the version a file
+# needs to list [roadmap] review_bot_logins, so that a worker too old to read that list refuses to run.
 # Settings of one host or operator ([sandbox], [worker], [board] dispatch, [sources] local_dirs,
 # [agents] timeout_minutes) belong in that operator's overlay file instead (`--overlay`), not here.
 schema_version = 1
@@ -117,6 +118,14 @@ pr_label = "roadmap-worker"
 open_as_draft = true
 # Roadmaps already on main that open pull requests extend: suppliers for everyone, never consumers.
 main_extended = []
+# The logins (`<slug>[bot]`) of the GitHub Apps under which the project's hosts write their reviews,
+# replies, housekeeping notes and labels on roadmap pull requests (a host's `[worker]
+# review_token_command`, set in its overlay). Every host reads a comment under one of them as the same
+# comment of a pool member: one of the workers' own, never a review by another party to answer. App
+# logins only, never github-actions[bot], and only an App whose key the project's hosts alone hold.
+# Listing one needs schema_version = 2, set once every host and the hosted runner run a worker that
+# reads this list (docs/OPERATORS.md, "Running a fleet"). Empty: no host writes under such an identity.
+review_bot_logins = []
 # What a roadmap does with a statement its supplier (a roadmap of the repository) does not state:
 # "contract" declares a supplier gap (`gap:<slug>`, a `What <Supplier> must provide` line), which the
 # intake announces and a review may accept conditionally; "add" leaves no gap: the same pull request
@@ -227,6 +236,13 @@ idle_seconds = 600
 # round starts, except the folder of the job it is about to run and those of jobs whose submission
 # is still to be finished. 0 = they are never removed.
 keep_job_days = 3
+# Gigabytes free on the state directory's disk below which a worker starts no job whose lane checks out
+# and builds the roadmap (port, red team, red-team fix, gate, pull-request review); it logs
+# `skip <JOB>: only N GB free …` and takes other work. At least 2. Fetching the shared Lake packages of a
+# pin needs 20 GB whatever this says (a ready pin costs nothing): below 20 GB a build job whose pin is not
+# ready is put back, uncounted, and left until the pin is ready or the disk has room. Lower it only on a
+# host whose pins are provisioned.
+min_free_gb = 20
 
 [claims]
 # Seconds a job lease lasts after its last renewal. A worker that dies holds its job this long, and
@@ -277,11 +293,26 @@ label = "ai-found-no-errors"
 # run, and off merged pull requests. `board sync` does not touch it. Empty: no default label.
 dependency_label = ""
 # The label the same run keeps (when it is given no `--approval-label`) on an open roadmap pull request
-# exactly while a human approval is all it still needs: it carries `label` and not `[replies]
-# awaiting_author`, waits for nothing, is no draft, has no approving review and no requested changes,
-# is not in the merge queue and does not conflict with its base branch. `board sync` takes it off when
-# it puts `awaiting_author` on. Empty: the run keeps no such label.
+# exactly while a human approval is all it still needs: it carries `label` and neither `[replies]
+# awaiting_author` nor `scope_label`, waits for nothing, is no draft, has no approving review and no
+# requested changes, is not in the merge queue and does not conflict with its base branch. `board sync`
+# takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
 approval_label = ""
+# Nor does that label stand on a pull request whose Lean files import a module that these packages lack at
+# the pins its merge builds with (the base branch's lake-manifest.json, or its own when it changes that
+# file and its author is in `[roadmap] pool`); `roadmaps stale-imports` lists such imports. Root module name -> the package's name in
+# lake-manifest.json; an import of any other root is not checked. {}: none is.
+pinned_packages = { TauCeti = "TauCeti", Mathlib = "mathlib" }
+# The label a review puts on a pull request whose roadmap it flags as possibly out of scope: its report's
+# `Scope:` line says the subject is another field's (physics, chemistry, finance, ...) or that no refereed
+# journal or established publisher states the headline targets. The comment then opens with a warning
+# under its verdict, which names the label. The lane that posts the review adds the label, through the
+# identity that writes `label` (`[worker] review_token_command`, else the operator's token); the worker
+# never takes it off, and never puts it back on a pull request it was taken off: only a maintainer removes
+# it, and that decision stands. While it is on, the pull request does not get `approval_label`, and loses
+# it. Create the label in the content repository first (e.g. "possibly-out-of-scope"). Empty: no label is
+# written; the comment still opens with the warning.
+scope_label = ""
 per_run = 3
 # Each roadmap folder of an accepted pull request whose title and description are not what its review
 # read (they changed since, or the review predates the check of the text against the change: its
@@ -482,7 +513,8 @@ claude_hook = true
 # A comment counts as a review when it comes from someone else, or when one of these markers
 # appears in its first 60 characters. A reply must never name a marker in its first 40 characters.
 # A comment of the author's side that opens with an attribution line (`*🤖 Written by Claude*`,
-# `Drafted with ...`, `Posted for ... by ...`) is read from the text after that line.
+# `Drafted with ...`, `Posted for ... by ...`) or a speaker prefix (`:robot: Claude says:`) is read
+# from the text after it.
 review_markers = ["ChatGPT", "GPT-", "Astra", "🤖", ":robot:", "AI-assisted", "Deep re-review", "Deep review"]
 # Logins whose APPROVED review at the current head clears both labels (the human merger).
 approvers = []

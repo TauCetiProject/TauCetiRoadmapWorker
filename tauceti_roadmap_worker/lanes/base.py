@@ -44,11 +44,12 @@ from .. import (
     usage,
 )
 from ..board import Board, Job
-from ..config import Config, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
+from ..config import Config, adds_to_suppliers, gap_mode, held_mode, review_identities, stamp, stamped
 from ..depgraph import read_order
-from ..gh import GH, GHError, check_fence, transient
+from ..gh import GH, GHError, check_fence, pr_writer, transient
 from ..paths import sanitize_worker_id
-from .lake import MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, prepare_lake, wire_packages  # noqa: F401 (re-exports)
+from .lake import (MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, lake_pin,  # noqa: F401 (re-exports)
+                   prepare_lake, ready_pin, wire_packages)
 
 PR_MARKER = "tauceti-roadmap-pr"
 
@@ -71,6 +72,9 @@ class Context:
     # kind -> minutes: this worker is the overflow for jobs of that kind, and takes one only once it has
     # waited that long for the workers that have it first (`work --overflow`)
     overflow: dict = field(default_factory=dict)
+    # The host's review identity (`gh.Identity`, `[worker] review_token_command`), under which the worker's
+    # own writes on roadmap pull requests go out (`gh.pr_writer`); None: they go out under `gh`.
+    review_identity: object = None
 
     def sources_fetcher(self) -> fetcher.Fetcher:
         return fetcher.Fetcher(fetcher.client_from_config(self.cfg, self.transport), sources.cache_root(self.state),
@@ -112,7 +116,7 @@ class Workspace:
 @dataclass
 class LaneResult:
     job: str
-    status: str            # submitted | failed | limited | needs-references | skipped | dry-run | lease-lost
+    status: str            # submitted | failed | limited | needs-references | skipped | dry-run | lease-lost | moot
     detail: str = ""
     url: str = ""
     retry_at: dt.datetime | None = None
@@ -147,12 +151,23 @@ class LaneBlocked(LaneError):
     """The job cannot go on without a human (a merge-order cycle): it is set to `state:blocked`."""
 
 
+class LaneMoot(LaneError):
+    """The job has nothing left to do, and never will (its pull request was merged, every review it was
+    filed for has been answered): the worker closes it as `superseded` (`worker.close_moot`) instead of
+    releasing it to be claimed and stopped again."""
+
+
 # --- shared lookups -------------------------------------------------------------------------------
 
 def pr_answerers(cfg, owner: str) -> set[str]:
-    """Who may answer for a pull request: its author, plus every pool member when the author is in the pool."""
+    """Who may answer for a pull request: its author, plus every pool member when the author is in the pool,
+    plus the project's review identities (`config.review_identities`) on every pull request. Those are no
+    author: like a pool member on another member's pull request, they speak for the author only in reply
+    form (`replies.speaks_for_author`), and their housekeeping notes and carried records are no reviews. On a
+    pull request outside the pool, the worker that answers for its author (the author's own) writes under
+    them too, so its replies count there as well; nothing else of theirs does."""
     pool = set(cfg.roadmap.pool)
-    return {owner} | pool if owner in pool else {owner}
+    return ({owner} | pool if owner in pool else {owner}) | review_identities(cfg)
 
 
 def pr_operator(cfg, owner: str) -> str:
@@ -439,6 +454,14 @@ TEMP_ROOTS = re.compile(board.TEMP_ROOT)
 OVERLAP_LINE = re.compile(r"(?m)^[\s>*_-]*Overlap check\**\s*:")      # the line a review closes its overlap audit with
 SOURCE_LINE = re.compile(r"(?m)^[\s>*_-]*Source independence\**\s*:")  # ... and its check of wording and arrangement
 RESEARCH_LINE = re.compile(r"(?m)^[\s>*_-]*Research link\**\s*:")      # ... and how the roadmap connects to research
+# What a report's `Scope:` line holds (`Lane.provenance_problems`), said to a report that lacks it.
+SCOPE_FORMS = (": every report states, beside `Research link:` and not as a bullet of `## For the human reviewers`, "
+               "whether the roadmap is mainstream mathematics, in one of two forms: `Scope: mainstream mathematics — "
+               "<the refereed sources that state the headline targets, each with its journal (volume, year) or "
+               "publisher and year as verified>` or `Scope: POSSIBLY OUT OF SCOPE — <which test fails, the field or "
+               "published mathematics, with the evidence: the field of the headline targets; each headline source "
+               "with its venue, or \"no refereed source found\" with what was searched>` (the section on copyright, "
+               "licences and scope)")
 
 
 def scrub_paths(text: str, state: Path, home: Path) -> str:
@@ -757,10 +780,12 @@ class Lane:
                 return (f"the red-team pass pinned to ({pinned}) must be independent of this job's author: "
                         f"another agent or model writes it")
         if builds(job):
-            free = free_gb(ctx.state)
-            if free is not None and free < MIN_FREE_GB_BUILD:
+            free, floor = free_gb(ctx.state), ctx.cfg.worker.min_free_gb
+            if free is not None and free < floor:
                 return (f"only {free:.0f} GB free on the state directory's disk; a lane that builds the roadmap "
-                        f"needs {MIN_FREE_GB_BUILD} GB")
+                        f"needs {floor:g} GB ([worker] min_free_gb)")
+            if free is not None and free < MIN_FREE_GB_BUILD and waits_for_pin(ctx, job):
+                return unfetched_reason(free)
         # A `local:` answer: the text never travels, so only an operator who holds it resumes the job.
         index = sources.cache_root(ctx.state) / "local-index.json"
         for need in references.local_needs(job):
@@ -834,6 +859,7 @@ class Lane:
             # The content checkout elaborates with the machine's shared Lake packages for its pin (fetched
             # once per pin, under the lock and the disk guard), exactly as a port worktree builds with them.
             ws.extra["lake"] = prepare_lake(content_dir, ctx.state, fetch=not ctx.dry_run, free=free_gb)
+            defer_unfetched(ctx, ws, content_dir)
             warning = ws.extra["lake"].warning
         else:
             # Relinked for its pin even when nothing is built: the briefs point agents at the pinned sources there.
@@ -976,9 +1002,12 @@ class Lane:
 
     def provenance_problems(self, ws: Workspace, report: str, *, line: bool) -> list[str]:
         """What a report lacks when its brief asked for the check of copyright, licences and scope: the
-        `## For the human reviewers` section (with `- none` when nothing is flagged) and, when `line`
-        (an acceptance, a red-team pass), the `Source independence:` line and, in a round whose brief
-        asks for it, the `Research link:` line. A round briefed before the check existed owes none."""
+        `## For the human reviewers` section (with `- none` when nothing is flagged); when `line` (an
+        acceptance, a red-team pass), the `Source independence:` line and, in a round whose brief asks for
+        it, the `Research link:` line; and, whatever the verdict, in a round whose brief asks for it, the
+        `Scope:` line in one of its two forms (`prreviews.scope_statement`, `prreviews.scope_form`): the
+        line flags a roadmap that is possibly out of scope, whether or not the review asks for changes. A
+        round briefed before a check or a line existed owes none."""
         briefs = [p.read_text(encoding="utf-8", errors="replace") for p in ws.job_dir.glob("brief*.md")]
         if not any("`Source independence:`" in b for b in briefs):
             return []
@@ -991,6 +1020,11 @@ class Lane:
             problems.append("report: no `Research link:` line: it says in at most 60 words which published results or "
                             "lines of current research the roadmap's headline targets serve, or `none found` (the "
                             "section on copyright, licences and scope)")
+        if any("`Scope:`" in b for b in briefs):
+            scope = prreviews.scope_statement(report)
+            if scope is None or not prreviews.scope_form(scope[1]):
+                problems.append(("report: no `Scope:` line" if scope is None else
+                                 "report: the `Scope:` line is in neither of its two forms") + SCOPE_FORMS)
         if prreviews.human_flags(report) is None:
             problems.append(f"report: no `## {prreviews.HUMAN_SECTION}` section with its bullets: one for each question "
                             "a human decides (the scope, a licence), or `- none`")
@@ -1424,23 +1458,35 @@ class Lane:
                     f" What it wrote is kept in `{kept}` (laid out like the repository). Start from it: put what is sound "
                     "back in place and repair the listed problems, rather than starting over." if kept.is_dir() else ""))
 
-    def post_once(self, ctx: Context, read, post, mine) -> dict:
+    def post_once(self, ctx: Context, read, post, mine, logins=(), here=None) -> dict:
         """A comment posted once: before each try, the comments `read` returns are searched for one of
         the operator's whose body `mine` recognises, which an earlier try posted though its answer was
-        lost (in this attempt or an earlier one), and only without one is `post` called. The read and
-        the post are tried again like a push."""
+        lost (in this attempt or an earlier one), and only without one is `post` called. A comment under
+        one of `logins` (the review identities, under which every host of the project writes) is such a
+        try only when `here` also recognises its body as this worker's (`written_here`): another host's
+        would stand in for a comment this one owes. The read and the post are tried again like a push."""
+        own, shared = ctx.operator.lower(), {str(x).lower() for x in logins}
+
         def once():
             for c in reversed(read() or []):
-                if (c.get("user") or {}).get("login", "").lower() == ctx.operator.lower() and mine(c.get("body") or ""):
+                login, text = (c.get("user") or {}).get("login", "").lower(), c.get("body") or ""
+                if mine(text) and (login == own or login in shared and here is not None and here(text)):
                     return c
             return post()
         return self.push(once) or {}
 
-    def comment_once(self, ctx: Context, repo: str, number: int, body: str, mine) -> dict:
-        """`body` posted once on issue or pull request #number of `repo` (see post_once)."""
+    def comment_once(self, ctx: Context, repo: str, number: int, body: str, mine, review: bool = False) -> dict:
+        """`body` posted once on issue or pull request #number of `repo` (see post_once). `review`: one of
+        the worker's own comments on a roadmap pull request (a review, a reply, a note): written through the
+        host's review identity (`gh.pr_writer`), and one an earlier try of this worker posted is found under
+        the review identities' logins (`config.review_identities`, `written_here`) as under the operator's
+        (the identity may have been refused, or set up, since)."""
         path = f"repos/{repo}/issues/{number}/comments"
+        writer = pr_writer(ctx) if review else ctx.gh
         return self.post_once(ctx, lambda: ctx.gh.api(path + "?per_page=100", paginate=True),
-                              lambda: ctx.gh.write("POST", path, {"body": body}), mine)
+                              lambda: writer.write("POST", path, {"body": body}), mine,
+                              review_identities(ctx.cfg) if review else (),
+                              lambda text: written_here(text, body, ctx.worker_id))
 
     def comment_on_board_pr(self, job: Job, ctx: Context, ws: Workspace, body: str) -> str:
         """The job's comment on its board pull request, posted once: a comment of the operator's whose
@@ -1893,6 +1939,46 @@ def builds(job: Job) -> bool:
         job.kind == "fix" and board.parse_job_id(job.id).subject == "RT")
 
 
+LAKE_WAIT = "lake-wait.json"     # in the job's folder: the pin a build job waits for (`defer_unfetched`)
+
+
+class LaneDeferred(Exception):
+    """The job cannot run on this host now, for a reason of the host and not of the job: the worker ends the
+    round as for a job that was not eligible (`skipped`: released to `state:available`, no failure counted,
+    `worker.run_job`)."""
+
+
+def unfetched_reason(free: float) -> str:
+    return f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free ({free:.0f} GB free)"
+
+
+def defer_unfetched(ctx: Context, ws: Workspace, checkout: Path) -> None:
+    """After the Lake setup of a job's checkout: a job whose lane builds the roadmap (`builds`) does not run when
+    the setup could not fetch the pin's packages for disk space (`LakeSetup.low_disk`: below 20 GB, which
+    `[worker] min_free_gb` may let such a job start under), since its build would make Lake fetch them itself.
+    The pin is kept in the job's folder (LAKE_WAIT), so that `eligible` leaves the job before claiming it
+    while that pin is not ready and the disk is below 20 GB, and LaneDeferred ends the round. A setup that
+    could fetch forgets a pin kept earlier."""
+    if not ws.job_id or not builds(board.new_job(ws.job_id)):
+        return
+    setup, wait = ws.extra.get("lake"), ws.job_dir / LAKE_WAIT
+    if not getattr(setup, "low_disk", False):
+        wait.unlink(missing_ok=True)
+        return
+    wait.write_text(json.dumps({"packages": str(setup.packages), "pin": lake_pin(checkout)}) + "\n", encoding="utf-8")
+    free = free_gb(ctx.state)
+    raise LaneDeferred(unfetched_reason(free) if free is not None else setup.reason)
+
+
+def waits_for_pin(ctx: Context, job: Job) -> bool:
+    """Whether the job's last round was deferred for a pin (`defer_unfetched`) that is still not ready."""
+    try:
+        wait = json.loads((ctx.wdir / "jobs" / claims.ref_safe(job.id) / LAKE_WAIT).read_text(encoding="utf-8"))
+        return ready_pin(Path(wait["packages"])) != wait["pin"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 PENDING_DIR = "pending-push"
 PUSH, PULL_REQUEST, COMMENT, SUBMITTED = "push", "pull-request", "comment", "submitted"
 CONTENT_PUSH, CONTENT_COMMENT = "content-push", "content-comment"
@@ -1931,6 +2017,19 @@ def same_job_and_head(text: str, marker: dict) -> bool:
     """Whether a comment's worker marker names the job and the head that `marker` names."""
     found = prreviews.worker_marker(text)
     return bool(marker.get("job")) and (found.get("job"), found.get("head")) == (marker["job"], marker.get("head"))
+
+
+def written_here(text: str, body: str, worker: str) -> bool:
+    """Whether a comment under a review identity's login (`config.review_identities`: every host of the project
+    writes under it) is this worker's earlier try at posting `body` (`Lane.post_once`): its text is `body`
+    (posting it again would add nothing, whoever posted it), or it is a pull-request review whose marker names
+    `worker` and the verdict `body` states (a later attempt of this worker renders the same review). Another
+    host's review of the same job and head names another worker, or another verdict, and this one is posted.
+    A comment under the operator's own login needs no such test: only this operator's hosts write under it."""
+    if text.strip() == body.strip():
+        return True
+    found, want = prreviews.prreview_marker(text), prreviews.prreview_marker(body)
+    return bool(want and worker) and (found.get("worker"), found.get("verdict")) == (worker, want.get("verdict"))
 
 
 def pending_path(ctx: Context) -> Path:
@@ -2100,6 +2199,7 @@ def restore_pending(ctx: Context, job: Job, ws: Workspace, pending: dict) -> Non
         if "lake" in ws.extra:          # the kept commit may pin other packages than the main it is restored onto
             fetch = bool(ctx.cfg.gates.build or ctx.cfg.gates.elaborate) and not ctx.dry_run
             ws.extra["lake"] = prepare_lake(ws.workdir, ctx.state, content=ws.content, fetch=fetch, free=free_gb)
+            defer_unfetched(ctx, ws, ws.workdir)       # the kept run stays for the next attempt
     base = content.get("base") or kept_commit(pending, "board").get("base")
     if base:
         ws.extra["push_base"] = ws.extra["head"] = base
