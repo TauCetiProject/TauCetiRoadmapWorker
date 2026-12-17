@@ -300,14 +300,18 @@ approval_label = ""
 # lake-manifest.json; an import of any other root is not checked. {}: none is.
 pinned_packages = { TauCeti = "TauCeti", Mathlib = "mathlib" }
 # The label a review puts on a pull request whose roadmap it flags as possibly out of scope: its report's
-# `Scope:` line says the subject is another field's (physics, chemistry, finance, ...) or that no refereed
-# journal or established publisher states the headline targets. The comment then opens with a warning
-# under its verdict, which names the label. The lane that posts the review adds the label, through the
-# identity that writes `label` (`[worker] review_token_command`, else the operator's token); the worker
-# never takes it off, and never puts it back on a pull request it was taken off: only a maintainer removes
-# it, and that decision stands. While it is on, the pull request does not get `approval_label`, and loses
-# it. Create the label in the content repository first (e.g. "possibly-out-of-scope"). Empty: no label is
-# written; the comment still opens with the warning.
+# `Scope:` line says the subject is another field's (physics, chemistry, finance, ...), that no refereed
+# journal or established publisher states the headline targets, that they are the author's own, or that
+# they serve no theory one can name. Set, it is also the scope gate: every review checks scope and fit
+# first and, when the check fails, reviews nothing else; its comment says the roadmap was not reviewed and
+# it puts the label on. While the label is on, `board sync` files no review round, no check of the text
+# and no gate round for the pull request, closes its rounds nobody took, and neither `label` nor
+# `approval_label` stands on it. A maintainer removes it to have the roadmap reviewed in full (or closes
+# the pull request); an operator may put it on by hand to hold a pull request's reviews. The lane adds the
+# label through the identity that writes `label` (`[worker] review_token_command`, else the operator's
+# token); the worker never takes it off, and never puts it back on a pull request it was taken off. Create
+# the label in the content repository first (e.g. "possibly-out-of-scope"). Empty: no gate and no label; a
+# review still states the scope, and the comment of a flagged one still opens with the warning.
 scope_label = ""
 per_run = 3
 # Each roadmap folder of an accepted pull request whose title and description are not what its review
