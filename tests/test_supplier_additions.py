@@ -149,8 +149,10 @@ def test_a_configuration_without_the_key_runs_in_contract_mode():
     assert config.Roadmap().supplier_gaps == "contract"
 
 
-# The rendered briefs (every placeholder `__X__` given the value `<X>`) and their templates in the default mode:
-# the hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte.
+# The rendered briefs (every placeholder `__X__` given the value `<X>`, but the slots of the maintainers' recorded
+# decisions on scope, given what a board that records none renders) and their templates in the default mode: the
+# hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte, and so
+# does a board that records no decision on scope (`[prreview] scope_decisions` empty).
 RENDERED = {
     "target": "ff2a56edf1b87a0f8bbba2a89e7e9c1aeec0da8f68e7ddc8fff32388a0214072",
     "design": "dd5ecfc44b15d1a6ee88d5df4677e7bcbac6ca4cc2cd129e80ee17129087bb4d",
@@ -170,16 +172,16 @@ TEMPLATES = {
     "target": "a214a6317408c7d8dadcfb1fd6d17308e6c6efc965ec69900e31168f6f6efa27",
     "design": "efe2142df053253aceb0da44a6a86118447689290f4cd475aa09e577efcc8aed",
     "package": "a5fb3d17e0d30e0b4878476b60df5ccdfca464fdfbeffff4574e6c8874a7c725",
-    "review": "3f0f227c3f1dcd16b472857332e16b9cb23061280ea60d676f041e48e0a3808a",
+    "review": "af5603d315d6807fe1c1d8d465e62b288bd0fe2c2a8f134cf91dd9455f72dc55",
     "fix": "870afbf36d957c00350502eacdd5af2432bafea7a18fafef4a8719dbc884a487",
     "port": "4b4e4ba160e8a2ff61f4ebfb5208f41a75b53d7cad5b3916a0393afa888a5aff",
-    "redteam": "944a7bb7c867dc015ec380c936e28b2732b2a5c942974360122a2221c23d6772",
+    "redteam": "9e84944031b114699cb37d6b74a3ae171668df969c4a785c336e90ad074b346a",
     "gate": "4477a677cc73eee0f4964f445a67dce6de9ffa58a6b862cfe6d39bed1cab6be4",
     "errata": "f0835c1fd47bb78b488e7ef723fba627b1d9040df6ca0fb4eba384463e4de969",
-    "prreview": "207ce14ec061af3087e9f6172112c79adc222fbb33b0d0556003900a2f5ec2c3",
+    "prreview": "bedc77fe7b5f47fe34dae7484c893a4a6990033201404099cd1c3a3aba66042f",
     "report": "03cfb8323e650a06f70002955d2c41410bf3b971cece894d267ec19d6f3fa55b",
     "redteam-section": "f4e02136c05c2f61184b7462fb5a0a179028990f98d91890bac87eca3986cdd7",
-    "review-web": "06c524f9b039646a80dffab35ba04b2fe1af46738a3a00a22901d09aa13e1c35",
+    "review-web": "518e2434683b611c5e9ca8abaf716e69d4d8f42f24970c6dee870b2f4009e30b",
 }
 
 
@@ -189,7 +191,9 @@ def sha(text: str) -> str:
 
 @pytest.mark.parametrize("lane", prompts.BRIEFS)
 def test_the_default_renders_every_brief_byte_identical(lane):
-    values = {k: f"<{k}>" for k in prompts.placeholders(lane)}
+    none = {**base_lane.scope_decision_values(example_config()),
+            "SCOPE_DECISIONS_STEP": prreview_lane.scope_decisions_step(example_config())}
+    values = {k: none.get(k, f"<{k}>") for k in prompts.placeholders(lane)}
     assert sha(prompts.template(lane)) == TEMPLATES[lane]
     assert sha(prompts.render(lane, values)) == RENDERED[lane]
     assert sha(prompts.render(lane, values, mode=config.gap_mode(example_config()))) == RENDERED[lane]
@@ -1425,7 +1429,7 @@ def test_the_package_review_owes_the_citation_table(tmp_path, monkeypatch):
     pkg = ws.package(cfg, "Clocks")
     (pkg / "review.json").write_text(json.dumps({"review": {"status": "needs_changes", "findings": 1}}))
     ws.report.write_text("# Review of Clocks (package, round 1)\n\n## R01 (P2) — x\n\ny\n")
-    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])
     monkeypatch.setattr(review_lane.gitops, "changed_files", lambda path: [])
     problems = ReviewLane().check(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
     assert any(p.startswith("report: no table of supplier citations") and "1.1 cites Widgets" in p for p in problems)
@@ -1470,7 +1474,7 @@ def test_a_red_team_pass_owes_the_citation_table(tmp_path, monkeypatch):
     ws.extra.update(pr=3, head="a" * 40)
     job = new_job("RT-Clocks~1a", inputs={"board_pr": 3, **ADD_STAMP})
     monkeypatch.setattr(redteam_lane, "report_problems", lambda *a: [])
-    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])
     monkeypatch.setattr(redteam_lane.gitops, "changed_files", lambda path: [])
     ws.report.write_text("# Red team\n\n## R01 (P2) — x\n\ny\n")
     problems = redteam_lane.RedTeamLane().check(job, lane_ctx(add_cfg(), tmp_path), ws)
