@@ -33,14 +33,22 @@ functions over README texts (no /tmp lists, no hard-coded pull requests or bundl
   pull requests, in merge-order rank: what must merge before it. The PR paragraph carries this
   chain only, never a position number, because a position in a moving list goes stale the moment
   another pull request opens or merges.
+* `sign_problems(text, own, names)` finds the citations of other roadmaps, in the statements of dependency
+  (`*Needs:*` lines, `### Dependencies` subsections), in a form the content repository's goal reader drops
+  or misreads: a list after a singular or bare opener (`Name §2.5, and 3.4`, `Name 1.3, 7.1`), whose ids
+  the reader reads with no sign of their own it drops when the citing README has a section of that number
+  (read by `citereader`, a copy of that reader), and a private shorthand (`base 4.7`, `1.2 there`), whose
+  ids it reads as the citing roadmap's own. None of this shows while the cited roadmaps are absent from the
+  tree, so no other check sees it.
 """
 
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from bisect import bisect_right
+from collections import Counter, defaultdict
 
-from . import sectiontags
+from . import citereader, sectiontags
 
 EXCL = re.compile(
     r"consumed by|consumer|(?i:downstream)|\bNo\b[^.]{0,80}\binput\b|not an input|not a prerequisite|supplies to|"
@@ -802,3 +810,300 @@ def repair_upward(text: str, readmes: dict[str, str], main_extended: set[str] | 
         if not moved:
             break
     return text, notes
+
+
+# --- the form of a citation of another roadmap on a supplier line ------------------------------------------
+
+# The rule, in the words a refusal and the operator's command quote (the briefs state it in
+# `prompts/sections/readme-shape.md`).
+SIGNS_RULE = ("on a `*Needs:*` line and in a Dependencies paragraph, a section of another roadmap is written with "
+              "that roadmap's full name and a sign: `§` for one section and `§§` for a list or a range (`Name §§1.3, "
+              "7.1 and 8.1`), `Layer` for one layer and `Layers` for several (`Name Layers 2 and 3`), and the name "
+              "again before each kind in a list that mixes them (`Name Layer 1 and Name §§3.1, 3.3`); an id of this "
+              "roadmap's own is written without a roadmap's name, and no shorthand stands for another roadmap there "
+              "(`base 4.7`, `1.2 there`). The content repository's reader drops an id listed with no sign of its own "
+              "after a singular or bare opener whenever this roadmap has, or later gains, a section of that number")
+OPENERS = {"§": "the singular opener §", "Layer": "the singular opener Layer", "bare": "a bare opener (no sign)"}
+SHORTHAND_NOTE = "name the roadmap in full if this is another roadmap's section"
+# A shorthand for another roadmap: `base` (`the base's`) before a signed id, an id that opens with a digit, or
+# `Layer(s)`; and a list of ids followed by `there` that no verb follows (`in 2.3 there is` is prose).
+SHORTHAND_BASE = re.compile(r"(?<![\w.§])[Bb]ase(?:['’]s)?[ \t]+(?=§|[Ll]ayers?[ \t]|\d)")
+SHORTHAND_ID = re.compile(r"(?<![\w.§])(?:(?P<sign>§§?)[ \t]?(?P<sec>" + citereader.SIGNED_TOK + r")|"
+                          r"(?P<word>[Ll]ayers?)[ \t]+(?P<layer>" + citereader.LAYER_ANY + r")|(?P<tok>"
+                          + citereader.TOK + r"))")
+THERE = re.compile(r"[ \t]*\n?[ \t]*there\b(?![ \t]*\n?[ \t]*(?:is|are|was|were|exists?|remains?|holds?|lies|lie|"
+                   r"comes?|appears?|will|would|can|may|must|should|might)\b)")
+# A roadmap that extends another (`<Name>PartII`), whose base is presumably `<Name>`.
+PART = re.compile(r"(.+?)Part(?:II|III|IV|V|VI|VII|VIII|IX|X)")
+# A heading or bold label of the README that opens with `Base`: then `base <id>` may be an id of its own.
+OWN_BASE = re.compile(r"(?m)^(?:#{1,6}[ \t]+|[ \t]*(?:[-*+][ \t]+)?\*\*)(?:§[ \t]?)?Base\b")
+# The word before an id that makes it a source's locator, not a shorthand (`Lemma 1.2 there`).
+LOCATOR_WORDS = frozenset({
+    "theorem", "thm", "lemma", "lem", "proposition", "prop", "corollary", "cor", "definition", "def", "defn",
+    "example", "ex", "exercise", "remark", "rem", "section", "sec", "sections", "chapter", "chap", "ch", "equation",
+    "eq", "eqn", "page", "pages", "p", "pp", "item", "items", "step", "part", "case", "note", "figure", "fig",
+    "table", "appendix", "paragraph", "para", "line", "lines", "claim", "fact", "conjecture", "construction",
+    "notation"})
+SENTENCE_END = re.compile(r"[.!?](?=\s)|\n(?=[ \t]*(?:[-*+]|\d+\.)[ \t])|\n[ \t]*\n")
+SIGN_BEFORE = re.compile(r"(?:§§?[ \t]?|[Ll]ayers?[ \t]+)$")
+QUOTE_LIMIT = 160
+
+
+def sign_problems(text: str, own: str, names, before: str | None = None, defines=None) -> list[str]:
+    """One problem for each citation of another roadmap in the README `text` that the content repository's
+    reader drops, or will drop once this README has a section of the same number, in its statements of
+    dependency (the `*Needs:*` and `*Prerequisites:*` labels to the end of their paragraphs, and the subsections
+    headed `Dependencies`, as the reader takes them; code fences aside), in line order: `line <n>: "<the
+    citation>": <why>. Write "<the corrected form>"`. `own`: the README's roadmap; `names`: the roadmaps a
+    citation can name (no other name is read).
+
+    A citation is reported when the reader (`citereader`, a copy of its reading) reads one of its ids after the
+    first as a section with no sign of its own, after a singular or bare opener (`Name §2.5, and 3.4`, `Name
+    1.3, 7.1`, `Name Layer 1 and §§3.1, 3.3`): the reader drops such an id whenever this README has a section of
+    that number. An aside in brackets hides no list; a range's end is read with its start, an id with a sign of
+    its own as it is written, an id after `Layer` as a layer: none of these is dropped. It is reported whether
+    or not the README has such a section now (it may gain one), and the problem says when it has.
+
+    `before`, the README before a change (None: the README is new), limits the report to what the change
+    answers for: a citation the reader drops now and did not drop before (a section the change adds may make
+    the reader drop an id of an untouched line), and a citation in a sentence of a statement of dependency that
+    the README before did not hold as often (whitespace aside). A line kept as it was, moved, or whose
+    neighbours changed is not the change's. `defines(name, id)`, when given, says whether the roadmap `name`
+    defines the section `id`: the reader asks it of a section id written with a hyphen or a minus (`C−1.1`),
+    which without it is not read as one id. A shorthand for another roadmap is no problem here: `sign_notes`."""
+    found = _list_findings(text or "", own, names, defines)
+    if before is None:
+        return [f["problem"] for f in found]
+    old = _list_findings(before, own, names, defines)
+    norm_old, norm_new = _normal(before), _normal(text or "")
+    drops_old = Counter((f["cited"], i, f["unit"]) for f in old for i in f["dropped"])
+    drops_new = Counter((f["cited"], i, f["unit"]) for f in found for i in f["dropped"])
+    return [f["problem"] for f in found
+            if norm_new.count(f["unit"]) > norm_old.count(f["unit"])
+            or any(drops_new[(f["cited"], i, f["unit"])] > drops_old[(f["cited"], i, f["unit"])] for i in f["dropped"])]
+
+
+def sign_notes(text: str, own: str, names) -> list[str]:
+    """Notes, never refusals: each place in a statement of dependency of the README `text` where a shorthand may
+    stand for another roadmap (`base 4.7`, `1.2 there`), which the reader would read as this roadmap's own ids.
+    A note names no roadmap and gives no form: only the author knows which roadmap is meant, if any. Reported:
+    `base` before a signed id, an id that opens with a digit or `Layer(s)` (unless the README's own ids open
+    with `Base`, or an id of the list is said to be this roadmap's own), and a list of ids followed by `there`
+    that no verb follows and no locator word (`Lemma`) precedes; outside every citation the reader reads, and
+    only where the sentence names another roadmap, or, for `base` in a `<Name>PartII` README, always."""
+    text = text or ""
+    names = {n for n in names if n}
+    if not names - {own}:
+        return []
+    read = citereader.reading(text, names, own)
+    spans = citereader.statement_spans(text)
+
+    def stated(pos: int) -> bool:
+        return any(a <= pos < b for a, b in spans)
+    citations: dict[int, list] = {}
+    for c in citereader.read_citations(read, names, own):
+        citations.setdefault(c.pos, []).append(c)
+    covered = [(pos, max(c.at + len(c.id) for c in group)) for pos, group in citations.items()]
+    others = re.compile(r"(?<![\w./])(" + citereader.name_alternation(names - {own}) + r")(?!\w)")
+    part = PART.fullmatch(own)
+    starts = _line_starts(read)
+    out = []
+    for start, end, items in _shorthands(read, text, names, covered, stated):
+        is_base = read[start:start + 4].lower() == "base"
+        if not (is_base and part and part.group(1) in names) and not others.search(_sentence(read, start, end)):
+            continue                    # the sentence names no other roadmap: no shorthand for one
+        ids = [ident for _kind, ident, _at in items]
+        out.append(f'line {bisect_right(starts, start)}: "{_tidy(text[start:end])}": a shorthand the reader reads as '
+                   f"this roadmap's own {'id' if len(ids) == 1 else 'ids'} ({_and(ids)}): {SHORTHAND_NOTE}")
+    return out
+
+
+def sign_refusal(problems: list[str], where: str = "README.md") -> list[str]:
+    """The lines a lane refuses a README with for `sign_problems`: the rule first, then each citation with its
+    line and its corrected form ([] when there is none)."""
+    if not problems:
+        return []
+    many = len(problems) != 1
+    rule = (f"{where}: {len(problems)} citation{'s' if many else ''} of other roadmaps on its supplier lines "
+            f"{'are' if many else 'is'} written in a form the content repository's reader drops or will drop. The "
+            f"rule: {SIGNS_RULE}. Each is listed with the form to write")
+    return [rule] + [f"{where} {p}" for p in problems]
+
+
+def _list_findings(text: str, own: str, names, defines=None) -> list[dict]:
+    """The citations `sign_problems` reports in the whole README, in line order, each as a dict: `line`, `start`
+    and `end` (offsets of the quoted citation), `problem`, `form` (the corrected citation), `cited`, `loose`
+    (its ids the reader reads implicitly), `dropped` (those the reader drops today), `unit` (the sentence of the
+    statement that holds it, whitespace normalised)."""
+    names = {n for n in names if n}
+    if not names - {own}:
+        return []
+    read = citereader.reading(text, names, own)
+    spans = citereader.statement_spans(text)
+    starts = _line_starts(read)
+
+    def span_of(pos: int) -> tuple[int, int] | None:
+        return next(((a, b) for a, b in spans if a <= pos < b), None)
+    citations: dict[int, list] = {}
+    for c in citereader.read_citations(read, names, own, defines):
+        citations.setdefault(c.pos, []).append(c)
+    own_ids = citereader.own_ids(text)
+    found = []
+    for pos, group in sorted(citations.items()):
+        loose = [c for c in group if citereader.droppable(c) and span_of(c.at)]
+        if not loose:
+            continue
+        name, op = group[0].cited, loose[0].form.rsplit("/", 1)[1]
+        items = sorted(group, key=lambda c: c.at)
+        also = [c.id for c in loose if c.id in own_ids]
+        one = len(also) == 1
+        why = (f"a list after {OPENERS[op]}; the reader is not sure that an id after the first with no sign of its "
+               f"own ({_and([c.id for c in loose])}) is {name}'s, and drops it whenever this roadmap has a section of "
+               "that number")
+        if also:
+            why += (f"; {_and(also)} {'is also a section' if one else 'are also sections'} of this roadmap: the reader "
+                    f"drops {'it' if one else 'them'}")
+        start, end = _name_start(text, read, pos), items[-1].at + len(items[-1].id)
+        form = _signed_form(name, text, start, end, items)
+        write = f'Write "{form}"'
+        if also:
+            write += (f" (or, if {_and(also)} {'is' if one else 'are'} meant as this roadmap's own, list "
+                      f"{'it' if one else 'them'} before any other roadmap's name on the line)")
+        a, b = span_of(loose[0].at)
+        line = bisect_right(starts, start)
+        found.append({"line": line, "start": start, "end": end, "form": form, "cited": name,
+                      "loose": [c.id for c in loose], "dropped": also,
+                      "unit": _normal(text[_sentence_start(text, a, start):_sentence_end(text, b, end)]),
+                      "problem": f'line {line}: "{_tidy(text[start:end])}": {why}. {write}'})
+    return found
+
+
+def _line_starts(text: str) -> list[int]:
+    starts = [0]
+    for line in text.split("\n")[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+    return starts
+
+
+def _normal(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _sentence_start(text: str, floor: int, pos: int) -> int:
+    """Where the sentence holding `pos` starts, not before `floor` (the start of its statement)."""
+    return max((m.end() for m in SENTENCE_END.finditer(text, floor, pos)), default=floor)
+
+
+def _sentence_end(text: str, ceiling: int, pos: int) -> int:
+    """Where the sentence holding `pos` ends, not after `ceiling` (the end of its statement)."""
+    stop = SENTENCE_END.search(text, pos, ceiling)
+    return stop.end() if stop else ceiling
+
+
+def _shorthands(read: str, raw: str, names: set[str], covered: list[tuple[int, int]], stated):
+    """(start, end, ids) of each possible shorthand for another roadmap in a statement of `read` (`sign_notes`):
+    `base` before a list of ids, and a list of ids followed by `there`, the list read as the reader reads one
+    (`citereader._continue`), none inside a citation the reader reads (`covered`)."""
+    out, done = [], 0
+    if "Base" not in names and not OWN_BASE.search(raw):
+        for m in SHORTHAND_BASE.finditer(read):
+            first = SHORTHAND_ID.match(read, m.end())
+            items = _shorthand_list(read, first) if first and stated(m.start()) else None
+            if items and not any(a <= first.start() < b for a, b in covered):
+                out.append((m.start(), items[-1][2] + len(items[-1][1]), items))
+    for m in SHORTHAND_ID.finditer(read):
+        if m.start() < done or not stated(m.start()) or any(a <= m.start() < b for a, b in covered) \
+                or any(s <= m.start() < e for s, e, _i in out):
+            continue
+        items = _shorthand_list(read, m)
+        if not items:
+            continue
+        end = items[-1][2] + len(items[-1][1])
+        done = end
+        word = re.search(r"([A-Za-z]+)\.?[ \t\n(]*$", read[max(0, m.start() - 40):m.start()])
+        there = THERE.match(read, end)
+        if there and not (word and word.group(1).lower() in LOCATOR_WORDS):
+            out.append((m.start(), there.end(), items))
+    return out
+
+
+def _shorthand_list(read: str, m: re.Match | None) -> list[tuple[str, str, int]] | None:
+    """The ids of the list whose first id `m` matched (`SHORTHAND_ID`), as (kind, id, offset), read on as the
+    reader reads a citation's list; None when the first is no section or layer id (a bare one as the reader's
+    bare form takes it), or when an id of the list is said to be this roadmap's own (`of this roadmap`)."""
+    if m is None:
+        return None
+    if m.group("sec") is not None:
+        kind, first, at, signed = "section", m.group("sec").rstrip("."), m.start("sec"), True
+    elif m.group("layer") is not None:
+        kind, first, at, signed = "layer", m.group("layer"), m.start("layer"), False
+    else:
+        kind, first, at, signed = "section", m.group("tok").rstrip("."), m.start("tok"), False
+        if not citereader._bare_ok(first):
+            return None
+    if citereader.OWN_AFTER.match(read, at + len(first)):
+        return None
+    items = [(kind, first, at)]
+    for k, ident, p, _rng, _how in citereader._continue(read, at + len(first), first, kind, signed):
+        items.append((k, ident, p))
+    if citereader.OWN_AFTER.match(read, items[-1][2] + len(items[-1][1])):
+        return None
+    return items
+
+
+def _name_start(raw: str, read: str, pos: int) -> int:
+    """Where the roadmap's name of a citation starts in the README itself: before the code font, the package
+    prefix or the words the reader rewrote into the name at `pos`. The reader writes such a name over spaces
+    (`citereader.plain_names`, `citereader.named_in_words`): the rewritten text is what the README holds under
+    the spaces before `pos`, from its first character that is no space."""
+    j = pos
+    while j > 0 and read[j - 1] in " \n":
+        j -= 1
+    under = raw[j:pos]
+    return pos - len(under.lstrip(" \n")) if under.strip() else pos
+
+
+def _signed_form(name: str, raw: str, start: int, end: int, items: list) -> str:
+    """The citation `raw[start:end]` written as the rule says, edited in place: the sign of each run of ids of one
+    kind becomes that of its number (`§` or `§§`, `Layer` or `Layers`; added before a bare first id), the signs of
+    the run's later ids go, and a run after the first opens with the roadmap's name again. What else the
+    citation holds (brackets, asides, separators, the name as written) is kept."""
+    runs: list[list] = []
+    for item in items:
+        if runs and runs[-1][-1].kind == item.kind:
+            runs[-1].append(item)
+        else:
+            runs.append([item])
+    edits = []                          # (start, end, replacement), in order
+    for k, run in enumerate(runs):
+        many = len(run) > 1
+        lead = ("§§" if many else "§") if run[0].kind == "section" else ("Layers " if many else "Layer ")
+        head = SIGN_BEFORE.search(raw, max(start, run[0].at - 8), run[0].at)
+        at = head.start() if head else run[0].at
+        edits.append((at, run[0].at, ("" if k == 0 else f"{name} ") + lead))
+        for item in run[1:]:
+            sign = SIGN_BEFORE.search(raw, max(start, item.at - 8), item.at)
+            if sign and "range" not in item.form:
+                edits.append((sign.start(), item.at, ""))
+    text, done = "", start
+    for a, b, new in sorted(edits):
+        text, done = text + raw[done:a] + new, b
+    return _tidy(text + raw[done:end], 0)
+
+
+def _sentence(text: str, start: int, end: int) -> str:
+    """The sentence of `text` that holds `text[start:end]` (a list item and a blank line end one too; a
+    semicolon does not)."""
+    first = max((m.end() for m in SENTENCE_END.finditer(text, 0, start)), default=0)
+    stop = SENTENCE_END.search(text, end)
+    return text[first:stop.start() if stop else len(text)]
+
+
+def _tidy(text: str, limit: int = QUOTE_LIMIT) -> str:
+    """`text` on one line, cut at `limit` characters (0: never)."""
+    text = _normal(text)
+    return text if not limit or len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _and(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]

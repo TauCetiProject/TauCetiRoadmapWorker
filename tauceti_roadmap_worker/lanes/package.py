@@ -13,7 +13,7 @@ from .. import additions, gates
 from ..board import Job
 from ..config import gap_mode
 from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
-                   open_cycle_inputs, repair_order_file, scan_problems, sibling_readmes)
+                   open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
 from .design import manifest_problems
 
@@ -284,6 +284,7 @@ class PackageLane(Lane):
         problems = super().check(job, ctx, ws)
         pkg = ws.package(ctx.cfg, job.name)
         problems += package_scan(ctx, ws, job.name, pkg)       # the package is in the configuration's mode
+        problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md")      # a new README: every line
         problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
