@@ -23,7 +23,8 @@ from ..config import adds_to_suppliers, gap_mode
 from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED, Context, Lane, LaneError, LaneMoot,
                    Workspace, accepted_mode, board_reports, checkout_board_pr, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
-                   order_path, owe, owes, repair_order_file, scan_problems, settle, sibling_checkouts, sibling_readmes)
+                   order_path, owe, owes, readme_sign_problems, repair_order_file, scan_problems, settle,
+                   sibling_checkouts, sibling_readmes, worktree_sign_problems)
 from .errata import pr_state
 from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
                       package_gate, package_scan)
@@ -109,6 +110,8 @@ def pre_gate(lane: Lane, job: Job, ctx: Context, ws: Workspace) -> str:
     if problems or repairs:
         found = [f"{count(len(problems), 'gate failure')} in the brief"] if problems else []
         lane.note(ws, "before the agent: " + "; ".join(repairs + found))
+    # The README the agent starts from: the check of its supplier lines after it reads only what the agent changes.
+    ws.extra["readme_before"] = readme.read_text(encoding="utf-8") if readme.is_file() else ""
     return gate_section(problems, result, repairs, lane.fetch_command(job, ctx, ws))
 
 
@@ -263,6 +266,7 @@ class ArtefactFixLane(Lane):
         if self.art(job) == "PKG":
             pkg = ws.package(ctx.cfg, job.name)
             problems += scan_in_mode(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
+            problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md", ws.extra.get("readme_before"))
             problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
             if not problems:
                 problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")
@@ -329,6 +333,7 @@ class RedTeamFixLane(Lane):
         pkg = ws.package(ctx.cfg, job.name)
         mode = self.gap_mode(job, ctx, ws)
         problems += scan_in_mode(ctx, ws, job.name, pkg, mode)
+        problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md", ws.extra.get("readme_before"))
         problems += addition_problems(ctx, ws, job.name, pkg, mode)
         if problems:
             return problems
@@ -435,7 +440,8 @@ class RedTeamFixLane(Lane):
         result = gates.run_gate(ws.workdir, job.name, opts, base=f"origin/{ctx.cfg.project.branch}",
                                 build_cmd=ctx.cfg.gates.build)
         ws.extra["gate"] = result
-        return problems + scan_problems(result) + worktree_elaboration_problems(ctx, ws, job.name)
+        return (problems + scan_problems(result) + worktree_elaboration_problems(ctx, ws, job.name)
+                + worktree_sign_problems(ctx, ws, job.name, job.name, ws.extra["head"]))
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
         if self.board_pr(job):
