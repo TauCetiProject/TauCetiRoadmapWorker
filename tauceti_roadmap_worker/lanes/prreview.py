@@ -123,6 +123,7 @@ from .base import (
     settle,
     sibling_checkouts,
     sibling_readmes,
+    worktree_sign_problems,
     write_pending,
 )
 from .gate import ANSWERED, answer_problems, answer_values, gate_problems, push_and_reply, reviews_document
@@ -2666,6 +2667,7 @@ class PRReviewLane(Lane):
             if not problems:
                 problems, gate = gate_problems(ctx, ws, job.name, folder, self.gate_options(job, ctx, ws),
                                                base=merged or head)
+                problems += worktree_sign_problems(ctx, ws, job.name, folder, merged or head)
             if not problems:
                 break
         if problems:
