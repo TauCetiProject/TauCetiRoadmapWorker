@@ -1377,7 +1377,8 @@ GATE_RULES = {
     "metadata": "the topic file `metadata.toml` sits in the roadmap directory directly under the active directory "
                 "and nowhere below it: a nested roadmap is filed under that directory's topic, so delete a "
                 "`metadata.toml` in a nested folder and never add one there; one is missing only from a directory "
-                "directly under the active directory that holds a README",
+                "directly under the active directory that holds a README. Its `core` key is `true` or absent: a "
+                "roadmap outside the core areas leaves the key out and never writes `core = false`",
     "stray-files": "a roadmap folder holds only README.md, Suggested.lean, metadata.toml (`[gates] roadmap_files`), "
                    "other `*.lean` files and the folders of nested roadmaps: delete anything else (SOURCES.md, "
                    "PROGRESS.md, STATUS.md, notes, scratch, other subfolders); sources are the README's references",
@@ -1536,13 +1537,26 @@ def metadata_problems(root: Path, active_dir: str, folder: str) -> list[str]:
     rel = folder.removeprefix(base + "/").strip("/").split("/")
     top = root / base / rel[0]
     if len(rel) == 1:
-        return [] if (top / "metadata.toml").is_file() else [f"{folder}/metadata.toml missing"]
+        return core_problems(top, folder) if (top / "metadata.toml").is_file() else [f"{folder}/metadata.toml missing"]
     out = [f"{base}/{'/'.join(rel[:k])}/metadata.toml: a nested roadmap is filed under the topic of {base}/{rel[0]} "
            "and carries no metadata.toml"
            for k in range(len(rel), 1, -1) if (root / base / Path(*rel[:k]) / "metadata.toml").is_file()]
     if (top / "README.md").is_file() and not (top / "metadata.toml").is_file():
         out.append(f"{base}/{rel[0]}/metadata.toml missing")
-    return out
+    return out + core_problems(top, f"{base}/{rel[0]}")
+
+
+def core_problems(top: Path, folder: str) -> list[str]:
+    """`core` in the topic file is `true` or absent, as the content repository's topic check requires:
+    a roadmap outside the core areas leaves the key out."""
+    import tomllib
+    try:
+        data = tomllib.loads((top / "metadata.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []          # absent, or invalid TOML, which the content repository's check reports
+    if data.get("core", True) is True:
+        return []
+    return [f"{folder}/metadata.toml: `core` is `true` or absent; a roadmap outside the core areas leaves it out"]
 
 
 def stray_files(root: Path, folder: str, allowed: list[str]) -> list[str]:
