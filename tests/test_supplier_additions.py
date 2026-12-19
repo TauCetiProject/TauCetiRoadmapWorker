@@ -155,33 +155,33 @@ def test_a_configuration_without_the_key_runs_in_contract_mode():
 # does a board that records no decision on scope (`[prreview] scope_decisions` empty).
 RENDERED = {
     "target": "ff2a56edf1b87a0f8bbba2a89e7e9c1aeec0da8f68e7ddc8fff32388a0214072",
-    "design": "bb6c9dacbe9673c47175f4c9bd4d35e7026523fcb449270847bf5f0419ea8ef5",
-    "package": "a014fb35435b756015e40ca8dd1bb5c4a2fa5ff261454a31c986fab8ba22f8f3",
-    "review": "1f13a1cceb5b7631b9b2831a255df50997079d66b0651380f057cb93a0ea3bb3",
-    "fix": "fc8ea7db78efa0ce686ee7a5062231567fa20590fd2f13ee3862d8e93abfc8a5",
-    "port": "5bc03fb3a88245d6d5c966dd4cad41bb8694b3006a305ea10b0467e79155ea2e",
-    "redteam": "40e532a0cba0fd2caebf57de99005de50d57337730c6beda66d434229cdd94d1",
-    "gate": "60b07df6fdf6d109325b8e846c39a5f0d6d4b42d09cb379d30d6275eecd08b98",
+    "design": "462b95262029ac2f1329dba8968a8e95cc7f760b943cae1c5091bcda5442a5bb",
+    "package": "d9e0189861730a69c4203dbd34b50280bf7fe17dcc35f02617f94c0976158740",
+    "review": "936e662213c9511b81e6e598799a5c809f97b2f064b9da16c18181278b8e11ef",
+    "fix": "b9358530622e21dab85ed6e733e754ed4d6e947338438beab87d7cfefcf05cb7",
+    "port": "ba701dd324610da59f81737273c6fd69b3dab35dac1571058529e26c64cbef77",
+    "redteam": "921fce1dc4426bb0887ddcb8e65cc89a6df8e6f92e9a8b61d36f79eb6b8ec14d",
+    "gate": "069c4939068ad63ba6560db5a4ffb3a6e56939cd5f1ee916697a2f1c4a4cea2c",
     "errata": "26b0282610b7b0187d8a3d836e53065eeab995af4c2c060d2ca08993b08280c4",
-    "prreview": "74ac3eb5fbcedf2a98d34cb5483e083c3f5c7be50dd81a20399037316a46dabe",
+    "prreview": "3b845cd348628a94c9b61d3066256cbf4c00692d1b7dee2b9bef77d355da1cd9",
     "report": "f69775ca8e1ab4c30a05ef1abfc9eeb5eadc8956ad48abb89115dc6188fd0bca",
     "redteam-section": "1677d36df61bd2bf078ea3f9393110747de8366646d1313a647e4403dbfaa58e",
-    "review-web": "712f37440c2ceb5a92ca4ff445bb95d88de0ab7194972d1d004b501b7197b9ee",
+    "review-web": "bb5042044190e37e108d4151314f3b36fc71c2aaab49e8c485ca24a32c8872cf",
 }
 TEMPLATES = {
     "target": "a214a6317408c7d8dadcfb1fd6d17308e6c6efc965ec69900e31168f6f6efa27",
-    "design": "21ff667f8b7cfd6263d6faed8c8849680b72d5311d04c3c67ab311437f4875f3",
-    "package": "e3fbe084a427599ee5cb7109e483fb08d009f3a3ada50a1c43b3895029c8d185",
-    "review": "ac4f0a1e5db3c2bd5525eca04a9221119c259d6a60ea9f7a16580036b8c61e1b",
-    "fix": "48e9a60cf3719ca66168a3bf46e02ce1d9c4ea09c52c8c16ec8b5c707b313bf2",
-    "port": "6f0ad32c95092ffae41ef91d41f58dca4da2165273f1054d59fcdaa4055517d0",
-    "redteam": "d7bcc0d14c3125e8b94879c36f19c881c19af433b2f8ce543c53f60984c05d39",
-    "gate": "1a76a60225d78afb42af979180e0ae3dd74185fcec9da79eb4d6f93df3127d72",
+    "design": "b5f1c80d84a4f827d6f7026c0a4718dbb69b2f663e32e79b0a531bea9c4869bb",
+    "package": "78b8ea41b1d35808d41de8f327acb4f21ab5d178b62c17c3123648d9d47903d6",
+    "review": "a290e6c04812b4cab081cc8c85a0aba1b02d95c367e0118dced7ddec09a0d9f6",
+    "fix": "f4bd62246bece0a5781b425094714d5ae50bd9ab946fd0f9adff0bf3585d2f93",
+    "port": "9a8c0e2a67ccf75d8858383524482e0233ef5ccc92f1d4df4b7fc43eafc647a4",
+    "redteam": "2cf51d48c811b6b8dd62c9eb5efb4d9a7183d1f6241d5c6d9e44027f29a047c5",
+    "gate": "bc2ed98a1f5174faee5c26f7c97b81e48e9858cb9151a08e2c1e05b71bf647ee",
     "errata": "f0835c1fd47bb78b488e7ef723fba627b1d9040df6ca0fb4eba384463e4de969",
-    "prreview": "f78cfb8d63a9f9eaa5fab3d960de0342a59c8f0194b25545a9482c38f7d37cd9",
+    "prreview": "656d5c427b05127b3159607c9a54ea5772987f38845e7033e518c29802651ddd",
     "report": "03cfb8323e650a06f70002955d2c41410bf3b971cece894d267ec19d6f3fa55b",
     "redteam-section": "f4e02136c05c2f61184b7462fb5a0a179028990f98d91890bac87eca3986cdd7",
-    "review-web": "1c08a6f7c6dad31f30d6dafcb4762a8ecaed2d6606df31ec6c23aa8bb6bfc0c0",
+    "review-web": "00afcbab28c88025efe8ce116d4d4377a685cb36f603a49fa75e48abc348ed8e",
 }
 
 
@@ -1242,11 +1242,11 @@ def test_a_supplier_addition_is_reviewed_as_a_change_of_its_added_sections(tmp_p
     assert "## Supplier gaps inherited from main (one remark of the review, not blocking" in document
     assert "- 2 supplier gaps inherited from main: gap:a, gap:b" in document and "- `Widgets/`" in document
     saved = tmp_path / "gate.json"
-    prreview_lane.save_gate(saved, "a" * 40, result, "add")
+    prreview_lane.save_gate(saved, "a" * 40, result, "add", section_check=True)
     assert prreview_lane.load_gate(saved, "a" * 40, "add").additions == ["Widgets"]
     # a gate record made in the other mode is set aside, and one with no stamp is "contract"'s
     assert prreview_lane.load_gate(saved, "a" * 40) is None
-    prreview_lane.save_gate(saved, "a" * 40, result)
+    prreview_lane.save_gate(saved, "a" * 40, result, section_check=True)
     assert "supplier_gaps" not in saved.read_text() and prreview_lane.load_gate(saved, "a" * 40) is not None
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -9,7 +10,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import additions, gates
+from .. import additions, gates, sections
 from ..board import Job
 from ..config import gap_mode
 from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
@@ -49,6 +50,8 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
                                          mathlib=gates.mathlib_sources(ws.content),
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
+    if ctx.cfg.gates.require_section_check:
+        gates.record_section_check(result, package_section_check(ctx, ws, name, readme))
     problems = [f"missing {', '.join(missing)}"] if missing else []
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
@@ -56,6 +59,17 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
     if (mode or gap_mode(ctx.cfg)) == "add":      # a gap is refused outright (`addition_problems`), declared or not
         return problems, result
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
+
+
+def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str) -> sections.SectionCheck:
+    """The content repository's section check of a package README, over the round's content checkout
+    (`sections.check_overlay`), once per README text in a round: a fix checks the package before its
+    agent and again after it."""
+    done = ws.extra.setdefault("section_checks", {})
+    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest())
+    if key not in done:
+        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir)
+    return done[key]
 
 
 GAP_REF = re.compile(r"\bgap:([A-Za-z0-9][\w.-]*)")

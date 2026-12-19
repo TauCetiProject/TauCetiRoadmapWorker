@@ -46,7 +46,12 @@ hit is a finding, a small correction or a format note is decided by what it does
 11. **Build order**: a target that needs a later one, a layer-level dependency that creates a
     coarse cycle, one `*Needs:*` line covering several theorems with different needs; a target
     whose statement, proof plan or Check uses a section its `*Needs:*` line does not list (a
-    forward reference is listed when it creates no cycle, or marked as used by the Check only).
+    forward reference is listed when it creates no cycle, or marked as used by the Check only); a
+    section with no `*Needs:*` line, or a substantial layer not divided into numbered sections; a
+    cycle among the needs of sections, in this roadmap or through another; a `*Needs:*` paragraph
+    holding a forward pointer, a consumer note, a negation or a remark; a citation by a label no
+    heading carries, of a whole layer when one section is used, or a bare "Layer N" meaning another
+    roadmap's; a choice of route left open ("§2.1 or §2.2").
 12. **Policy**: process words or pull-request numbers in the README or docstrings, `lemma`, a target
     without a locator, a `set_option`, an edit outside the roadmap folder.
 13. **Overclaims in prose**: "every", "canonical", "unique", "for any scheme" where the source
