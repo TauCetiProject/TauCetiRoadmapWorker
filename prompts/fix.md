@@ -123,6 +123,8 @@ other roadmaps cite that changed).
 
 <!-- include: sections/sources-rules.md -->
 
+<!-- include: sections/core.md -->
+
 <!-- include: sections/untrusted.md -->
 
 <!-- include: sections/workspace.md -->

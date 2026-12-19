@@ -145,6 +145,22 @@ def test_a_failed_push_keeps_the_run_and_the_next_attempt_only_pushes(ctx, monke
     assert lane_base.read_pending(ctx, job2) is None and report.read_text().startswith("## R01")
 
 
+def test_a_kept_run_whose_targeted_build_is_refused_for_disk_stays_kept(ctx, monkeypatch):  # noqa: F811
+    """The checks of a kept run run again; a targeted build that the disk guard does not start there is no
+    failure of the run (`lane_base.unbuilt`): the round is deferred and the run stays for the next attempt."""
+    def finish(ws):
+        raise gitops.PushError("git push: network")
+    job, lane, _calls = lane_with(ctx, monkeypatch, finish)
+    ws = lane.prepare(job, ctx)
+    assert lane.deliver(job, ctx, ws).status == "failed" and lane_base.read_pending(ctx, job)["tries"] == 1
+    job2, lane2, calls2 = lane_with(ctx, monkeypatch, lambda ws: "repaired")
+    refused = "Suggested.lean: not elaborated — " + lane_base.unbuilt_reason(19.6)
+    monkeypatch.setattr(lane2, "validate", lambda job_, ctx_, ws: [refused])
+    with pytest.raises(lane_base.LaneDeferred, match=r"only 19\.6 GB free"):
+        lane2.run(job2, ctx)
+    assert calls2 == [] and lane_base.read_pending(ctx, job2)["tries"] == 1
+
+
 def test_a_push_that_keeps_failing_gives_the_run_up(ctx, monkeypatch):  # noqa: F811
     def finish(ws):
         raise gitops.PushError("git push: network")

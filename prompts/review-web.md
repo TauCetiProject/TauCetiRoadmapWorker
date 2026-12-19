@@ -152,4 +152,6 @@ word) first.
 
 <!-- include: sections/provenance.md -->
 
+<!-- include: sections/core.md -->
+
 <!-- include: sections/untrusted.md -->

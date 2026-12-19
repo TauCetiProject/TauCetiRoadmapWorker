@@ -27,6 +27,7 @@ from .. import (
     additions,
     agents,
     board,
+    citereader,
     claims,
     depgraph,
     fetcher,
@@ -40,6 +41,7 @@ from .. import (
     prompts,
     prreviews,
     references,
+    sections,
     signatures,
     sources,
     usage,
@@ -50,7 +52,7 @@ from ..depgraph import read_order
 from ..gh import GH, GHError, check_fence, pr_writer, transient
 from ..paths import sanitize_worker_id
 from .lake import (MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, lake_pin,  # noqa: F401 (re-exports)
-                   prepare_lake, ready_pin, wire_packages)
+                   prepare_lake, ready_pin, shown_gb, wire_packages)
 
 PR_MARKER = "tauceti-roadmap-pr"
 
@@ -254,6 +256,71 @@ def citable_names(ctx: Context, ws: Workspace) -> set[str] | None:
     if not merged:
         return None
     return set(merged) | {str(p.get("name") or "").rsplit("/", 1)[-1] for p in ws.extra.get("prs") or []} - {""}
+
+
+def known_roadmaps(ctx: Context, ws: Workspace) -> set[str]:
+    """The roadmaps a citation on a supplier line can name, for the check of its form (`readme_sign_problems`):
+    those of the merge order, those on the content repository's main (`merged_for`), and those of the open
+    roadmap pull requests, as the round read them (`ws.extra["prs"]`) and as the host's index has them (on main
+    and at their heads); a nested roadmap by its own name."""
+    index = ws.extra.get("open_index") or {}
+    names = set(load_order(order_path(ctx.cfg, ws.board, ws.content))) | set(merged_for(ctx, ws))
+    names |= {str(p.get("name") or "") for p in ws.extra.get("prs") or []}
+    names |= set(index.get("main_roadmaps", [])) | {n for p in index.get("prs", []) for n in p.get("roadmaps", [])}
+    return {n.rsplit("/", 1)[-1] for n in names if n}
+
+
+def roadmap_definitions(ctx: Context, ws: Workspace):
+    """`defines(name, id)`: whether the roadmap `name` defines the section `id` (`citereader.defines_section`),
+    from its README on the content repository's main (the content checkout, active or completed) or at the
+    snapshot of an open pull request that carries it (`sibling_readmes`), each read once and only when asked:
+    what the reader asks the cited README before it reads a section id written with a hyphen or a minus as one
+    id."""
+    texts: dict[str, list[str]] = {}
+    siblings: list[dict[str, str]] = []
+
+    def defines(name: str, ident: str) -> bool:
+        if name not in texts:
+            found = []
+            for folder in (ctx.cfg.roadmap.active_dir, ctx.cfg.roadmap.completed_dir):
+                base = ws.content / folder if folder else None
+                for path in sorted(base.glob(f"**/{name}/README.md")) if base is not None and base.is_dir() else ():
+                    found.append(path.read_text(encoding="utf-8", errors="replace"))
+            if not siblings:
+                siblings.append(sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra.get("prs")))
+            texts[name] = found + ([siblings[0][name]] if name in siblings[0] else [])
+        return any(citereader.defines_section(text, ident) for text in texts[name])
+    return defines
+
+
+def readme_sign_problems(ctx: Context, ws: Workspace, name: str, readme: Path, before: str | None = None) -> list[str]:
+    """The refusal of a README a lane hands back whose supplier lines cite other roadmaps in a form the content
+    repository's reader drops or misreads (`depgraph.sign_problems` against `known_roadmaps` and
+    `roadmap_definitions`, worded by `depgraph.sign_refusal`: the rule, then each citation with its line and its
+    corrected form). A new README (`before` None) is checked in full; a changed one only on the lines the change
+    added or changed, `before` being its text before the agent ran, so that the backlog of an older README
+    never blocks an unrelated repair. Nothing when the README is missing: the lane's other checks say so."""
+    if not readme.is_file():
+        return []
+    text = readme.read_text(encoding="utf-8")
+    if before is not None and before == text:
+        return []
+    return depgraph.sign_refusal(depgraph.sign_problems(text, name.rsplit("/", 1)[-1], known_roadmaps(ctx, ws), before,
+                                                        roadmap_definitions(ctx, ws)))
+
+
+def worktree_sign_problems(ctx: Context, ws: Workspace, name: str, folder: str, since: str) -> list[str]:
+    """`readme_sign_problems` of the README of the roadmap folder `folder` (under the active directory) of the
+    worktree `ws.workdir`, against its text at the commit `since`, the head the agent started from
+    (`gates.base_readme`: a roadmap new there is checked in full). Without that commit, or with one the worktree
+    does not hold, what the agent changed is not known, and nothing is refused."""
+    if not since or not gitops.git(ws.workdir, "rev-parse", "-q", "--verify", f"{since}^{{commit}}",
+                                   check=False).strip():
+        return []
+    active = ctx.cfg.roadmap.active_dir
+    path = f"{active.strip('/')}/{folder.strip('/')}"
+    return readme_sign_problems(ctx, ws, name, ws.workdir / path / "README.md",
+                                gates.base_readme(ws.workdir, since, path, active))
 
 
 def gate_mode_args(cfg, mode: str) -> tuple[str, ...]:
@@ -844,10 +911,14 @@ class Lane:
         if builds(job):
             free, floor = free_gb(ctx.state), ctx.cfg.worker.min_free_gb
             if free is not None and free < floor:
-                return (f"only {free:.0f} GB free on the state directory's disk; a lane that builds the roadmap "
+                return (f"only {shown_gb(free)} GB free on the state directory's disk; a lane that builds the roadmap "
                         f"needs {floor:g} GB ([worker] min_free_gb)")
             if free is not None and free < MIN_FREE_GB_BUILD and waits_for_pin(ctx, job):
                 return unfetched_reason(free)
+        if self.elaborates(job):
+            free = free_gb(ctx.state)
+            if free is not None and free < MIN_FREE_GB_BUILD and waits_for_build(ctx, job):
+                return unbuilt_reason(free)
         # A `local:` answer: the text never travels, so only an operator who holds it resumes the job.
         index = sources.cache_root(ctx.state) / "local-index.json"
         for need in references.local_needs(job):
@@ -952,6 +1023,7 @@ class Lane:
             "ORDER": str(order_file), "SUPPLIERS": ", ".join(earlier) or "none yet",
             "DROPPED": ", ".join(dropped) or "none",
             "DEPCHECK": self.depcheck_command(job, ctx, ws, order_file),
+            "SECTIONCHECK": self.sectioncheck_command(job, ctx, ws),
             "GAPS": declared_gaps(ws.package(cfg, job.name)),
             "OCR": ocr_line(cfg),
             "LIBRARY": library_description(ws.content),
@@ -1294,6 +1366,20 @@ class Lane:
         pr = ws.extra.get("pr")
         return ctx.cli("gate", "--depcheck", readme, "--name", job.name, "--order", str(order_file), "--movable",
                        *content, *(("--pr", str(pr)) if isinstance(pr, int) and pr else ()))
+
+    def sectioncheck_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The content repository's section check an agent runs on the README it works on: in place in
+        a pull request's worktree (against the branch it merges into), else over the content checkout
+        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script,
+        or that it is off with `[gates] require_section_check = false` (the gates do not run it then)."""
+        if not ctx.cfg.gates.require_section_check:
+            return sections.OFF
+        readme = Path(ws.extra.get("readme") or ws.package(ctx.cfg, job.name) / "README.md")
+        in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
+        if not sections.available(ws.workdir if in_tree else ws.content):
+            return sections.UNAVAILABLE
+        return ctx.cli("gate", "--sections", str(readme), "--name", job.name, "--content", str(ws.content),
+                       *(("--base", pr_base(ctx, ws)) if in_tree else ()))
 
     def fetch_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The command line an agent runs to fetch a source through the service."""
@@ -1815,7 +1901,7 @@ class Lane:
         # Repair runs in the same workspace before the job fails (still one attempt): each fed only the
         # problems that remain, up to REPAIR_PASSES while their number strictly falls.
         for attempt in range(1, REPAIR_PASSES + 1):
-            if not problems:
+            if not problems or unbuilt(problems):        # no repair makes room on the disk
                 break
             (ws.job_dir / "problems.txt").write_text("\n".join(problems) + "\n", encoding="utf-8")
             result = self.run_agent(ctx, ws, repair_brief(runs[0][1], problems), "repair" if attempt == 1
@@ -1833,6 +1919,8 @@ class Lane:
         if problems:
             (ws.job_dir / "problems.txt").write_text("\n".join(problems) + "\n", encoding="utf-8")
             wip = self.push_wip(job, ctx, ws)
+            if unbuilt(problems):
+                raise LaneDeferred("; ".join(problems[:5]) + wip)
             return with_notes(LaneResult(job.id, "failed", "; ".join(problems[:5]) + wip), ws)
         (ws.job_dir / "problems.txt").unlink(missing_ok=True)
         result = self.deliver(job, ctx, ws)
@@ -2043,6 +2131,8 @@ class Lane:
         ws = self.prepare(job, ctx)
         restore_pending(ctx, job, ws, pending)
         problems = self.validate(job, ctx, ws)
+        if unbuilt(problems):
+            raise LaneDeferred("; ".join(problems[:5]))       # the kept run stays for the next attempt
         if problems:
             clear_pending(ctx, job)
             return LaneResult(job.id, "failed", "the kept run no longer passes its checks: " + "; ".join(problems[:5]))
@@ -2078,6 +2168,7 @@ def builds(job: Job) -> bool:
 
 
 LAKE_WAIT = "lake-wait.json"     # in the job's folder: the pin a build job waits for (`defer_unfetched`)
+BUILD_WAIT = "build-wait.txt"    # in the job's folder: its targeted build was not started for disk space (`unbuilt`)
 
 
 class LaneDeferred(Exception):
@@ -2087,7 +2178,8 @@ class LaneDeferred(Exception):
 
 
 def unfetched_reason(free: float) -> str:
-    return f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free ({free:.0f} GB free)"
+    return (f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free "
+            f"({shown_gb(free)} GB free)")
 
 
 def defer_unfetched(ctx: Context, ws: Workspace, checkout: Path) -> None:
@@ -2115,6 +2207,29 @@ def waits_for_pin(ctx: Context, job: Job) -> bool:
         return ready_pin(Path(wait["packages"])) != wait["pin"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+UNBUILT = f"the targeted build that a `TauCeti.*` import needs wants {MIN_FREE_GB_BUILD} GB"
+
+
+def unbuilt_reason(free: float) -> str:
+    return f"only {shown_gb(free)} GB free on the state directory's disk; {UNBUILT}"
+
+
+def unbuilt(problems: list[str]) -> bool:
+    """Whether the problems left after a run are only targeted builds that the disk guard did not start
+    (`package.targeted_build`): a reason of the host, not of the job, so the run ends as a deferred one
+    (LaneDeferred: released, no failure counted), its deliverables kept as a failed run keeps them (`push_wip`; a
+    kept run of a stopped submission stays kept). Counted as failures, three such releases in half an hour made
+    the only worker of the package lane skip two package jobs and a package fix for ever, with nothing wrong in
+    them. While the build is refused, BUILD_WAIT stays in the job's folder and `eligible` leaves the job before
+    claiming it, since each claim and release writes a comment on the board."""
+    return bool(problems) and all(p.endswith(UNBUILT) for p in problems)
+
+
+def waits_for_build(ctx: Context, job: Job) -> bool:
+    """Whether the job's last targeted build was not started for disk space (`unbuilt`)."""
+    return (ctx.wdir / "jobs" / claims.ref_safe(job.id) / BUILD_WAIT).is_file()
 
 
 PENDING_DIR = "pending-push"
@@ -2377,9 +2492,15 @@ def declared_gaps(pkg: Path) -> str:
     return gaps_listing(plan if isinstance(plan, dict) else {})
 
 
+def repair_line(problem: str) -> str:
+    """A problem as a repair brief lists it: a section check that did not run to the end (`section-check`)
+    with its rule, which says that nothing in the roadmap is to be changed for it."""
+    return f"{problem} ({gates.GATE_RULES['section-check']})" if problem.startswith("section-check=") else problem
+
+
 def repair_brief(brief: str, problems: list[str]) -> str:
     return (brief.rstrip() + "\n\n## Repair\n\nThe worker's checks found these problems in your deliverables:\n\n"
-            + "\n".join(f"- {p}" for p in problems[:60])
+            + "\n".join(f"- {repair_line(p)}" for p in problems[:60])
             + "\n\nRepair these problems in place; change nothing else. Keep every file you already wrote, edit only "
               "what each problem names, and keep the report in its required shape.\n")
 

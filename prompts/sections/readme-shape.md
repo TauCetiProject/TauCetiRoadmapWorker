@@ -25,7 +25,7 @@ Shape (headings as upstream uses them), in this order:
 3. `## Conventions`: standing hypotheses, notation, normalisations, universe and coefficient choices.
 4. `## Layer k: <title>` in build order, with `### k.n <topic>` subsections written as prose:
    "Define `fooBar` as … . Prove that `fooBar` is multiplicative on coprime arguments and vanishes
-   at zero (Source, Thm 3.2, p. 41). *Needs:* Mathlib `X`, Layer 1 `Y`, OtherRoadmap §2.1."
+   at zero (Source, Thm 3.2, p. 41). *Needs:* Mathlib `X`, §1.2 `Y`, OtherRoadmap §2.1."
    Library and supplier declarations in backticks; hypotheses in the sentence; the locator in
    parentheses at the claim. Each definition lists its API as bullets that state each fact in prose,
    hypotheses and conclusion. An API bullet carries a backticked Lean name only when that
@@ -50,6 +50,27 @@ Shape (headings as upstream uses them), in this order:
 
 Because the scope and the supplier contracts now come after the layers, a sentence in them that
 points at the layers says "above", and the guide to the layers, which comes first, says "below".
+
+### Needs and sections
+
+The project schedules work from the `*Needs:*` lines, section by section, and reads them mechanically:
+
+- Every section states what it needs on a `*Needs:*` line, or says it needs nothing beyond the
+  libraries. A layer with substantial content is divided into numbered sections, so that it can be
+  cited and scheduled in parts.
+- No cycle among stated needs, inside this roadmap or across roadmaps, at the level of sections.
+  When two sections each need part of the other, the part that stands on the later section becomes a
+  new section at the end of the layer where it can first be done. A published section number is never
+  reused or renumbered.
+- A `*Needs:*` paragraph holds prerequisites only: every sentence in it is read as a need. Forward
+  pointers ("used in §7.3"), consumer notes ("KleinianGroups states the special case"), negations
+  ("needs nothing from Layer 6") and remarks are ordinary prose outside it.
+- Cite a section by the id its heading carries (`§2.4`, `OtherRoadmap §3.1`, `OtherRoadmap Layer 2`),
+  never by a label the headings do not have (`AA.1.4`, `C2.1`, `F.10`). Cite the sections used, not a
+  whole layer when only part of it is used. A bare "Layer N" is this roadmap's: name the other roadmap
+  before it.
+- A choice of route ("§2.1 or §2.2") is resolved to the one route stated, and a layer's
+  `### Dependencies` says which of its sections need what.
 
 ### Checks
 
@@ -84,6 +105,18 @@ House style and rules:
   are welcome.
 - Cross-roadmap citations name the roadmap and its section or target, never a pull-request number,
   including for roadmaps still in pull requests.
+- On a `*Needs:*` line and in a Dependencies paragraph, a section of another roadmap is written with
+  that roadmap's full name and a sign: `§` for one section, `§§` for a list or a range
+  (`OtherRoadmap §§1.3, 7.1 and 8.1`, `OtherRoadmap §§2.1–2.4`), `Layer` for one layer and `Layers`
+  for several (`OtherRoadmap Layers 2 and 3`). A list that mixes layers and sections names the
+  roadmap again before each kind (`OtherRoadmap Layer 1 and OtherRoadmap §§3.1 and 3.3`). An id of
+  this roadmap's own is written without a roadmap's name (`1.2` or `§1.2`), and no shorthand stands
+  for another roadmap on those lines: not `base 4.7` for a roadmap the text calls the base, not
+  `1.2 there`. The content repository's tools read an id with no sign of its own after a singular or
+  bare opener (`OtherRoadmap §2.5, and 3.4`, `OtherRoadmap 1.3, 7.1`) as possibly this roadmap's own,
+  and drop it whenever this roadmap has, or later gains, a section of that number, so the supplier
+  edge is lost without a trace. They read a shorthand's ids as this roadmap's own, which makes false
+  edges inside the roadmap, ids that do not exist, even a cycle.
 - Do not edit the content repository's top-level README roadmap list: it is regenerated after merge.
 - Roadmaps on main and in open pull requests written before this shape have the scope and the
   supplier contracts near the top. That order is not a defect: a review never raises it as a

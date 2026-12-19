@@ -126,7 +126,8 @@ checkout, submits a PR to the board, and the intake advances the state.
 7. `port` — copies the red-teamed package into the content repository on a fork branch, places
    the roadmap in the merge order if it is not there yet (or moves it after its last supplier when
    the order lists it above one), runs the gates (build of the module,
-   mechanical identifier check, dependency check against the merge order, residue and
+   mechanical identifier check, dependency check against the merge order, the content
+   repository's section check of the needs stated section by section, residue and
    `set_option` scans, outside-folder diff empty), writes the merge-order chain into the
    description, and opens the roadmap pull request (a draft, or ready with
    `[redteam] ready_after`), which receives human reviews only.
@@ -157,7 +158,8 @@ checkout, submits a PR to the board, and the intake advances the state.
     present head names the folder (`intake.tags_only_folders`, with `[prreview] tags_only`, off by
     default).
     The lane reviews one folder and is read-only on the pull request: it runs the push gate with the
-    targeted build of that folder's Suggested module on the head, an agent on the review models
+    targeted build of that folder's Suggested module on the head (a section check that does not run to
+    the end stops the round there, before any agent, as the worker's failure), an agent on the review models
     reviews the folder's README and Lean files there as a package review does (seeded source sample,
     adversarial pass, duplication, supplier order, shape, headline theorems), with the pull request's
     other roadmap folders named as its own, and the worker posts one comment per folder (``Verdict:
@@ -315,6 +317,15 @@ Agents fetch what they need themselves, within rules:
   stands; roadmaps written in the older order are brought into this one by a pure reordering
   (`layout`), with their openings rewritten by a checked pass (`overview`), and neither changes the
   AI acceptance; a review never raises the older order.
+- What the needs say: the content repository computes ordered work lists from the `*Needs:*` lines
+  section by section, so every section states its prerequisites (and only prerequisites) there,
+  substantial layers are divided into numbered sections, citations use the ids the headings carry,
+  a choice of route is resolved to one, and no cycle runs among the needs of sections, within a
+  roadmap or across roadmaps (`prompts/sections/readme-shape.md`, "Needs and sections"). The
+  content repository's own `check_sections.py` checks this; the push gates and the package gate run
+  the checkout's copy (`sections`), count its cycle, unresolved and held lines, and for a roadmap
+  new to main also its missing-needs and unsectioned lines, as findings, skip a checkout without
+  the script, and fail on a crash or a timeout as a failure of the check, not of the roadmap.
 - What a revision keeps (the owner's rule of 2026-11-21): a roadmap on main is also the record of
   what the library contains (the project site's structure page and each roadmap's generated
   `STATUS.md`, whose coverage block is keyed by the layer ids, read its layers). Completed layers,
@@ -329,6 +340,22 @@ Agents fetch what they need themselves, within rules:
   (P1) whose repair is to restore it under its id with its statement; the pull-request review reads
   the layers at the merge base beside the head's (`lanes.prreview.layers_section`), and the
   `readme-ids-missing` count skips the names on an `*In Tau Ceti:*` line.
+- How a README cites another roadmap on its supplier lines: the content repository's goal reader takes
+  the supplier edges from the statements of dependency (`*Needs:*` lines, `### Dependencies`
+  subsections) and reads a citation by its signs. In a list after a singular or bare opener
+  (`Name §2.5, and 3.4`, `Name 1.3, 7.1`) it drops a section listed with no sign of its own whenever the
+  citing README has, or later gains, a section of that number, and it reads a private shorthand
+  (`base 4.7`, `1.2 there`) as the citing roadmap's own ids; neither shows while the cited roadmaps are
+  absent from the tree. So a section of another roadmap is written there with its full name and a sign
+  (`Name §§1.3, 7.1 and 8.1`, `Name Layers 2 and 3`; `prompts/sections/readme-shape.md`), a review
+  raises a citation the reader drops or misreads as a finding (P2), and the lanes that hand back README
+  text refuse a list the reader drops (`depgraph.sign_problems`, which reads citations with
+  `citereader`, a copy of the reader's own reading kept equal to it by `tests/test_citereader.py`): a
+  new README for every such list, a changed one only for what its change answers for, judged by what
+  the reader does with the text before and after (a list it newly drops, a sentence written anew), so
+  that an older README's backlog blocks no unrelated repair. A shorthand is a note, never a refusal
+  (`depgraph.sign_notes`). `tauceti-roadmap signs` makes the same check for an operator (OPERATORS.md,
+  "Citations of other roadmaps on supplier lines").
 - What a review is (the owner's rule of 2026-11-18): a referee's report with three kinds of remark,
   findings (P1, P2: they alone decide the verdict), small corrections and format notes (numbered
   apart, never blocking), written in plain words (`prompts/sections/remarks.md`). The gate's

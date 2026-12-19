@@ -9,12 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import config, worker
+from tauceti_roadmap_worker import agents, claims, config, gates, gitops, worker
 from tauceti_roadmap_worker.board import new_job
-from tauceti_roadmap_worker.lanes import base, lake, lane_for, pr
+from tauceti_roadmap_worker.lanes import base, lake, lane_for, package, pr
 
-from .fakes import FakeBoard, example_config
-from .test_checkout import needs_git
+from .fakes import FakeBoard, FakeGH, FakeTransport, example_config
+from .test_checkout import NAME, PKG, live, needs_git  # noqa: F401 (fixture)
+from .test_elaboration import TAUCETI_LEAN, fake_builds, mark_ready
 from .test_lane_dry_run import SHA
 from .test_lane_dry_run import ctx as dry_ctx  # noqa: F401 (fixture)
 
@@ -84,10 +85,10 @@ def test_finished_roadmaps_lose_their_worktrees(tmp_path):
     assert (next(shared.iterdir()) / "packages" / "mathlib.olean").is_file()   # the shared packages stay
 
 
-def test_build_lanes_wait_for_disk_space(monkeypatch):
+def test_build_lanes_wait_for_disk_space(monkeypatch, tmp_path):
     monkeypatch.setattr(base, "free_gb", lambda path: 12.0)
     ctx = SimpleNamespace(cfg=example_config(), claims=None, agent="codex", model="m", operator="alice",
-                          state=__import__("pathlib").Path("/tmp"))
+                          state=__import__("pathlib").Path("/tmp"), wdir=tmp_path / "w1")
     for job_id in ("PORT-Foo", "RT-Foo~1a", "FIX-RT-Foo~1", "GATE-Foo~1"):
         job = new_job(job_id)
         assert "only 12 GB free" in lane_for(job).eligible(job, ctx), job_id
@@ -309,6 +310,153 @@ def test_doctor_names_the_configured_floor(monkeypatch, tmp_path):
     # A floor above 40 GB: the warning follows it, since the build lanes stop there.
     monkeypatch.setattr(base, "free_gb", lambda path: 50.0)
     assert cli.free_space_row(tmp_path, 60)[:2] == (cli.WARN, "free space")
+
+
+# --- a targeted build refused for disk space defers the run: no failure counted, the job left meanwhile -----
+
+def unbuilt_line(shown):
+    return (f"Suggested.lean: not elaborated — only {shown} GB free on the state directory's disk; the targeted "
+            "build that a `TauCeti.*` import needs wants 20 GB")
+
+
+def build_workspace(ctx, job_id, tmp_path):
+    """The workspace of `job_id` in the worker's job folder, wired to shared packages, with a Suggested.lean."""
+    job_dir = ctx.wdir / "jobs" / claims.ref_safe(job_id)
+    job_dir.mkdir(parents=True)
+    lean = tmp_path / "pkg" / "Suggested.lean"
+    lean.parent.mkdir(exist_ok=True)
+    lean.write_text(TAUCETI_LEAN)
+    return base.Workspace(job_dir=job_dir, scratch=job_dir, board=tmp_path, content=tmp_path / "content",
+                          workdir=tmp_path, report=tmp_path / "r.md", branch="b", job_id=job_id,
+                          extra={"lake": lake.LakeSetup(tmp_path / "packages")}), lean
+
+
+def test_a_disk_just_below_the_bound_never_reads_as_the_bound(tmp_path, monkeypatch):
+    """Regression: a package fix was released with "only 20 GB free …; … wants 20 GB" (the free space rounded to
+    a whole number); the messages of the disk guard round it down to a tenth, a whole number as before."""
+    ctx = SimpleNamespace(cfg=example_config(), state=tmp_path / "state", wdir=tmp_path / "w1")
+    ws, lean = build_workspace(ctx, "FIX-PKG-Foo~2", tmp_path)
+    monkeypatch.setattr(package, "free_gb", lambda path: 19.6)
+    problems, how = package.targeted_build(ctx, ws, lean, tmp_path, "Foo")
+    assert problems == [unbuilt_line("19.6")] and "20 GB free" not in problems[0] and how.endswith("not started")
+    assert base.unbuilt_reason(19.96).startswith("only 19.9 GB free")
+    assert base.unbuilt_reason(14.0).startswith("only 14 GB free")                # a whole number as before
+    # The sibling messages that compare with the same 20 GB, and the floor's.
+    assert base.unfetched_reason(19.96).endswith("needs 20 GB free (19.9 GB free)")
+    content = tmp_path / "content"
+    content.mkdir()
+    low = lake.prepare_lake(content, ctx.state, free=lambda p: 19.96, which=lambda name: "/usr/bin/lake")
+    assert low.low_disk and low.reason.startswith("only 19.9 GB free on the state directory's disk; fetching")
+    monkeypatch.setattr(base, "free_gb", lambda path: 19.6)
+    job = new_job("PORT-Foo")
+    ctx = SimpleNamespace(**vars(ctx), claims=None, agent="codex", model="m", operator="alice")
+    assert lane_for(job).eligible(job, ctx).startswith("only 19.6 GB free on the state directory's disk; a lane")
+
+
+@pytest.mark.parametrize("job_id,inputs", [("PKG-Foo", {}), ("FIX-PKG-Foo~2", {"review": "REV-PKG-Foo"}),
+                                           ("FIX-RT-Foo~1", {"board_pr": 12})])
+def test_a_job_whose_build_was_refused_waits_for_the_disk(tmp_path, monkeypatch, job_id, inputs):
+    """The refused build leaves its mark in the job's folder: while the disk is below 20 GB the job is left before
+    it is claimed; at 20 GB it is taken again, and a build that starts forgets the mark."""
+    ctx = SimpleNamespace(cfg=example_config(), claims=None, agent="codex", model="m", operator="alice",
+                          state=tmp_path / "state", wdir=tmp_path / "w1")
+    ctx.cfg.worker.min_free_gb = 8          # the red-team fix builds the roadmap: its own floor out of the way
+    job = new_job(job_id, inputs=inputs)
+    lane = lane_for(job)
+    ws, lean = build_workspace(ctx, job_id, tmp_path)
+    for module in (base, package):
+        monkeypatch.setattr(module, "free_gb", lambda path: 14.0)
+    assert lane.eligible(job, ctx) == ""                                     # no build refused yet: taken
+    assert package.targeted_build(ctx, ws, lean, tmp_path, "Foo")[0] == [unbuilt_line("14")]
+    assert (ws.job_dir / base.BUILD_WAIT).is_file()
+    assert lane.eligible(job, ctx) == ("only 14 GB free on the state directory's disk; the targeted build that a "
+                                       "`TauCeti.*` import needs wants 20 GB")
+    for free, reason in ((19.96, "only 19.9 GB free"), (20.0, ""), (250.0, "")):
+        monkeypatch.setattr(base, "free_gb", lambda path, free=free: free)
+        assert lane.eligible(job, ctx).startswith(reason) and bool(lane.eligible(job, ctx)) == bool(reason), free
+    built = []
+    monkeypatch.setattr(package, "free_gb", lambda path: 250.0)
+    monkeypatch.setattr(gates, "build_output", lambda where, command, timeout=0: built.append(command) or ("", 0, ""))
+    assert package.targeted_build(ctx, ws, lean, tmp_path, "Foo")[0] == [] and built
+    assert not (ws.job_dir / base.BUILD_WAIT).exists()
+    monkeypatch.setattr(base, "free_gb", lambda path: 14.0)
+    assert lane.eligible(job, ctx) == ""
+
+
+def package_round(live, tmp_path, monkeypatch, free, build=()):  # noqa: F811
+    """A package job on a host with `free` GB free, whose agent writes a Suggested.lean that imports `TauCeti.*`
+    (git real, the fork a local bare repository, the targeted build faked: `build` is its output and exit code).
+    Returns the context, the job, the fork, the builds started and the briefs."""
+    ctx, _board = live
+    fork = tmp_path / "fork.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(fork)], check=True)
+    fork_repo = "alice/" + ctx.cfg.repositories.packages_repo().split("/")[1]
+    origin_url = gitops.url
+    monkeypatch.setattr(gitops, "url", lambda repo: fork.as_uri() if repo == fork_repo else origin_url(repo))
+    monkeypatch.setattr(gitops, "ensure_fork", lambda gh, repo, login: f"{login}/{repo.split('/')[1]}")
+    ctx = dataclasses.replace(ctx, gh=FakeGH(), transport=FakeTransport(), board=ClaimingBoard())
+    job = new_job(f"PKG-{NAME}", number=7, state="available")
+    ctx.board.jobs = [job]
+    monkeypatch.setattr(lake, "lake_on_path", lambda: "/usr/bin/lake")
+    mark_ready(ctx.state, ctx.wdir / "content")
+    monkeypatch.setattr(package, "package_scan", lambda ctx, ws, name, pkg: [])
+    for module in (base, package):
+        monkeypatch.setattr(module, "free_gb", lambda path: free)
+    briefs = []
+
+    def agent(task, base_env=None):
+        briefs.append(task.brief)
+        (task.workdir / PKG / "reports").mkdir(parents=True, exist_ok=True)
+        (task.workdir / PKG / "reports" / f"{job.id}.md").write_text("# Report\n")
+        (task.workdir / PKG / "Suggested.lean").write_text(TAUCETI_LEAN)
+        return agents.AgentResult(exit_code=0, seconds=1.0)
+    monkeypatch.setattr(agents, "run_agent", agent)
+    built = fake_builds(monkeypatch, *build) if build else fake_builds(monkeypatch)
+    return ctx, job, fork, built, briefs
+
+
+@needs_git
+def test_a_build_refused_for_disk_releases_the_job_uncounted(live, tmp_path, monkeypatch):  # noqa: F811
+    """Regression: a refused build failed the run, so three releases in half an hour made the only worker of the
+    package lane skip the job for ever ("failed 3 times on this worker"), with nothing wrong in it. The run is
+    deferred instead: no repair pass (none makes room on the disk), its deliverables kept on `wip/<JOB>` as after
+    a failed check, the job back to `state:available` with the disk message, no failure counted, and the job left
+    before it is claimed while the disk stays below 20 GB."""
+    ctx, job, fork, built, briefs = package_round(live, tmp_path, monkeypatch, 14.0)
+    lines = []
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lines.append)
+    fork_repo = "alice/" + ctx.cfg.repositories.packages_repo().split("/")[1]
+    kept = f" (its deliverables are kept on {fork_repo} wip/{job.id} for the next attempt)"
+    assert (result.status, result.detail) == ("skipped", unbuilt_line("14") + kept)
+    assert f"skip {job.id}: {unbuilt_line('14')}{kept}" in lines
+    assert built == [] and len(briefs) == 1
+    assert worker.failures(ctx) == {}
+    assert ctx.board.states == [(job.id, "claimed"), (job.id, "available")] and job.state == "available"
+    assert ctx.board.posted[-1] == (7, f"Released by worker `w1`: skipped ({unbuilt_line('14')}{kept}).")
+    assert job.inputs["wip"]["branch"] == f"wip/{job.id}" and f"{PKG}/Suggested.lean" in job.inputs["wip"]["files"]
+    assert subprocess.run(["git", "--git-dir", str(fork), "show", f"wip/{job.id}:{PKG}/Suggested.lean"],
+                          capture_output=True, text=True, check=True).stdout == TAUCETI_LEAN
+    # The next round leaves the job before claiming it; once the disk has room it is taken again.
+    lines.clear()
+    assert worker.work_once(ctx, None, log=lines.append).status == "idle"
+    assert f"skip {job.id}: {base.unbuilt_reason(14.0)}" in lines and len(ctx.board.states) == 2
+    monkeypatch.setattr(base, "free_gb", lambda path: 20.0)
+    assert lane_for(job).eligible(job, ctx) == ""
+
+
+@needs_git
+def test_a_build_that_fails_still_counts(live, tmp_path, monkeypatch):  # noqa: F811
+    """A build that starts and fails is the package's problem, counted as before, and forgets a refusal kept from
+    an earlier round."""
+    failing = ("error: TauCetiRoadmap/QSeries/Suggested.lean:4:8: unknown identifier `y`\nerror: build failed\n", 1)
+    ctx, job, _fork, built, briefs = package_round(live, tmp_path, monkeypatch, 250.0, failing)
+    wait = ctx.wdir / "jobs" / claims.ref_safe(job.id) / base.BUILD_WAIT
+    wait.parent.mkdir(parents=True)
+    wait.write_text(base.unbuilt_reason(14.0) + "\n")
+    result = worker.run_job(ctx, job, lane_for(job), "key", log=lambda line: None)
+    assert result.status == "failed" and "Suggested.lean: elaboration exited 1" in result.detail
+    assert worker.failures(ctx) == {job.id: 1} and ctx.board.states[-1] == (job.id, "available")
+    assert built and len(briefs) == 2 and not wait.exists()                    # a repair pass, as before
 
 
 def git_repo(path):

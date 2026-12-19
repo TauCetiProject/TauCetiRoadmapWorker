@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import additions, depgraph, sectiontags
+from . import additions, depgraph, sections, sectiontags
 from .board import NAME_RE
 
 
@@ -1247,6 +1247,14 @@ class GateOptions:
     # (`depgraph.open_cycles`), which neither the merge order nor `sibling_readmes` can show.
     open_readmes: list[tuple[str, str, str]] = field(default_factory=list)
     pull_request: int = 0
+    # The content repository's section check (`sections`), and the ref of the branch the roadmap is built
+    # on when that is not the gate's `base` (a repair diffs against the head it repaired).
+    section_check: bool = True
+    sections_base: str = ""
+    # A ref of the trusted branch whose `.github/scripts/` runs the section check, for a tree whose own
+    # scripts are not to be run (the head of a pull request under review, `sections.check_tree`); '' : the
+    # tree's own copy (a tree the worker made from its own checkout).
+    section_checker: str = ""
     # `[roadmap] supplier_gaps`. Under "add" the gate counts the supplier gaps the README has and
     # `base_readme` (the README before the change; None: not known, no count) did not (`gaps`), and a
     # supplier addition to another roadmap's folder is no outside-folder hit (`additions.supplier_addition`).
@@ -1274,6 +1282,7 @@ class GateOptions:
                    merged=set(merged or ()),
                    statement_hygiene=cfg.prreview.statement_hygiene,
                    open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request,
+                   section_check=g.require_section_check,
                    supplier_gaps=getattr(cfg.roadmap, "supplier_gaps", "contract"))
 
 
@@ -1377,7 +1386,8 @@ GATE_RULES = {
     "metadata": "the topic file `metadata.toml` sits in the roadmap directory directly under the active directory "
                 "and nowhere below it: a nested roadmap is filed under that directory's topic, so delete a "
                 "`metadata.toml` in a nested folder and never add one there; one is missing only from a directory "
-                "directly under the active directory that holds a README",
+                "directly under the active directory that holds a README. Its `core` key is `true` or absent: a "
+                "roadmap outside the core areas leaves the key out and never writes `core = false`",
     "stray-files": "a roadmap folder holds only README.md, Suggested.lean, metadata.toml (`[gates] roadmap_files`), "
                    "other `*.lean` files and the folders of nested roadmaps: delete anything else (SOURCES.md, "
                    "PROGRESS.md, STATUS.md, notes, scratch, other subfolders); sources are the README's references",
@@ -1392,6 +1402,19 @@ GATE_RULES = {
                        "committed: sources are cited, never copied",
     "build": "the roadmap's Lean files, and the files that import them, build at the pins with `sorry` as the only "
              "warning",
+    "section-needs": "the content repository's section check finds the README's needs schedulable section by "
+                     "section: no CYCLE among the needs of sections, in this roadmap or through another (break it by "
+                     "moving the part that stands on the later section into a new section at the end of the layer "
+                     "where it can first be done; a published section number is never reused or renumbered), no "
+                     "UNRESOLVED citation (cite a section by the id its heading carries, name the other roadmap "
+                     "before its `Layer N`, resolve a choice of route to one), no HELD need (the line says what "
+                     "holds it); a roadmap new to main also has a `*Needs:*` line in every section (NO-NEEDS) and "
+                     "its substantial layers divided into numbered sections (UNSECTIONED); every sentence of a "
+                     "`*Needs:*` paragraph is read as a need, so forward pointers, consumer notes, negations and "
+                     "remarks go outside it",
+    "section-check": "the content repository's section check ran to the end (a crash or a timeout is the worker's "
+                     "failure, not the README's: what it would have checked is unverified, and nothing in the "
+                     "roadmap is to be changed for it)",
     "depcheck": "every supplier the README names comes before this roadmap in the merge order (an UPWARD edge or a "
                 "CYCLE is a design defect: break it by moving ownership), and the roadmap is listed there; a roadmap "
                 "on the content repository's main is a supplier available to all, never upward; the merge-order "
@@ -1419,6 +1442,8 @@ SUBSTANCE, FORMAT = "substance", "format"
 RULE_KINDS = {
     "build": SUBSTANCE,                 # the folder does not elaborate
     "depcheck": SUBSTANCE,              # a cycle or an upward supplier: no merge order exists
+    "section-needs": SUBSTANCE,         # needs no schedule can meet, or that cite nothing
+    "section-check": SUBSTANCE,         # the check did not complete: unverified, like `git`
     "sorry-data": SUBSTANCE,            # a definition with no content defines nothing
     "sorry-examples": SUBSTANCE,        # an admitted example tests nothing
     "set_option": SUBSTANCE,            # changes what the statements mean or how they are checked
@@ -1536,13 +1561,26 @@ def metadata_problems(root: Path, active_dir: str, folder: str) -> list[str]:
     rel = folder.removeprefix(base + "/").strip("/").split("/")
     top = root / base / rel[0]
     if len(rel) == 1:
-        return [] if (top / "metadata.toml").is_file() else [f"{folder}/metadata.toml missing"]
+        return core_problems(top, folder) if (top / "metadata.toml").is_file() else [f"{folder}/metadata.toml missing"]
     out = [f"{base}/{'/'.join(rel[:k])}/metadata.toml: a nested roadmap is filed under the topic of {base}/{rel[0]} "
            "and carries no metadata.toml"
            for k in range(len(rel), 1, -1) if (root / base / Path(*rel[:k]) / "metadata.toml").is_file()]
     if (top / "README.md").is_file() and not (top / "metadata.toml").is_file():
         out.append(f"{base}/{rel[0]}/metadata.toml missing")
-    return out
+    return out + core_problems(top, f"{base}/{rel[0]}")
+
+
+def core_problems(top: Path, folder: str) -> list[str]:
+    """`core` in the topic file is `true` or absent, as the content repository's topic check requires:
+    a roadmap outside the core areas leaves the key out."""
+    import tomllib
+    try:
+        data = tomllib.loads((top / "metadata.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return []          # absent, or invalid TOML, which the content repository's check reports
+    if data.get("core", True) is True:
+        return []
+    return [f"{folder}/metadata.toml: `core` is `true` or absent; a roadmap outside the core areas leaves it out"]
 
 
 def stray_files(root: Path, folder: str, allowed: list[str]) -> list[str]:
@@ -1612,6 +1650,9 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         r.add("git", [str(exc)])
     r.add("source-material", material)
+    if opts.section_check:
+        record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base,
+                                                    checker=opts.section_checker))
     if build_cmd:
         modules = build_targets(root, opts.active_dir, opts.folder or name)
         for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
@@ -1620,6 +1661,19 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
         built = build_problems(root, build_cmd.format(module=modules), folder=folder)
         r.add("build", explain_build_problems(lean, built, opts.tauceti_sources, opts.mathlib_sources))
     return r
+
+
+def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
+    """The section check in a gate's result: its blocking lines under `section-needs`, its failure
+    under `section-check`, and a note when there was no check to run or a line that does not block."""
+    if not check.ran:
+        r.notes.append(f"section check skipped: {check.unavailable or sections.UNAVAILABLE}")
+        return
+    r.add("section-needs", check.findings)
+    r.add("section-check", [check.failure] if check.failure else [])
+    if check.other:
+        r.notes.append(f"section check, not blocking for a roadmap on main: {len(check.other)} line(s), "
+                       + "; ".join(check.other[:5]))
 
 
 def base_readme(root: Path, commit: str, folder: str, active_dir: str) -> str | None:

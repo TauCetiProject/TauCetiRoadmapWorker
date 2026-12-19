@@ -20,7 +20,8 @@ from ..config import stamp
 from ..gh import GHError, pr_writer
 from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, accepted_mode, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
-                   order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes)
+                   order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes,
+                   worktree_sign_problems)
 from .pr import fresh_worktree, release_branch
 
 PORTED_ALREADY = ("{name} has an open pull request already (#{pr}, at `{head}`), opened by an earlier run of this "
@@ -191,6 +192,7 @@ class PortLane(Lane):
         ws.extra["gate"] = result
         (ws.job_dir / "gate.json").write_text(json.dumps(result.to_dict(), indent=1) + "\n", encoding="utf-8")
         problems += scan_problems(result)
+        problems += worktree_sign_problems(ctx, ws, job.name, job.name, ws.extra["base"])   # against main: a new roadmap in full
         if self.adding(job, ctx, ws):
             # Every addition the package records is in its supplier's folder here, and the roadmap cites it.
             records, bad = additions.read_records(ws.package(ctx.cfg, job.name))
