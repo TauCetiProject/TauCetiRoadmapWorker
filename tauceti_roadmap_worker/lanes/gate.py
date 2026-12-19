@@ -61,6 +61,7 @@ from .base import (
     sibling_checkouts,
     sibling_readmes,
     submission_started,
+    worktree_sign_problems,
 )
 from .errata import pr_state
 from .fix import worktree_elaboration_problems
@@ -385,7 +386,8 @@ class GateLane(Lane):
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         found, ws.extra["gate"] = gate_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name, opts)
-        return found
+        return found + worktree_sign_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name,
+                                              ws.extra.get("head", ""))
 
     def settling(self, ws: Workspace) -> list[str]:
         """`replies.settling_problems` for the round's report, against the reviews and comments its agent

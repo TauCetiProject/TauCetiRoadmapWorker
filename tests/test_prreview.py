@@ -203,6 +203,25 @@ def test_the_topic_file_belongs_to_the_directory_under_the_active_directory(tmp_
     assert "never add one there" in gates.GATE_RULES["metadata"]
 
 
+
+@pytest.mark.parametrize("text,problems", [
+    ('topic = "math.GR"\n', 0),
+    ('topic = "math.GR"\ncore = true\n', 0),
+    ('topic = "math.GR"\ncore = false\n', 1),
+    ('topic = "math.GR"\ncore = "yes"\n', 1),
+    ('topic = "math.GR\n', 0),                     # invalid TOML is the content repository's check to report
+])
+def test_core_is_true_or_absent(tmp_path, text, problems):
+    """The content repository's topic check accepts `core = true` or no key: a worker that wrote
+    `core = false` for a roadmap outside the core areas would fail the pull request's build."""
+    root = gate_tree(tmp_path, "Toy", "Toy")
+    (root / "TauCetiRoadmap" / "Toy" / "metadata.toml").write_text(text)
+    out = gates.metadata_problems(root, "TauCetiRoadmap", "TauCetiRoadmap/Toy")
+    assert len(out) == problems and all("leaves it out" in line for line in out)
+    family = gate_tree(tmp_path / "nested", "Family/Toy", "Family")
+    (family / "TauCetiRoadmap" / "Family" / "metadata.toml").write_text(text)
+    assert len(gates.metadata_problems(family, "TauCetiRoadmap", "TauCetiRoadmap/Family/Toy")) == problems
+
 def test_the_gate_command_takes_a_nested_folder(tmp_path, monkeypatch, capsys):
     root = gate_tree(tmp_path, "Family/Toy", "Family")
     monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))

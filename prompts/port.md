@@ -75,7 +75,8 @@ open roadmap pull requests at their heads, read-only: __SIBLINGS__.
   cite the supplier and delete the restatement in both files.
 - **Duplication sweep** against every roadmap on main and every open roadmap pull request, by
   mathematical object, after the edits above. Removals are recorded only in "Scope and ownership".
-- **metadata.toml** follows the folders on main (compare one).
+- **metadata.toml** follows the folders on main (compare one), with `core = true` only as "Core
+  roadmaps" below says.
 - Read the whole README once more as an upstream reviewer would, and fix anything a mathematician
   would flag as wrong, vacuous or unsourced; report each such fix.
 
@@ -113,6 +114,8 @@ README; the supplier replacements and duplication removals; and anything unresol
 <!-- include when add: sections/gaps-and-order.md -->
 
 <!-- include: sections/adversarial.md -->
+
+<!-- include: sections/core.md -->
 
 <!-- include: sections/untrusted.md -->
 

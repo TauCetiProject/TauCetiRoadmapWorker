@@ -340,6 +340,22 @@ Agents fetch what they need themselves, within rules:
   (P1) whose repair is to restore it under its id with its statement; the pull-request review reads
   the layers at the merge base beside the head's (`lanes.prreview.layers_section`), and the
   `readme-ids-missing` count skips the names on an `*In Tau Ceti:*` line.
+- How a README cites another roadmap on its supplier lines: the content repository's goal reader takes
+  the supplier edges from the statements of dependency (`*Needs:*` lines, `### Dependencies`
+  subsections) and reads a citation by its signs. In a list after a singular or bare opener
+  (`Name §2.5, and 3.4`, `Name 1.3, 7.1`) it drops a section listed with no sign of its own whenever the
+  citing README has, or later gains, a section of that number, and it reads a private shorthand
+  (`base 4.7`, `1.2 there`) as the citing roadmap's own ids; neither shows while the cited roadmaps are
+  absent from the tree. So a section of another roadmap is written there with its full name and a sign
+  (`Name §§1.3, 7.1 and 8.1`, `Name Layers 2 and 3`; `prompts/sections/readme-shape.md`), a review
+  raises a citation the reader drops or misreads as a finding (P2), and the lanes that hand back README
+  text refuse a list the reader drops (`depgraph.sign_problems`, which reads citations with
+  `citereader`, a copy of the reader's own reading kept equal to it by `tests/test_citereader.py`): a
+  new README for every such list, a changed one only for what its change answers for, judged by what
+  the reader does with the text before and after (a list it newly drops, a sentence written anew), so
+  that an older README's backlog blocks no unrelated repair. A shorthand is a note, never a refusal
+  (`depgraph.sign_notes`). `tauceti-roadmap signs` makes the same check for an operator (OPERATORS.md,
+  "Citations of other roadmaps on supplier lines").
 - What a review is (the owner's rule of 2026-11-18): a referee's report with three kinds of remark,
   findings (P1, P2: they alone decide the verdict), small corrections and format notes (numbered
   apart, never blocking), written in plain words (`prompts/sections/remarks.md`). The gate's

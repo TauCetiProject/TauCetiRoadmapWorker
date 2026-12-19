@@ -14,6 +14,7 @@
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
     tauceti-roadmap gate --candidate <folder | README.md> --only <Name> [--order FILE]
     tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
+    tauceti-roadmap signs <README.md> [--names FILE] [--own NAME]   citations of other roadmaps the reader drops
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
@@ -45,6 +46,7 @@ from . import (
     board,
     boardpr,
     build,
+    citereader,
     claims,
     config,
     depgraph,
@@ -702,6 +704,56 @@ def gate(args) -> int:
         for note in result.notes:                 # reported, never a failure (a bare `import Mathlib`)
             print(f"  note: {note}")
     return result.exit_code
+
+
+SIGNS_UNREADABLE = 4      # `signs`: the README or the names file cannot be read
+
+
+def signs_cmd(args) -> int:
+    """The citations of other roadmaps on a README's `*Needs:*` lines and in its Dependencies paragraphs that the
+    content repository's reader drops, or will drop once the README has a section of the same number
+    (`depgraph.sign_problems`), one per line with its corrected form, then the places where a shorthand may
+    stand for another roadmap (`depgraph.sign_notes`), under a heading of their own. Exit 1 when there is a
+    problem (notes never count), `SIGNS_UNREADABLE` when the README or the names file cannot be read. The
+    roadmaps a citation can name: those of `--names` (one per line, `#` comments), else those on main and in the
+    open roadmap pull requests, from this host's index. What a cited roadmap defines is read from its README in
+    the tree that holds the README (the folder above the configuration's active and completed directories)."""
+    readme = Path(args.readme)
+    try:
+        text = readme.read_text(encoding="utf-8")
+        names = set(depgraph.read_order(Path(args.names).read_text(encoding="utf-8"))) if args.names else None
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"signs: cannot read {getattr(exc, 'filename', None) or readme}: {getattr(exc, 'strerror', None) or exc}",
+              file=sys.stderr)
+        return SIGNS_UNREADABLE
+    if names is None:
+        index = openroadmaps.load(_load(args).state_dir())
+        if not index:
+            raise SystemExit("signs: give --names FILE, or index the open roadmap pull requests with "
+                             "`roadmaps refresh`")
+        names = set(index.get("main_roadmaps", [])) | {n for p in index.get("prs", []) for n in p["roadmaps"]}
+    folders = (config.Roadmap().active_dir, config.Roadmap().completed_dir)
+    root = next((d for d in readme.resolve().parents if any((d / f).is_dir() for f in folders)), None)
+    bases = [root / f for f in folders if (root / f).is_dir()] if root else [readme.resolve().parent.parent]
+    texts: dict[str, list[str]] = {}
+
+    def defines(name: str, ident: str) -> bool:
+        if name not in texts:
+            texts[name] = [p.read_text(encoding="utf-8", errors="replace")
+                           for base in bases for p in sorted(base.glob(f"**/{name}/README.md"))]
+        return any(citereader.defines_section(t, ident) for t in texts[name])
+    own = args.own or readme.resolve().parent.name
+    names = {n.rsplit("/", 1)[-1] for n in names}
+    problems = depgraph.sign_problems(text, own, names, defines=defines)
+    for problem in problems:
+        print(f"{readme}: {problem}")
+    print(f"signs: {len(problems)} problem(s)" + (f"; the rule: {depgraph.SIGNS_RULE}" if problems else ""))
+    notes = depgraph.sign_notes(text, own, names)
+    if notes:
+        print(f"signs: {len(notes)} note(s), not problems: places where a shorthand may stand for another roadmap")
+        for note in notes:
+            print(f"{readme}: {note}")
+    return 1 if problems else 0
 
 
 # --- merge-order, sources, board ------------------------------------------------------------------
@@ -1522,6 +1574,16 @@ def parser() -> argparse.ArgumentParser:
                    help="the open pull request that carries the roadmap, for the cycles through other open pull "
                         "requests (default: the only open one that carries it, else none)")
 
+    sg = sub.add_parser("signs", help="the citations of other roadmaps on a README's *Needs:* lines and in its "
+                                      "Dependencies paragraphs that the content repository's reader drops, each with "
+                                      "its corrected form, and notes on possible shorthands (exit 1 when there is a "
+                                      "problem, 4 when a file cannot be read; notes never count)")
+    sg.add_argument("readme", metavar="README", help="a roadmap's README.md")
+    sg.add_argument("--names", default="", metavar="FILE",
+                    help="the roadmaps a citation can name, one per line (default: those on main and in the open "
+                         "roadmap pull requests, from this host's index)")
+    sg.add_argument("--own", default="", metavar="NAME", help="the README's own roadmap (default: its folder's name)")
+
     m = sub.add_parser("merge-order", help="refresh the merge-order chain in every open roadmap pull request")
     m.add_argument("--list", action="store_true")
     m.add_argument("--pr", type=int, default=0)
@@ -1695,7 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {"doctor": doctor, "targets": targets, "work": work, "gate": gate, "merge-order": merge_order,
                 "summary": summary_cmd, "sources": sources_cmd, "board": board_cmd, "tail": tail_cmd, "status": status_cmd,
                 "usage": usage_cmd, "roadmaps": roadmaps_cmd, "throttle": throttle_cmd, "layout": layout_cmd,
-                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd}
+                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd, "signs": signs_cmd}
     try:
         return handlers[args.command](args)
     except GHRateLimited as exc:

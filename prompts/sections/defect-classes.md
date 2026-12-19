@@ -69,3 +69,18 @@ hit is a finding, a small correction or a format note is decided by what it does
     examples per definition): a small correction whose repair is deleting them (the README keeps the
     statement as a target or Check), never proving them in place. And the converse: a headline
     theorem that is statable at the pins but absent (P2).
+17. **Citations the tools misread**: on a `*Needs:*` line or in a Dependencies paragraph, a list of
+    another roadmap's sections after a singular or bare opener (`OtherRoadmap §2.5, and 3.4`,
+    `OtherRoadmap 1.3, 7.1, 7.2`, `OtherRoadmap Layer 1 and §§3.1, 3.3`), or a shorthand for another
+    roadmap (`base 4.7`, `1.2 there`). The content repository's tools drop a listed id that carries no
+    sign of its own whenever this roadmap has, or later gains, a section of that number, and read a
+    shorthand's ids as this roadmap's own, so a supplier edge is lost or a false one appears and the
+    merge order built from those lines is wrong; nothing shows it while the cited roadmap is absent
+    from the tree. A list in this form is the defect even when no section of this roadmap has such a
+    number today: a section added later makes the tools drop the id, with no warning to anyone. The
+    end of a range (`OtherRoadmap §4.1–4.3`) is read with its start, and an id after `Layer` as a
+    layer: neither is this defect. It is a finding (P2), graded as a supplier citation that does not
+    hold, not a format note; the repair is the exact citation rewritten with the roadmap's full name
+    and a sign (`OtherRoadmap §§2.5 and 3.4`; `OtherRoadmap §§1.3, 7.1, 7.2`;
+    `OtherRoadmap Layer 1 and OtherRoadmap §§3.1, 3.3`; `OtherRoadmap §4.7` for the roadmap the
+    shorthand stands for).

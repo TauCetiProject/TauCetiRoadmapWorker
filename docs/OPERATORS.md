@@ -1251,13 +1251,13 @@ read as an instruction.
 | --- | --- | --- | --- | --- |
 | target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
 | design | `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml` | daily cap | plan.json schema, sources manifest, residue, dependency check |
-| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, sources manifest, elaboration |
+| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
-| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates |
+| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
-| fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
-| port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
+| fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, the citations of other roadmaps on the supplier lines its change writes, elaboration, the targeted build in a roadmap checkout |
+| port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, the citations of other roadmaps on its supplier lines, synopsis |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), the citations of other roadmaps on the supplier lines its change writes, head check |
 | prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; with that label set, a review that stops at the scope check posts `NOT REVIEWED — SCOPE CHECK NEEDED` and the warning alone, labels, takes the acceptance label off and repairs nothing; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding; a `scope_check` verdict only under the scope gate, with the short report (the `Scope:` line in its second form, the one question); a `Scope:` line in its third form only where `[prreview] scope_decisions` records decisions |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
@@ -1338,6 +1338,81 @@ Only the operator who opened a pull request can push to its branch, so the fix r
 pull request and the gate rounds on a roadmap pull request name that operator (`requires_operator`).
 The red-team passes of one round name different agents and models (`requires_agent`,
 `requires_model`), from `[redteam] passes`.
+
+### Citations of other roadmaps on supplier lines
+
+The content repository's goal reader (`.github/scripts/gen_umbrella.py` there) takes the supplier
+edges from a README's statements of dependency: the `*Needs:*` and `*Prerequisites:*` labels, each to
+the end of its paragraph, and the subsections headed `Dependencies`. It reads a citation of another
+roadmap by its signs. `OtherRoadmap §2.1`, `OtherRoadmap §§2.1, 3.4 and 5.2`,
+`OtherRoadmap §1.3, §2.2, §§4.1–4.3` and `OtherRoadmap Layers 2, 3` are read in full: the end of a
+range goes with its start, and an id after `Layer` is a layer. In a list after a singular or bare
+opener (`OtherRoadmap 1.3, 7.1, 7.2`, `OtherRoadmap §2.5, and 3.4`,
+`OtherRoadmap Layer 1 and §§3.1, 3.3`), a section listed after the first with no sign of its own is
+dropped whenever the citing README has a section of that number; a private shorthand (`base 4.7` for
+a roadmap the text calls the base, `1.2 there`) is read as the citing roadmap's own ids. Neither shows
+while the cited roadmaps are absent from the tree, so no other check sees it. The briefs state the
+rule (`prompts/sections/readme-shape.md`): there, a section of another roadmap is written with that
+roadmap's full name and a sign, `§` for one section and `§§` for a list or a range, `Layer` or
+`Layers` for layers, the name again before each kind in a list that mixes them; an id of the
+roadmap's own is written without a roadmap's name, and no shorthand stands for another roadmap. A
+review raises a citation the reader drops or misreads as a finding (P2,
+`prompts/sections/defect-classes.md`).
+
+The worker reads the citations with a copy of the parts of that reader which decide these readings
+(`citereader.py`), so that it reports what the reader drops, or will drop once the citing README has a
+section of the same number, and nothing it reads in full. **A change of the reader must be mirrored in
+the copy.** `tests/test_citereader.py` compares the two when the environment variable
+`TAUCETI_ROADMAP_READER` names the reader's file in a content checkout, and is skipped otherwise:
+
+    TAUCETI_ROADMAP_READER=~/TauCetiRoadmap/.github/scripts/gen_umbrella.py .venv/bin/python -m pytest tests/test_citereader.py
+
+Every copied constant must have the reader's value, and every copied function the reader's code
+(docstrings and comments aside); a difference names what to mirror. One input of the reader comes from
+the worker: whether a cited roadmap defines an id, which decides whether a section id written with a
+hyphen or a minus (`C−1.1`) is one id. The lanes read it from the cited README on main or at an open
+pull request's snapshot (an id with a digit that a heading or bold label carries:
+`citereader.defines_section`); without the README such an id is not read as one.
+
+The lanes that hand back README text refuse it (`depgraph.sign_problems`, against the roadmaps of the
+merge order, those on main and those of the open roadmap pull requests). A new README (the package
+lane, and the port of a roadmap that main does not have) is refused for every such citation, whether
+or not the citing README has a section of the same number today (it may gain one); the problem says
+when it has. A changed one (a fix of a package on the board, a red-team fix on a roadmap pull request,
+a gate round, the repair that follows a pull-request review, the port of a revision of a roadmap on
+main) is refused only for what the change answers for, judged by what the reader does, against the
+text the agent started from (the package before the agent ran, the head of the branch it started
+from): a citation the reader drops now and did not drop before (a section the change adds may make
+the reader drop an id of an untouched line), and a citation in a sentence of a statement of dependency
+that the starting README did not hold as often, whitespace aside (a sentence written anew, or written
+once more). A line kept as it was, moved with its section, or whose neighbours changed is never the
+change's, so that an older README's backlog never blocks an unrelated repair. The refusal reaches the
+repair pass like any check's: a line with the rule, then one line per citation with its line number
+and the form to write, which keeps the citation's brackets, asides and the name as written.
+
+    README.md: 1 citation of other roadmaps on its supplier lines is written in a form the content repository's reader drops or will drop. The rule: … Each is listed with the form to write
+    README.md line 41: "SpectralWidgets §2.5, and 3.4": a list after the singular opener §; the reader is not sure that an id after the first with no sign of its own (3.4) is SpectralWidgets's, and drops it whenever this roadmap has a section of that number; 3.4 is also a section of this roadmap: the reader drops it. Write "SpectralWidgets §§2.5, and 3.4" (or, if 3.4 is meant as this roadmap's own, list it before any other roadmap's name on the line)
+
+A shorthand for another roadmap is never a refusal: only its author knows which roadmap, if any, it
+stands for, and prose looks alike (`in 2.3 there is`, `the base X0(N)`). The worker finds the likely
+ones as notes (`depgraph.sign_notes`: `base` before a signed id, an id that opens with a digit or
+`Layer`, and a list of ids followed by `there` that no verb follows, in a statement whose sentence names
+another roadmap, or `base` in a `<Name>PartII` README), each asking to name the roadmap in full if it
+is another roadmap's section, and naming none itself.
+
+An operator checks a README with
+
+    tauceti-roadmap signs TauCetiRoadmap/CogTrains/README.md --names roadmaps.txt
+
+which prints each such citation with its corrected form, then `signs: N problem(s)`, then, under a
+line `signs: N note(s), not problems: …`, the shorthand notes. It exits 1 when there is a problem and 0
+otherwise (notes never count), and 4 when the README or the names file cannot be read (missing, a
+directory, not UTF-8). `--names` lists the roadmaps a citation can name, one per line (`#` comments, as
+in the merge-order file); without it the command reads this host's index of main and the open roadmap
+pull requests (`roadmaps refresh` builds it; `--conf` is then needed). `--own NAME` is the README's own
+roadmap, by default the name of its folder. What a cited roadmap defines is read from its README in
+the tree that holds the README: the nearest folder above it that holds `TauCetiRoadmap/` or
+`Completed/`, searched at any depth.
 
 ### Reviewing from a browser model
 

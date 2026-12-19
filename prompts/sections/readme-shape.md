@@ -105,6 +105,18 @@ House style and rules:
   are welcome.
 - Cross-roadmap citations name the roadmap and its section or target, never a pull-request number,
   including for roadmaps still in pull requests.
+- On a `*Needs:*` line and in a Dependencies paragraph, a section of another roadmap is written with
+  that roadmap's full name and a sign: `§` for one section, `§§` for a list or a range
+  (`OtherRoadmap §§1.3, 7.1 and 8.1`, `OtherRoadmap §§2.1–2.4`), `Layer` for one layer and `Layers`
+  for several (`OtherRoadmap Layers 2 and 3`). A list that mixes layers and sections names the
+  roadmap again before each kind (`OtherRoadmap Layer 1 and OtherRoadmap §§3.1 and 3.3`). An id of
+  this roadmap's own is written without a roadmap's name (`1.2` or `§1.2`), and no shorthand stands
+  for another roadmap on those lines: not `base 4.7` for a roadmap the text calls the base, not
+  `1.2 there`. The content repository's tools read an id with no sign of its own after a singular or
+  bare opener (`OtherRoadmap §2.5, and 3.4`, `OtherRoadmap 1.3, 7.1`) as possibly this roadmap's own,
+  and drop it whenever this roadmap has, or later gains, a section of that number, so the supplier
+  edge is lost without a trace. They read a shorthand's ids as this roadmap's own, which makes false
+  edges inside the roadmap, ids that do not exist, even a cycle.
 - Do not edit the content repository's top-level README roadmap list: it is regenerated after merge.
 - Roadmaps on main and in open pull requests written before this shape have the scope and the
   supplier contracts near the top. That order is not a defect: a review never raises it as a

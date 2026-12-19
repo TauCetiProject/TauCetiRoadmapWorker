@@ -27,6 +27,7 @@ from .. import (
     additions,
     agents,
     board,
+    citereader,
     claims,
     depgraph,
     fetcher,
@@ -253,6 +254,71 @@ def citable_names(ctx: Context, ws: Workspace) -> set[str] | None:
     if not merged:
         return None
     return set(merged) | {str(p.get("name") or "").rsplit("/", 1)[-1] for p in ws.extra.get("prs") or []} - {""}
+
+
+def known_roadmaps(ctx: Context, ws: Workspace) -> set[str]:
+    """The roadmaps a citation on a supplier line can name, for the check of its form (`readme_sign_problems`):
+    those of the merge order, those on the content repository's main (`merged_for`), and those of the open
+    roadmap pull requests, as the round read them (`ws.extra["prs"]`) and as the host's index has them (on main
+    and at their heads); a nested roadmap by its own name."""
+    index = ws.extra.get("open_index") or {}
+    names = set(load_order(order_path(ctx.cfg, ws.board, ws.content))) | set(merged_for(ctx, ws))
+    names |= {str(p.get("name") or "") for p in ws.extra.get("prs") or []}
+    names |= set(index.get("main_roadmaps", [])) | {n for p in index.get("prs", []) for n in p.get("roadmaps", [])}
+    return {n.rsplit("/", 1)[-1] for n in names if n}
+
+
+def roadmap_definitions(ctx: Context, ws: Workspace):
+    """`defines(name, id)`: whether the roadmap `name` defines the section `id` (`citereader.defines_section`),
+    from its README on the content repository's main (the content checkout, active or completed) or at the
+    snapshot of an open pull request that carries it (`sibling_readmes`), each read once and only when asked:
+    what the reader asks the cited README before it reads a section id written with a hyphen or a minus as one
+    id."""
+    texts: dict[str, list[str]] = {}
+    siblings: list[dict[str, str]] = []
+
+    def defines(name: str, ident: str) -> bool:
+        if name not in texts:
+            found = []
+            for folder in (ctx.cfg.roadmap.active_dir, ctx.cfg.roadmap.completed_dir):
+                base = ws.content / folder if folder else None
+                for path in sorted(base.glob(f"**/{name}/README.md")) if base is not None and base.is_dir() else ():
+                    found.append(path.read_text(encoding="utf-8", errors="replace"))
+            if not siblings:
+                siblings.append(sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra.get("prs")))
+            texts[name] = found + ([siblings[0][name]] if name in siblings[0] else [])
+        return any(citereader.defines_section(text, ident) for text in texts[name])
+    return defines
+
+
+def readme_sign_problems(ctx: Context, ws: Workspace, name: str, readme: Path, before: str | None = None) -> list[str]:
+    """The refusal of a README a lane hands back whose supplier lines cite other roadmaps in a form the content
+    repository's reader drops or misreads (`depgraph.sign_problems` against `known_roadmaps` and
+    `roadmap_definitions`, worded by `depgraph.sign_refusal`: the rule, then each citation with its line and its
+    corrected form). A new README (`before` None) is checked in full; a changed one only on the lines the change
+    added or changed, `before` being its text before the agent ran, so that the backlog of an older README
+    never blocks an unrelated repair. Nothing when the README is missing: the lane's other checks say so."""
+    if not readme.is_file():
+        return []
+    text = readme.read_text(encoding="utf-8")
+    if before is not None and before == text:
+        return []
+    return depgraph.sign_refusal(depgraph.sign_problems(text, name.rsplit("/", 1)[-1], known_roadmaps(ctx, ws), before,
+                                                        roadmap_definitions(ctx, ws)))
+
+
+def worktree_sign_problems(ctx: Context, ws: Workspace, name: str, folder: str, since: str) -> list[str]:
+    """`readme_sign_problems` of the README of the roadmap folder `folder` (under the active directory) of the
+    worktree `ws.workdir`, against its text at the commit `since`, the head the agent started from
+    (`gates.base_readme`: a roadmap new there is checked in full). Without that commit, or with one the worktree
+    does not hold, what the agent changed is not known, and nothing is refused."""
+    if not since or not gitops.git(ws.workdir, "rev-parse", "-q", "--verify", f"{since}^{{commit}}",
+                                   check=False).strip():
+        return []
+    active = ctx.cfg.roadmap.active_dir
+    path = f"{active.strip('/')}/{folder.strip('/')}"
+    return readme_sign_problems(ctx, ws, name, ws.workdir / path / "README.md",
+                                gates.base_readme(ws.workdir, since, path, active))
 
 
 def gate_mode_args(cfg, mode: str) -> tuple[str, ...]:
