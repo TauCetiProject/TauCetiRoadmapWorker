@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -9,11 +10,12 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import additions, gates
+from .. import additions, gates, sections
 from ..board import Job
 from ..config import gap_mode
-from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
-                   open_cycle_inputs, repair_order_file, scan_problems, sibling_readmes)
+from .base import (BUILD_WAIT, Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
+                   open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes,
+                   unbuilt_reason)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
 from .design import manifest_problems
 
@@ -49,6 +51,8 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
                                          mathlib=gates.mathlib_sources(ws.content),
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
+    if ctx.cfg.gates.require_section_check:
+        gates.record_section_check(result, package_section_check(ctx, ws, name, readme))
     problems = [f"missing {', '.join(missing)}"] if missing else []
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
@@ -56,6 +60,17 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
     if (mode or gap_mode(ctx.cfg)) == "add":      # a gap is refused outright (`addition_problems`), declared or not
         return problems, result
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
+
+
+def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str) -> sections.SectionCheck:
+    """The content repository's section check of a package README, over the round's content checkout
+    (`sections.check_overlay`), once per README text in a round: a fix checks the package before its
+    agent and again after it."""
+    done = ws.extra.setdefault("section_checks", {})
+    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest())
+    if key not in done:
+        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir)
+    return done[key]
 
 
 GAP_REF = re.compile(r"\bgap:([A-Za-z0-9][\w.-]*)")
@@ -224,13 +239,19 @@ def targeted_build(ctx: Context, ws: Workspace, lean: Path, where: Path, name: s
     """The targeted build of `<active_dir>.<Name>.Suggested` in `where` (the content checkout, or a
     worktree that already holds the module), with the package's Suggested.lean synced to the module's
     path for the build's duration, under the pin's lock (one build into the shared packages at a
-    time), the disk guard and a timeout. Returns (problems, how it went)."""
+    time), the disk guard and a timeout. Returns (problems, how it went). A build the disk guard does not start
+    defers the run instead of failing it (`base.unbuilt`), and keeps BUILD_WAIT in the job's folder until a build
+    starts, so that the job is not claimed again while the disk is below the bound."""
     cfg = ctx.cfg
     command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name.replace('/', '.')}.Suggested")
-    free = free_gb(ctx.state)
+    free, wait = free_gb(ctx.state), ws.job_dir / BUILD_WAIT
     if free is not None and free < MIN_FREE_GB_BUILD:
-        return [NOT_ELABORATED + f"only {free:.0f} GB free on the state directory's disk; the targeted build that a "
-                f"`TauCeti.*` import needs wants {MIN_FREE_GB_BUILD} GB"], f"targeted build `{command}` not started"
+        try:
+            wait.write_text(unbuilt_reason(free) + "\n", encoding="utf-8")
+        except OSError:
+            pass         # a full disk may refuse the marker too: the run is still deferred, not failed
+        return [NOT_ELABORATED + unbuilt_reason(free)], f"targeted build `{command}` not started"
+    wait.unlink(missing_ok=True)
     undo = place_module(lean, where / cfg.roadmap.active_dir / name / "Suggested.lean")
     started = time.monotonic()
     try:
@@ -284,6 +305,7 @@ class PackageLane(Lane):
         problems = super().check(job, ctx, ws)
         pkg = ws.package(ctx.cfg, job.name)
         problems += package_scan(ctx, ws, job.name, pkg)       # the package is in the configuration's mode
+        problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md")      # a new README: every line
         problems += addition_problems(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
         if not problems:
             problems += elaboration_problems(ctx, ws, pkg / "Suggested.lean")

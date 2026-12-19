@@ -193,6 +193,8 @@ nowhere); the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
 
 <!-- include: sections/provenance.md -->
 
+<!-- include: sections/core.md -->
+
 <!-- include: sections/untrusted.md -->
 
 <!-- include: sections/workspace.md -->

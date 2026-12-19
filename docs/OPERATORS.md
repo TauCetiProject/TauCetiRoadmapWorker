@@ -387,7 +387,11 @@ brief, never a failed round):
   decides and that this is no finding), and its marker says `"scope": "flagged"`; a pull request whose
   review is flagged gets `[prreview] scope_label` ("A roadmap possibly out of scope", below). With that
   label set, a pull-request review makes these tests first and stops there when they fail ("The scope
-  gate", below);
+  gate", below). A board may record the maintainers' decisions on scope (`[prreview] scope_decisions`,
+  "Recorded scope decisions", below): every reviewing brief then gives them, and a test whose failure one
+  covers is met, so that the line takes a third form, `Scope: in scope by a maintainers' decision — <the
+  decision, the test it meets, the other tests>`, which flags nothing (marker `"scope": "decided"`); a
+  report in that form on a board that records none is refused;
 * `scratch/signatures.md` (lanes that elaborate, with the pin's Lake packages ready): the elaborated
   type of every declaration of Suggested.lean (`#check @name` appended to a copy, elaborated with
   `[gates] elaborate` and `--json`, split like a command line and run without a shell), and the
@@ -534,7 +538,13 @@ its setup, before any agent run, review or push (its build would make Lake fetch
 worker logs `skip <JOB>: its Lake packages are not ready and fetching them needs 20 GB free (N GB free)`,
 puts the job back to `state:available` without counting a failed attempt, and leaves it while that pin
 is not ready and the disk below 20 GB (the pin is kept in the job's folder, `lake-wait.json`). Lower the
-setting only on a host whose pins are provisioned; the worker never fetches a pin below 20 GB. A full
+setting only on a host whose pins are provisioned; the worker never fetches a pin below 20 GB. Nor
+does it start the targeted build of a `TauCeti.*` import below 20 GB (the package lane, the package
+fix, the red-team fix on the board's pull request): a run whose only problems left are such builds
+keeps its deliverables as a failed one does (`wip/<JOB>` for the package lane), but the worker logs
+`skip <JOB>: Suggested.lean: not elaborated — only N GB free …`, puts the job back to
+`state:available` without counting a failed attempt, and leaves it while the disk is below 20 GB
+(`build-wait.txt` in the job's folder, removed when a build starts). A full
 disk never crashes the worker loop: the round is logged and the worker waits for its next poll.
 
 Job folders: a worker removes its own job folders (`workers/<id>/jobs/<JOB>/`: briefs, agent logs,
@@ -1118,7 +1128,9 @@ that `"contract"` never writes; under `"contract"` every stamp is ignored.
   brief rewritten after the comment was posted counts as unstamped). A review counted under
   `"contract"` stays counted. A verdict file is judged by its stamp at the intake, and a pull-request
   review's kept gate record (`gate.json`) is used again only in the mode it was made in (another is set
-  aside, and the gate runs again).
+  aside, and the gate runs again). So is the record a repair keeps at its repaired head until its push:
+  an attempt that resumes the repair in the other mode runs the gate again there, and pushes nothing if
+  it fails; once pushed, the record only words the reply.
 - A package's mode is fixed when it is accepted. The acceptance is made in `"add"` when the
   configuration is `"add"` and every accepting review was written in it (its marker's or its pinned
   brief's stamp; a worker review submitted through a pull request, its verdict file's stamp). A review
@@ -1189,6 +1201,37 @@ states the item itself (the special case stays where it is; an acyclic merge ord
 citing the more general form). The agents' `gate --depcheck` prints the same line (`--pr N` names the
 pull request that carries the roadmap). A host with no index yet makes no such check.
 
+**The section check.** The content repository carries its own check of the needs its READMEs state
+section by section, `.github/scripts/check_sections.py [--base REV] --roadmap NAME`, run from the
+root of a content checkout. Every push gate (`tauceti-roadmap gate <worktree> <Name>`, and the
+port, red-team fix, gate and PR-review lanes) runs the worktree's copy with `--base` the merge base
+of the head with the branch it merges into (a repair, whose outside-folder diff is against the head
+it repaired, is still checked against that branch), and the package gate (package, package fix,
+red-team fix on the board) writes the package README over a throwaway shared clone of the round's
+content checkout, commits it there, and checks it against that checkout's head. `CYCLE:`,
+`UNRESOLVED:` and `HELD:` lines count under `section-needs`; so do `NO-NEEDS:` and `UNSECTIONED:`
+lines when the roadmap's README is not at the base (a new roadmap), while for a roadmap on main they
+are a note in the gate's result. A checkout without the script is not checked, and the gate's result
+notes the skip. The PR-review lane's gates (the review's and its repairs') never run what the pull
+request's head carries under `.github/scripts/`: the check runs in a throwaway shared clone of the
+head whose scripts directory is replaced whole by the one on `origin/<project branch>`, so the head's
+data is checked by main's script and modules (a head that changes them, or adds a module that would
+shadow one, runs none of it). While main has no script, a PR review is not section-checked, whatever
+the head carries; a main branch that cannot be read is a failure of the check. A run that crashes (a traceback, an exit code other than 0 or 1, an exit 1 with no
+finding line) or outlives five minutes (its process group is killed) counts once under
+`section-check`: the gate fails, as for `git`, and the rule tells the agent that nothing in the
+roadmap is to change for it. A PR review does not start at such a head: the round ends `setup-failed`
+before its agent runs (not counted against the job, the result not kept, so the next attempt runs the
+gate again), and no verdict, comment or label is given until a run completes or the check is turned
+off. The review's gate result kept in the job folder records whether its gate ran the section check;
+while the check is required, a result kept with it off (or kept before that was recorded) is not
+used, and the next attempt runs the whole gate again at that head. The same holds for the gate
+result a repair keeps at its repaired head before its push: an attempt that resumes the repair runs
+the gate again there, and pushes nothing if it fails. The briefs give the agents the same check as
+`tauceti-roadmap gate --sections <README.md> --name <Name> --content <checkout> [--base REF]`, or
+the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
+it off in every gate, and the briefs then say that it is off instead of giving the command.
+
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
 roadmap pull request's branch (`roadmap/<parent>`), carries the parent's folder relative to main, so
@@ -1214,14 +1257,14 @@ read as an instruction.
 | --- | --- | --- | --- | --- |
 | target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
 | design | `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml` | daily cap | plan.json schema, sources manifest, residue, dependency check |
-| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, sources manifest, elaboration |
+| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
-| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates |
+| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
-| fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, elaboration, the targeted build in a roadmap checkout |
-| port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, synopsis |
-| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), head check |
-| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; with that label set, a review that stops at the scope check posts `NOT REVIEWED — SCOPE CHECK NEEDED` and the warning alone, labels, takes the acceptance label off and repairs nothing; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding; a `scope_check` verdict only under the scope gate, with the short report (the `Scope:` line in its second form, the one question) |
+| fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, the citations of other roadmaps on the supplier lines its change writes, elaboration, the targeted build in a roadmap checkout |
+| port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, the citations of other roadmaps on its supplier lines, synopsis |
+| gate | every review and comment no reply has acknowledged | commits on the PR branch, a reply recording what it answers and what it left to the operator, labels; the job blocked when it left anything to the operator | the PR branch owner | finding sections (an `operator` section says what, why, which comment and its author; no line that reads as a heading besides the `## ` ones, no point left to anyone in other words; in a round that answers a person's comment every section is applied with a commit, disputed with its reason on the heading line, or says what it is), clean tree, full gate with build (its dependency check never reads a roadmap on the content repository's main as an upward supplier), the citations of other roadmaps on the supplier lines its change writes, head check |
+| prreview | one roadmap folder of a roadmap PR's head (read-only; any author), its title and description quoted as data, the worker's gate with build at that head; for a re-review, the previous report and the change since the head it read | one comment on the roadmap PR, the `ai-found-no-errors` label (on once every folder of the head accepts and no review that points out errors waits for an answer, off when this one blocks; with `[prreview] label_waits_for_checks` `board sync` puts it on, once no round of the pull request is under way or due); `[prreview] scope_label` when its `Scope:` line flags the roadmap as possibly out of scope; with that label set, a review that stops at the scope check posts `NOT REVIEWED — SCOPE CHECK NEEDED` and the warning alone, labels, takes the acceptance label off and repairs nothing; on the board its report and `reports/PRREVIEW-<Leaf>~k.json`; on a pool author's PR, after a review asking changes, the repair pushed onto its branch and the reply | any operator but the PR's author (with `separation = "agent"`, the author's operator too, on the review models) | verdict schema naming the PR, head and folder, report header, an acceptance's adversarial table, no P1/P2 finding and a passing gate on an acceptance, checkout untouched; an incremental re-review accounts for every earlier finding; a `scope_check` verdict only under the scope gate, with the short report (the `Scope:` line in its second form, the one question); a `Scope:` line in its third form only where `[prreview] scope_decisions` records decisions |
 
 **What `Suggested.lean` holds.** It is the roadmap's acceptance test, not an API catalogue: the
 headline theorems the finished roadmap will prove, stated now against the pinned Mathlib and Tau
@@ -1301,6 +1344,81 @@ Only the operator who opened a pull request can push to its branch, so the fix r
 pull request and the gate rounds on a roadmap pull request name that operator (`requires_operator`).
 The red-team passes of one round name different agents and models (`requires_agent`,
 `requires_model`), from `[redteam] passes`.
+
+### Citations of other roadmaps on supplier lines
+
+The content repository's goal reader (`.github/scripts/gen_umbrella.py` there) takes the supplier
+edges from a README's statements of dependency: the `*Needs:*` and `*Prerequisites:*` labels, each to
+the end of its paragraph, and the subsections headed `Dependencies`. It reads a citation of another
+roadmap by its signs. `OtherRoadmap §2.1`, `OtherRoadmap §§2.1, 3.4 and 5.2`,
+`OtherRoadmap §1.3, §2.2, §§4.1–4.3` and `OtherRoadmap Layers 2, 3` are read in full: the end of a
+range goes with its start, and an id after `Layer` is a layer. In a list after a singular or bare
+opener (`OtherRoadmap 1.3, 7.1, 7.2`, `OtherRoadmap §2.5, and 3.4`,
+`OtherRoadmap Layer 1 and §§3.1, 3.3`), a section listed after the first with no sign of its own is
+dropped whenever the citing README has a section of that number; a private shorthand (`base 4.7` for
+a roadmap the text calls the base, `1.2 there`) is read as the citing roadmap's own ids. Neither shows
+while the cited roadmaps are absent from the tree, so no other check sees it. The briefs state the
+rule (`prompts/sections/readme-shape.md`): there, a section of another roadmap is written with that
+roadmap's full name and a sign, `§` for one section and `§§` for a list or a range, `Layer` or
+`Layers` for layers, the name again before each kind in a list that mixes them; an id of the
+roadmap's own is written without a roadmap's name, and no shorthand stands for another roadmap. A
+review raises a citation the reader drops or misreads as a finding (P2,
+`prompts/sections/defect-classes.md`).
+
+The worker reads the citations with a copy of the parts of that reader which decide these readings
+(`citereader.py`), so that it reports what the reader drops, or will drop once the citing README has a
+section of the same number, and nothing it reads in full. **A change of the reader must be mirrored in
+the copy.** `tests/test_citereader.py` compares the two when the environment variable
+`TAUCETI_ROADMAP_READER` names the reader's file in a content checkout, and is skipped otherwise:
+
+    TAUCETI_ROADMAP_READER=~/TauCetiRoadmap/.github/scripts/gen_umbrella.py .venv/bin/python -m pytest tests/test_citereader.py
+
+Every copied constant must have the reader's value, and every copied function the reader's code
+(docstrings and comments aside); a difference names what to mirror. One input of the reader comes from
+the worker: whether a cited roadmap defines an id, which decides whether a section id written with a
+hyphen or a minus (`C−1.1`) is one id. The lanes read it from the cited README on main or at an open
+pull request's snapshot (an id with a digit that a heading or bold label carries:
+`citereader.defines_section`); without the README such an id is not read as one.
+
+The lanes that hand back README text refuse it (`depgraph.sign_problems`, against the roadmaps of the
+merge order, those on main and those of the open roadmap pull requests). A new README (the package
+lane, and the port of a roadmap that main does not have) is refused for every such citation, whether
+or not the citing README has a section of the same number today (it may gain one); the problem says
+when it has. A changed one (a fix of a package on the board, a red-team fix on a roadmap pull request,
+a gate round, the repair that follows a pull-request review, the port of a revision of a roadmap on
+main) is refused only for what the change answers for, judged by what the reader does, against the
+text the agent started from (the package before the agent ran, the head of the branch it started
+from): a citation the reader drops now and did not drop before (a section the change adds may make
+the reader drop an id of an untouched line), and a citation in a sentence of a statement of dependency
+that the starting README did not hold as often, whitespace aside (a sentence written anew, or written
+once more). A line kept as it was, moved with its section, or whose neighbours changed is never the
+change's, so that an older README's backlog never blocks an unrelated repair. The refusal reaches the
+repair pass like any check's: a line with the rule, then one line per citation with its line number
+and the form to write, which keeps the citation's brackets, asides and the name as written.
+
+    README.md: 1 citation of other roadmaps on its supplier lines is written in a form the content repository's reader drops or will drop. The rule: … Each is listed with the form to write
+    README.md line 41: "SpectralWidgets §2.5, and 3.4": a list after the singular opener §; the reader is not sure that an id after the first with no sign of its own (3.4) is SpectralWidgets's, and drops it whenever this roadmap has a section of that number; 3.4 is also a section of this roadmap: the reader drops it. Write "SpectralWidgets §§2.5, and 3.4" (or, if 3.4 is meant as this roadmap's own, list it before any other roadmap's name on the line)
+
+A shorthand for another roadmap is never a refusal: only its author knows which roadmap, if any, it
+stands for, and prose looks alike (`in 2.3 there is`, `the base X0(N)`). The worker finds the likely
+ones as notes (`depgraph.sign_notes`: `base` before a signed id, an id that opens with a digit or
+`Layer`, and a list of ids followed by `there` that no verb follows, in a statement whose sentence names
+another roadmap, or `base` in a `<Name>PartII` README), each asking to name the roadmap in full if it
+is another roadmap's section, and naming none itself.
+
+An operator checks a README with
+
+    tauceti-roadmap signs TauCetiRoadmap/CogTrains/README.md --names roadmaps.txt
+
+which prints each such citation with its corrected form, then `signs: N problem(s)`, then, under a
+line `signs: N note(s), not problems: …`, the shorthand notes. It exits 1 when there is a problem and 0
+otherwise (notes never count), and 4 when the README or the names file cannot be read (missing, a
+directory, not UTF-8). `--names` lists the roadmaps a citation can name, one per line (`#` comments, as
+in the merge-order file); without it the command reads this host's index of main and the open roadmap
+pull requests (`roadmaps refresh` builds it; `--conf` is then needed). `--own NAME` is the README's own
+roadmap, by default the name of its folder. What a cited roadmap defines is read from its README in
+the tree that holds the README: the nearest folder above it that holds `TauCetiRoadmap/` or
+`Completed/`, searched at any depth.
 
 ### Reviewing from a browser model
 
@@ -1663,6 +1781,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `dependency_label` | `""` | the label `roadmaps dependency-labels` keeps when given no `--label` (below); `board sync` does not touch it |
 | `approval_label` | `""` | the label the same run keeps on an accepted pull request that needs only a human approval, when given no `--approval-label` (below); empty: none |
 | `scope_label` | `""` | the label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope (for example `possibly-out-of-scope`; "A roadmap possibly out of scope", below); the worker never takes it off nor puts it back once someone has, and the approval label is never on a pull request that carries it. Set, it is also the scope gate ("The scope gate", below): a review stops at a failed check of scope and fit, and no review work is done for a pull request that carries the label; empty: no gate and no label (the comment still opens with the warning) |
+| `scope_decisions` | `[]` | the maintainers' recorded decisions on scope, one string each, in plain sentences ("Recorded scope decisions", below): every review that checks scope reads them, numbered, and a test whose failure one covers is met (no flag, no stop, no label; the `Scope:` line says `in scope by a maintainers' decision`); the text is public; an entry that is not a non-empty string is a configuration error; empty: no decision, and every brief reads as without the setting |
 | `pinned_packages` | `{ TauCeti = "TauCeti", Mathlib = "mathlib" }` | the library packages whose pins a pull request's imports are checked against before the approval label stands, and by `roadmaps stale-imports` (the approval label, below): root module name -> the package's name in `lake-manifest.json`; an import of any other root is not checked; `{}`: none is |
 | `per_run` | `3` | new review jobs (one per roadmap folder) per `board sync` run, the pull requests whose rounds are due first, the most recently pushed first (above) |
 | `text_per_run` | `10` | of those, check rounds of an accepted head's title and description that its review did not read (above), filed last, least deep in the dependency graph first; `0` files none |
@@ -2511,6 +2630,63 @@ checks of the text) plus the pull requests left stopped at the check, and none o
 label. A timeline GitHub does not give files no round for that pull request in that run (`#N: not filed
 this run (its timeline could not be read: ...)`).
 
+**Recorded scope decisions** (`[prreview] scope_decisions`). Taking the scope label off decides one pull
+request, and only after a review round was spent, a public "not reviewed" comment was posted and the label
+went on. The maintainers also take decisions that cover a whole body of mathematics: such a decision is
+recorded once, as one string of `[prreview] scope_decisions`, and every later scope check reads it, so that
+a roadmap it covers is not flagged, not stopped and not labelled. The label's removal decides one pull
+request; a recorded decision decides every roadmap it covers, before any label. Neither replaces the other:
+`scope_decided` and the `unlabeled` event work as above whatever the board records, and a pull request that
+no decision covers is still gated, labelled and decided by hand.
+
+Every brief that checks scope gives the decisions, numbered, under the heading "Decisions of the project's
+maintainers on scope" in the section on copyright, licences and scope (the reviews of designs, packages and
+pull requests, the red-team passes, and the brief a browser model reads), and step 0 of a pull-request
+review applies them in every mode (`lanes.base.scope_decision_values`, `lanes.prreview.scope_decisions_step`).
+The rule: the review first establishes the facts as always (the field; which source carries each headline
+target and central notion, with its venue; whose the statements are; importance and fit), then asks of each
+test that fails whether a decision covers that failure for this roadmap, by its subject or by the source that
+carries its headline. A test whose failure a decision covers is met: no flag, no stop and no label on that
+ground, and the whole review goes on. A test that fails and that no decision covers fails as before. In
+doubt, a decision does not cover the roadmap, and it is never stretched to a neighbouring subject or source.
+A decision bears on the scope alone and excuses no error. A pass before the final review reads the decisions
+the same way and still decides nothing.
+
+A review that applies a decision writes the third form of the line: `Scope: in scope by a maintainers'
+decision — <which decision (its number and its first words), which test it meets and for which source or
+subject, and the result of the other tests>`. The worker reads it wherever it reads the other two: no
+warning, no scope label (the timeline is not read for it), the acceptance label as for the first form, a
+marker that says `"scope": "decided"`, a composed summary that leaves no scope to decide, and a comment that
+shows the line under its verdict as an ordinary line (`**Scope:** in scope by a maintainers' decision —
+...`, `prreviews.scope_decided_line`), so that a reader of the pull request sees on what ground the roadmap
+is in scope; a board review's comment shows it among its provenance lines, with the same marker key. On a
+board that records no decision a report in that form is refused, with a message that asks for the first or
+the second form (`Lane.provenance_problems`); a `scope_check` report still needs the second. An incremental
+re-review whose diff adds no section, no target and no source writes the earlier line again as it stands,
+the third form included, as long as the decision it names is still recorded.
+
+The text is public: every review reads it, and a review's comment names the decision it applies by its
+number and its first words. Word each decision so that a reviewer can tell from it alone whether it covers a
+roadmap: what it covers (a subject, or the source that carries the headline targets, by name), which test
+it meets (the field, published mathematics, personal mathematics, or importance and fit), and what still
+applies. One decision per string. Add a new one at the end of the list: comments cite decisions by number,
+and reordering or removing one renumbers those after it (their first words still identify them). For
+example, with an invented library:
+
+```toml
+[prreview]
+scope_decisions = [
+  "Roadmaps whose headline targets the Example formal library carries are in scope although that library is not refereed, since the project's library builds on its definitions. This meets the test of published mathematics for what that library carries, and nothing else: the field, personal mathematics and importance and fit still apply, and a headline target that library does not carry needs a refereed source.",
+]
+```
+
+A decision taken out of the list stops applying at the next review: a roadmap it covered is checked as
+before. A worker built before the setting warns `unknown key prreview.scope_decisions` and flags as it did:
+install the build on every host that reviews, and on every host that runs `reformat-reviews` (an older build
+rebuilds a comment without its `**Scope:** in scope by a maintainers' decision` line), before recording a
+decision. Recording a decision reviews nothing by itself: a pull request that carries the scope label, or whose
+review stopped at the scope check, stays as it is until a maintainer takes the label off or its head moves.
+
 An open pull request whose head ref GitHub does not have (`refs/pull/N/head` missing: its head
 repository was deleted, or the ref was never written) is read from GitHub's test merge of it
 (`refs/pull/N/merge`, whose second parent is the head) when that parent is the head GitHub lists; the
@@ -2658,21 +2834,22 @@ anybody else rewrote is a change like any other and is reviewed.
 
 A review comment is posted in this layout, top to bottom: the header lines the tools read (`🤖 AI
 review (<agent>, <model>) of <sha>`, `Verdict:`, the warning that the roadmap is possibly out of scope
-when the report's `Scope:` line flags it, `Reviewed head:`, `Roadmap folder:`), a
+when the report's `Scope:` line flags it, or the line `**Scope:** in scope by a maintainers' decision — ...`
+when that line takes its third form, `Reviewed head:`, `Roadmap folder:`), a
 `**Summary.**` of two to four sentences (the verdict in words, the main findings by their titles,
 the counts, and what is left for a human to decide), then `## Findings`, `## Small corrections
 (non-blocking)`, `## Format notes (non-blocking)`, `## Questions for the author`, `## For the human
 reviewers` and `## Source issues`, each only when it has something, then one collapsed block
 (`<details><summary>What was checked</summary>`: the sentence on the worker's gate, the state of the
 earlier findings, what could not be verified), then the marker. `## Verified sound` with its
-adversarial table, `Source independence:`, `Research link:` and a `Scope:` line that flags nothing stay
+adversarial table, `Source independence:`, `Research link:` and a `Scope:` line of the first form stay
 in the job's report on the board and are not posted.
 
 `tauceti-roadmap reformat-reviews` rebuilds the comments posted before this layout, in place and
 without a model: for every open roadmap pull request (or those named with `--pr`), the latest AI review
 of each roadmap folder, when it is ours (posted by the operator running it, or by a `--login` given;
-the token must be allowed to edit it). It keeps the header lines, the warning on the scope, the
-findings, the questions for the human reviewers and the source issues word for word, composes the summary from the verdict, the
+the token must be allowed to edit it). It keeps the header lines, the warning on the scope (or the line
+of a scope decided), the findings, the questions for the human reviewers and the source issues word for word, composes the summary from the verdict, the
 findings' own titles and their counts by severity, folds the gate's sentence, `## Previous findings`,
 `## Not verifiable`, `## Deferred findings` and any paragraph under no heading into the collapsed
 block, and leaves out `## Verified sound`, the two provenance statements, the status sentence and the
@@ -3411,7 +3588,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space"); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |

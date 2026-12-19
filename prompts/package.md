@@ -74,8 +74,9 @@ write "the congruence kernel is closed under inverses", not a new declaration.
    Elaborate it with `__ELABORATE__`: no errors, `sorry` the only warning. If that command is not
    available, say in the report that the file was not compiled.
 4. `metadata.toml` follows the roadmap folders on main (compare one), for example
-   `topic = "math.NT"`.
-5. Run the adversarial pass on every statement you wrote or changed, and the dependency check.
+   `topic = "math.NT"`, and has `core = true` only as "Core roadmaps" below says.
+5. Run the adversarial pass on every statement you wrote or changed, the dependency check and the section
+   check.
 
 ## Deliverables (only these paths)
 
@@ -101,6 +102,8 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 <!-- include: sections/adversarial.md -->
 
 <!-- include: sections/sources-rules.md -->
+
+<!-- include: sections/core.md -->
 
 <!-- include: sections/untrusted.md -->
 

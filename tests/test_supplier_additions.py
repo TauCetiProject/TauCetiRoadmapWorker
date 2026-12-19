@@ -149,37 +149,39 @@ def test_a_configuration_without_the_key_runs_in_contract_mode():
     assert config.Roadmap().supplier_gaps == "contract"
 
 
-# The rendered briefs (every placeholder `__X__` given the value `<X>`) and their templates in the default mode:
-# the hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte.
+# The rendered briefs (every placeholder `__X__` given the value `<X>`, but the slots of the maintainers' recorded
+# decisions on scope, given what a board that records none renders) and their templates in the default mode: the
+# hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte, and so
+# does a board that records no decision on scope (`[prreview] scope_decisions` empty).
 RENDERED = {
     "target": "ff2a56edf1b87a0f8bbba2a89e7e9c1aeec0da8f68e7ddc8fff32388a0214072",
-    "design": "b0be71347870e037d883885407d1857e70b5fedd51a61dd172bf0e92b4684ab2",
-    "package": "7cf9e940921c5f63ac881b288d07d2bd8031d991d8da25f451148cc6fadfa85b",
-    "review": "ddcf802b9824f0af584364c3c3136277cb619f75c5b6139ec02a61fad86cf354",
-    "fix": "ac9f7972f3d306384f4f824d8836a0c5a64fe0103106534356743798f272f0d6",
-    "port": "34f32911d069e2a1d42040cb4f1e07e3d7068e0bd319f514e654fe743d7d04a0",
-    "redteam": "782e8ee11c229e07b55bd4075d3c5058dd1e0d4c37d68b59f9dcea8da5fe3a1a",
-    "gate": "795d10ffab9fad83860d2320fb11414e76e36f1c015e8879bc81b37e6236aae3",
+    "design": "462b95262029ac2f1329dba8968a8e95cc7f760b943cae1c5091bcda5442a5bb",
+    "package": "d9e0189861730a69c4203dbd34b50280bf7fe17dcc35f02617f94c0976158740",
+    "review": "936e662213c9511b81e6e598799a5c809f97b2f064b9da16c18181278b8e11ef",
+    "fix": "b9358530622e21dab85ed6e733e754ed4d6e947338438beab87d7cfefcf05cb7",
+    "port": "ba701dd324610da59f81737273c6fd69b3dab35dac1571058529e26c64cbef77",
+    "redteam": "921fce1dc4426bb0887ddcb8e65cc89a6df8e6f92e9a8b61d36f79eb6b8ec14d",
+    "gate": "069c4939068ad63ba6560db5a4ffb3a6e56939cd5f1ee916697a2f1c4a4cea2c",
     "errata": "26b0282610b7b0187d8a3d836e53065eeab995af4c2c060d2ca08993b08280c4",
-    "prreview": "b1985c9c4ad802cc5b9fcaa2a7cc5f1e6c4f8de4bc71f4201b91ba8abc5c01e9",
+    "prreview": "3b845cd348628a94c9b61d3066256cbf4c00692d1b7dee2b9bef77d355da1cd9",
     "report": "f69775ca8e1ab4c30a05ef1abfc9eeb5eadc8956ad48abb89115dc6188fd0bca",
     "redteam-section": "1677d36df61bd2bf078ea3f9393110747de8366646d1313a647e4403dbfaa58e",
-    "review-web": "5b816b5a5f0b9cd0364f45e3ee09d5b9588369dfc82052aa3f30fef8b22f46cd",
+    "review-web": "bb5042044190e37e108d4151314f3b36fc71c2aaab49e8c485ca24a32c8872cf",
 }
 TEMPLATES = {
     "target": "a214a6317408c7d8dadcfb1fd6d17308e6c6efc965ec69900e31168f6f6efa27",
-    "design": "a4dfbf39a89aa737d1ad297403a05dd5a103f1b09d7862cf65862c4e8486ea57",
-    "package": "8b4ae51f2448bbaec53ece06e72ea59f2c96000429028aad3dfc684859c6d0ab",
-    "review": "5401bbfb07cfca1004db4cd42ba1bd4c65b2d29c56f8621fda165c8753eb0ade",
-    "fix": "37fb54aa30972b33fde6df81fb88929761c036f2f335a2b36fa9a7b5a3af0b8b",
-    "port": "e4ae03018177715deaa25452c9fe9103f534ab0695f808242329165577878f1a",
-    "redteam": "492ad3d7c3563c7ba5d4486e76a3caf9f9439c8a670e69715eede3e84f3d69ac",
-    "gate": "f18c433facf1cbcc7ffc343cbfcf9665a8b919f86b2e82160a201bd90e6deaed",
+    "design": "b5f1c80d84a4f827d6f7026c0a4718dbb69b2f663e32e79b0a531bea9c4869bb",
+    "package": "78b8ea41b1d35808d41de8f327acb4f21ab5d178b62c17c3123648d9d47903d6",
+    "review": "a290e6c04812b4cab081cc8c85a0aba1b02d95c367e0118dced7ddec09a0d9f6",
+    "fix": "f4bd62246bece0a5781b425094714d5ae50bd9ab946fd0f9adff0bf3585d2f93",
+    "port": "9a8c0e2a67ccf75d8858383524482e0233ef5ccc92f1d4df4b7fc43eafc647a4",
+    "redteam": "2cf51d48c811b6b8dd62c9eb5efb4d9a7183d1f6241d5c6d9e44027f29a047c5",
+    "gate": "bc2ed98a1f5174faee5c26f7c97b81e48e9858cb9151a08e2c1e05b71bf647ee",
     "errata": "f0835c1fd47bb78b488e7ef723fba627b1d9040df6ca0fb4eba384463e4de969",
-    "prreview": "49fe3bcc3306915bb734a6f446f52364459aafe4ff0a83f9f6cf6d17ab12dbff",
+    "prreview": "656d5c427b05127b3159607c9a54ea5772987f38845e7033e518c29802651ddd",
     "report": "03cfb8323e650a06f70002955d2c41410bf3b971cece894d267ec19d6f3fa55b",
     "redteam-section": "f4e02136c05c2f61184b7462fb5a0a179028990f98d91890bac87eca3986cdd7",
-    "review-web": "06c524f9b039646a80dffab35ba04b2fe1af46738a3a00a22901d09aa13e1c35",
+    "review-web": "00afcbab28c88025efe8ce116d4d4377a685cb36f603a49fa75e48abc348ed8e",
 }
 
 
@@ -189,7 +191,9 @@ def sha(text: str) -> str:
 
 @pytest.mark.parametrize("lane", prompts.BRIEFS)
 def test_the_default_renders_every_brief_byte_identical(lane):
-    values = {k: f"<{k}>" for k in prompts.placeholders(lane)}
+    none = {**base_lane.scope_decision_values(example_config()),
+            "SCOPE_DECISIONS_STEP": prreview_lane.scope_decisions_step(example_config())}
+    values = {k: none.get(k, f"<{k}>") for k in prompts.placeholders(lane)}
     assert sha(prompts.template(lane)) == TEMPLATES[lane]
     assert sha(prompts.render(lane, values)) == RENDERED[lane]
     assert sha(prompts.render(lane, values, mode=config.gap_mode(example_config()))) == RENDERED[lane]
@@ -1238,11 +1242,11 @@ def test_a_supplier_addition_is_reviewed_as_a_change_of_its_added_sections(tmp_p
     assert "## Supplier gaps inherited from main (one remark of the review, not blocking" in document
     assert "- 2 supplier gaps inherited from main: gap:a, gap:b" in document and "- `Widgets/`" in document
     saved = tmp_path / "gate.json"
-    prreview_lane.save_gate(saved, "a" * 40, result, "add")
+    prreview_lane.save_gate(saved, "a" * 40, result, "add", section_check=True)
     assert prreview_lane.load_gate(saved, "a" * 40, "add").additions == ["Widgets"]
     # a gate record made in the other mode is set aside, and one with no stamp is "contract"'s
     assert prreview_lane.load_gate(saved, "a" * 40) is None
-    prreview_lane.save_gate(saved, "a" * 40, result)
+    prreview_lane.save_gate(saved, "a" * 40, result, section_check=True)
     assert "supplier_gaps" not in saved.read_text() and prreview_lane.load_gate(saved, "a" * 40) is not None
 
 
@@ -1425,7 +1429,7 @@ def test_the_package_review_owes_the_citation_table(tmp_path, monkeypatch):
     pkg = ws.package(cfg, "Clocks")
     (pkg / "review.json").write_text(json.dumps({"review": {"status": "needs_changes", "findings": 1}}))
     ws.report.write_text("# Review of Clocks (package, round 1)\n\n## R01 (P2) — x\n\ny\n")
-    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])
     monkeypatch.setattr(review_lane.gitops, "changed_files", lambda path: [])
     problems = ReviewLane().check(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
     assert any(p.startswith("report: no table of supplier citations") and "1.1 cites Widgets" in p for p in problems)
@@ -1470,7 +1474,7 @@ def test_a_red_team_pass_owes_the_citation_table(tmp_path, monkeypatch):
     ws.extra.update(pr=3, head="a" * 40)
     job = new_job("RT-Clocks~1a", inputs={"board_pr": 3, **ADD_STAMP})
     monkeypatch.setattr(redteam_lane, "report_problems", lambda *a: [])
-    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line: [])
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])
     monkeypatch.setattr(redteam_lane.gitops, "changed_files", lambda path: [])
     ws.report.write_text("# Red team\n\n## R01 (P2) — x\n\ny\n")
     problems = redteam_lane.RedTeamLane().check(job, lane_ctx(add_cfg(), tmp_path), ws)

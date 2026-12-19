@@ -279,3 +279,11 @@ def test_the_fix_brief_leaves_the_human_reviewers_section_to_the_humans():
     text = " ".join(prompts.render("fix", all_values()).split())
     assert "`## For the human reviewers` section is written for the humans who approve" in text
     assert "## Copyright, licences and scope" not in text                      # a check of the reviews, not of the fix
+
+
+@pytest.mark.parametrize("lane", ["package", "port", "fix", "review", "review-web", "prreview"])
+def test_briefs_that_write_or_review_metadata_say_which_roadmaps_are_core(lane):
+    text = " ".join(prompts.render(lane, all_values()).split())
+    assert text.count("## Core roadmaps") == 1
+    assert "has the line `core = true` after its topic" in text and "Never write `core = false`" in text
+    assert "a missing or misplaced key as a small correction" in text
