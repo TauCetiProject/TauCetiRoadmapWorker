@@ -12,8 +12,9 @@ from pathlib import Path
 from .. import additions, gates
 from ..board import Job
 from ..config import gap_mode
-from .base import (Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
-                   open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes)
+from .base import (BUILD_WAIT, Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
+                   open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes,
+                   unbuilt_reason)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
 from .design import manifest_problems
 
@@ -224,13 +225,19 @@ def targeted_build(ctx: Context, ws: Workspace, lean: Path, where: Path, name: s
     """The targeted build of `<active_dir>.<Name>.Suggested` in `where` (the content checkout, or a
     worktree that already holds the module), with the package's Suggested.lean synced to the module's
     path for the build's duration, under the pin's lock (one build into the shared packages at a
-    time), the disk guard and a timeout. Returns (problems, how it went)."""
+    time), the disk guard and a timeout. Returns (problems, how it went). A build the disk guard does not start
+    defers the run instead of failing it (`base.unbuilt`), and keeps BUILD_WAIT in the job's folder until a build
+    starts, so that the job is not claimed again while the disk is below the bound."""
     cfg = ctx.cfg
     command = cfg.gates.build.format(module=f"{cfg.roadmap.active_dir}.{name.replace('/', '.')}.Suggested")
-    free = free_gb(ctx.state)
+    free, wait = free_gb(ctx.state), ws.job_dir / BUILD_WAIT
     if free is not None and free < MIN_FREE_GB_BUILD:
-        return [NOT_ELABORATED + f"only {free:.0f} GB free on the state directory's disk; the targeted build that a "
-                f"`TauCeti.*` import needs wants {MIN_FREE_GB_BUILD} GB"], f"targeted build `{command}` not started"
+        try:
+            wait.write_text(unbuilt_reason(free) + "\n", encoding="utf-8")
+        except OSError:
+            pass         # a full disk may refuse the marker too: the run is still deferred, not failed
+        return [NOT_ELABORATED + unbuilt_reason(free)], f"targeted build `{command}` not started"
+    wait.unlink(missing_ok=True)
     undo = place_module(lean, where / cfg.roadmap.active_dir / name / "Suggested.lean")
     started = time.monotonic()
     try:

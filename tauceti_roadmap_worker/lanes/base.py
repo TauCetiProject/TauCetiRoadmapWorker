@@ -49,7 +49,7 @@ from ..depgraph import read_order
 from ..gh import GH, GHError, check_fence, pr_writer, transient
 from ..paths import sanitize_worker_id
 from .lake import (MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, lake_pin,  # noqa: F401 (re-exports)
-                   prepare_lake, ready_pin, wire_packages)
+                   prepare_lake, ready_pin, shown_gb, wire_packages)
 
 PR_MARKER = "tauceti-roadmap-pr"
 
@@ -908,10 +908,14 @@ class Lane:
         if builds(job):
             free, floor = free_gb(ctx.state), ctx.cfg.worker.min_free_gb
             if free is not None and free < floor:
-                return (f"only {free:.0f} GB free on the state directory's disk; a lane that builds the roadmap "
+                return (f"only {shown_gb(free)} GB free on the state directory's disk; a lane that builds the roadmap "
                         f"needs {floor:g} GB ([worker] min_free_gb)")
             if free is not None and free < MIN_FREE_GB_BUILD and waits_for_pin(ctx, job):
                 return unfetched_reason(free)
+        if self.elaborates(job):
+            free = free_gb(ctx.state)
+            if free is not None and free < MIN_FREE_GB_BUILD and waits_for_build(ctx, job):
+                return unbuilt_reason(free)
         # A `local:` answer: the text never travels, so only an operator who holds it resumes the job.
         index = sources.cache_root(ctx.state) / "local-index.json"
         for need in references.local_needs(job):
@@ -1813,7 +1817,7 @@ class Lane:
         # Repair runs in the same workspace before the job fails (still one attempt): each fed only the
         # problems that remain, up to REPAIR_PASSES while their number strictly falls.
         for attempt in range(1, REPAIR_PASSES + 1):
-            if not problems:
+            if not problems or unbuilt(problems):        # no repair makes room on the disk
                 break
             (ws.job_dir / "problems.txt").write_text("\n".join(problems) + "\n", encoding="utf-8")
             result = self.run_agent(ctx, ws, repair_brief(runs[0][1], problems), "repair" if attempt == 1
@@ -1831,6 +1835,8 @@ class Lane:
         if problems:
             (ws.job_dir / "problems.txt").write_text("\n".join(problems) + "\n", encoding="utf-8")
             wip = self.push_wip(job, ctx, ws)
+            if unbuilt(problems):
+                raise LaneDeferred("; ".join(problems[:5]) + wip)
             return with_notes(LaneResult(job.id, "failed", "; ".join(problems[:5]) + wip), ws)
         (ws.job_dir / "problems.txt").unlink(missing_ok=True)
         result = self.deliver(job, ctx, ws)
@@ -2041,6 +2047,8 @@ class Lane:
         ws = self.prepare(job, ctx)
         restore_pending(ctx, job, ws, pending)
         problems = self.validate(job, ctx, ws)
+        if unbuilt(problems):
+            raise LaneDeferred("; ".join(problems[:5]))       # the kept run stays for the next attempt
         if problems:
             clear_pending(ctx, job)
             return LaneResult(job.id, "failed", "the kept run no longer passes its checks: " + "; ".join(problems[:5]))
@@ -2076,6 +2084,7 @@ def builds(job: Job) -> bool:
 
 
 LAKE_WAIT = "lake-wait.json"     # in the job's folder: the pin a build job waits for (`defer_unfetched`)
+BUILD_WAIT = "build-wait.txt"    # in the job's folder: its targeted build was not started for disk space (`unbuilt`)
 
 
 class LaneDeferred(Exception):
@@ -2085,7 +2094,8 @@ class LaneDeferred(Exception):
 
 
 def unfetched_reason(free: float) -> str:
-    return f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free ({free:.0f} GB free)"
+    return (f"its Lake packages are not ready and fetching them needs {MIN_FREE_GB_BUILD} GB free "
+            f"({shown_gb(free)} GB free)")
 
 
 def defer_unfetched(ctx: Context, ws: Workspace, checkout: Path) -> None:
@@ -2113,6 +2123,29 @@ def waits_for_pin(ctx: Context, job: Job) -> bool:
         return ready_pin(Path(wait["packages"])) != wait["pin"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+UNBUILT = f"the targeted build that a `TauCeti.*` import needs wants {MIN_FREE_GB_BUILD} GB"
+
+
+def unbuilt_reason(free: float) -> str:
+    return f"only {shown_gb(free)} GB free on the state directory's disk; {UNBUILT}"
+
+
+def unbuilt(problems: list[str]) -> bool:
+    """Whether the problems left after a run are only targeted builds that the disk guard did not start
+    (`package.targeted_build`): a reason of the host, not of the job, so the run ends as a deferred one
+    (LaneDeferred: released, no failure counted), its deliverables kept as a failed run keeps them (`push_wip`; a
+    kept run of a stopped submission stays kept). Counted as failures, three such releases in half an hour made
+    the only worker of the package lane skip two package jobs and a package fix for ever, with nothing wrong in
+    them. While the build is refused, BUILD_WAIT stays in the job's folder and `eligible` leaves the job before
+    claiming it, since each claim and release writes a comment on the board."""
+    return bool(problems) and all(p.endswith(UNBUILT) for p in problems)
+
+
+def waits_for_build(ctx: Context, job: Job) -> bool:
+    """Whether the job's last targeted build was not started for disk space (`unbuilt`)."""
+    return (ctx.wdir / "jobs" / claims.ref_safe(job.id) / BUILD_WAIT).is_file()
 
 
 PENDING_DIR = "pending-push"

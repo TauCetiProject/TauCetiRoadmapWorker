@@ -48,6 +48,12 @@ def free_gb(path: Path) -> float | None:
         return None
 
 
+def shown_gb(gb: float) -> str:
+    """Free space as a message beside a bound shows it: rounded down to a tenth, so that a disk below the bound
+    never reads as the bound (a package-fix job was released with "only 20 GB free …; … wants 20 GB")."""
+    return f"{int(gb * 10) / 10:g}"
+
+
 def lake_on_path() -> str | None:
     """Where `lake` is (elan's proxy, which installs the pinned toolchain on first use), or None."""
     return shutil.which("lake")
@@ -227,8 +233,9 @@ def prepare_lake(checkout: Path, state: Path, content: Path | None = None, fetch
                          warning=warning)
     gb = free(state)
     if gb is not None and gb < MIN_FREE_GB_BUILD:
-        return LakeSetup(packages, reason=f"only {gb:.0f} GB free on the state directory's disk; fetching the shared "
-                                          f"Lake packages needs {MIN_FREE_GB_BUILD} GB", warning=warning, low_disk=True)
+        return LakeSetup(packages, reason=f"only {shown_gb(gb)} GB free on the state directory's disk; fetching the "
+                                          f"shared Lake packages needs {MIN_FREE_GB_BUILD} GB", warning=warning,
+                         low_disk=True)
     note = ensure_lake_cache(checkout, packages, run)
     if note not in READY_NOTES:
         return LakeSetup(packages, reason=note.split("; the build", 1)[0], note=note, warning=warning)
