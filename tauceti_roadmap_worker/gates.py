@@ -1255,6 +1255,10 @@ class GateOptions:
     # scripts are not to be run (the head of a pull request under review, `sections.check_tree`); '' : the
     # tree's own copy (a tree the worker made from its own checkout).
     section_checker: str = ""
+    # The heads of the open pull requests the pull request's description declares as its suppliers (its
+    # `<!-- depends-on -->` block), commits fetched into the tree's repository as data: the section check
+    # reads a citation of a roadmap only one of them has as PENDING, not UNRESOLVED (`sections.run`).
+    sections_pending: tuple[str, ...] = ()
     # `[roadmap] supplier_gaps`. Under "add" the gate counts the supplier gaps the README has and
     # `base_readme` (the README before the change; None: not known, no count) did not (`gaps`), and a
     # supplier addition to another roadmap's folder is no outside-folder hit (`additions.supplier_addition`).
@@ -1407,8 +1411,10 @@ GATE_RULES = {
                      "moving the part that stands on the later section into a new section at the end of the layer "
                      "where it can first be done; a published section number is never reused or renumbered), no "
                      "UNRESOLVED citation (cite a section by the id its heading carries, name the other roadmap "
-                     "before its `Layer N`, resolve a choice of route to one), no HELD need (the line says what "
-                     "holds it); a roadmap new to main also has a `*Needs:*` line in every section (NO-NEEDS) and "
+                     "before its `Layer N`, resolve a choice of route to one; a citation of a roadmap that only an "
+                     "open pull request has is declared in the description's `<!-- depends-on -->` block, where the "
+                     "check reads it as PENDING, and is never reworded or dropped), no HELD need (the line says "
+                     "what holds it); a roadmap new to main also has a `*Needs:*` line in every section (NO-NEEDS) and "
                      "its substantial layers divided into numbered sections (UNSECTIONED); every sentence of a "
                      "`*Needs:*` paragraph is read as a need, so forward pointers, consumer notes, negations and "
                      "remarks go outside it",
@@ -1652,7 +1658,7 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     r.add("source-material", material)
     if opts.section_check:
         record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base,
-                                                    checker=opts.section_checker))
+                                                    checker=opts.section_checker, pending=opts.sections_pending))
     if build_cmd:
         modules = build_targets(root, opts.active_dir, opts.folder or name)
         for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
@@ -1665,7 +1671,8 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
 
 def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     """The section check in a gate's result: its blocking lines under `section-needs`, its failure
-    under `section-check`, and a note when there was no check to run or a line that does not block."""
+    under `section-check`, and a note when there was no check to run, a line that does not block, a
+    citation a declared open supplier resolves (PENDING), or suppliers the script could not take."""
     if not check.ran:
         r.notes.append(f"section check skipped: {check.unavailable or sections.UNAVAILABLE}")
         return
@@ -1674,6 +1681,11 @@ def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     if check.other:
         r.notes.append(f"section check, not blocking for a roadmap on main: {len(check.other)} line(s), "
                        + "; ".join(check.other[:5]))
+    if check.pending:
+        r.notes.append(f"section check, pending (a declared open supplier): {len(check.pending)} line(s), "
+                       + "; ".join(check.pending[:5]))
+    if check.pending_ignored:
+        r.notes.append(f"section check: {sections.pending_ignored_note(check.pending_ignored)}")
 
 
 def base_readme(root: Path, commit: str, folder: str, active_dir: str) -> str | None:

@@ -685,6 +685,20 @@ def declared_items(body: str, own: int = 0) -> list[tuple[int | None, str | None
     return sorted(out, key=lambda x: (x[0] or 0, x[1] or ""))
 
 
+def declared_suppliers(body: str, own: int = 0) -> list[int]:
+    """The pull requests a description's `<!-- depends-on -->` block names by number (`- [ ] #N Name`),
+    in the order it names them, checked or not, never the pull request itself: the suppliers whose heads
+    the section check may read (`lanes.base.pending_suppliers`). An item without a number (a roadmap
+    with no pull request yet), and the prose outside the block, name none."""
+    out: list[int] = []
+    for block in DEPENDS_BLOCK.findall(body or ""):
+        for line in block.split("\n"):
+            m = BLOCK_ITEM.match(line)
+            if m and m["pr"] and int(m["pr"]) not in (own, 0) and int(m["pr"]) not in out:
+                out.append(int(m["pr"]))
+    return out
+
+
 def declared_dependencies(body: str, own: int = 0) -> list[int]:
     """The pull requests a description names as this one's dependencies: the `#N` after a phrase that says
     so in a sentence ("Depends on #887", "now depends on the revisions #1222 and #1015", "which must merge

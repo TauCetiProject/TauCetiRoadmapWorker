@@ -53,6 +53,7 @@ from .base import (
     order_path,
     owe,
     owes,
+    pending_suppliers,
     pr_answerers,
     pr_base,
     read_pending,
@@ -385,6 +386,7 @@ class GateLane(Lane):
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
+        opts.sections_pending = pending_suppliers(ctx, ws)
         found, ws.extra["gate"] = gate_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name, opts)
         return found + worktree_sign_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name,
                                               ws.extra.get("head", ""))

@@ -61,7 +61,8 @@ report, `Automatic checks set aside as false positives: …`, describing each in
 operator can fix the scanner. A real failure of a substance check becomes a finding in your own
 words, or a small correction when it misleads without touching a stated result; a real failure of
 a form check becomes a format note. The targeted build failing, a cycle or an upward supplier in
-the dependency check, or a blocking line of the section check, is always a finding when real; the
+the dependency check, or a blocking line of the section check, is always a finding when real (a
+`PENDING:` line, a citation a declared open supplier resolves, never is); the
 section check failing to run is the worker's failure, never the author's and never a finding (the worker
 gives no verdict at a head where its own run of it failed; one that fails when you run it goes under
 `## Not verifiable`). Acceptance is blocked by findings only. To run

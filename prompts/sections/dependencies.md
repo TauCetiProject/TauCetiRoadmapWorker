@@ -99,3 +99,13 @@ A `CYCLE:`, `UNRESOLVED:` or `HELD:` line is a defect of the README, and so is a
 `UNSECTIONED:` line when the roadmap is new to main; include the output in your report. When it says
 the check is unavailable in this checkout or turned off, or that the check itself failed, say that in
 your report instead: do not write a check of your own, and change nothing in the roadmap for it.
+
+A `PENDING:` line (shown as `pending (a declared open supplier)`) is a citation of a roadmap that
+exists only in an open pull request this pull request's description declares in its
+`<!-- depends-on -->` block: it is not a defect, and the citation stays a plain citation as written.
+Never reword a citation, drop it, or restate the cited result locally to get past the section check:
+that only hides the dependency from the check and from the merge order. When an `UNRESOLVED:` line
+names a roadmap that exists only in an open pull request this one does not declare, the fix is the
+declaration, not the citation: add that pull request to the `<!-- depends-on -->` block if your
+brief lets you edit it; otherwise leave the citation as it is and say in your report that the push
+is blocked until that pull request is declared, naming it.
