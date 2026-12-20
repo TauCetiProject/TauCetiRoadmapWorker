@@ -218,3 +218,21 @@ def test_a_kept_commit_restored_onto_a_worktree_is_rewired_for_its_pin(tmp_path,
     base.restore_pending(ctx, SimpleNamespace(id="PORT-Alpha"), ws, {"sha": kept})
     assert ws.extra["lake"].packages == lake.shared_packages(ctx.state, wt) != shared_a
     assert target(wt / ".lake" / "packages") == str(ws.extra["lake"].packages.resolve())
+
+
+@pytest.mark.parametrize("as_worktree", [False, True])
+def test_a_checkout_whose_lake_directory_is_a_link_has_nothing_read_removed_or_linked_elsewhere(tmp_path, as_worktree):
+    """2026-12-20 review: a tree that tracks `.lake` as a link to a directory elsewhere had a directory
+    `packages` found there taken for its own, or removed and replaced by the package link."""
+    state, content = tmp_path / "state", pinned(tmp_path / "content", PIN_A)
+    checkout = pinned(tmp_path / "worktree", PIN_A) if as_worktree else content
+    outside = tmp_path / "elsewhere"
+    (outside / "packages" / "mathlib").mkdir(parents=True)
+    (outside / "packages" / "mathlib" / "kept.olean").write_text("kept")
+    os.symlink(outside, checkout / ".lake")
+    used, why = lake.wire_packages(checkout, state, content if as_worktree else None)
+    assert (outside / "packages" / "mathlib" / "kept.olean").read_text() == "kept"
+    assert not (outside / "packages").is_symlink() and sorted(p.name for p in outside.iterdir()) == ["packages"]
+    assert not (checkout / ".lake").is_symlink() and (checkout / ".lake").is_dir()
+    assert used == lake.shared_packages(state, checkout) and why == ""
+    assert target(checkout / ".lake" / "packages") == str(used.resolve())
