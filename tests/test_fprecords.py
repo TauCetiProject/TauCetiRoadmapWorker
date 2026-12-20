@@ -1,0 +1,899 @@
+"""The fingerprint-change record of a pull request (`fprecords`): the content repository's check read line by
+line, run with the trusted branch's scripts on the merge of a pull request, and the record built, written and
+pushed. The check is a stand-in (`fixtures/fingerprints/fake_check.py`) committed to a local content repository:
+its transitions come from a JSON file, and it reads the record files as the real one does. Every repository
+name and login here is invented."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import time
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tauceti_roadmap_worker import cli, fprecords, gitops, intake, replies
+from tauceti_roadmap_worker.gh import GHError
+from tauceti_roadmap_worker.paths import HERE
+
+from .fakes import FakeBoard, example_config
+from .test_prreview import ContentGH, created, node, review_job, verdict_file
+
+FAKE = Path(__file__).parent / "fixtures" / "fingerprints" / "fake_check.py"
+EXAMPLE = str(HERE / "tauceti-roadmap.toml.example")
+REPO, FORK = "example-org/roadmaps", "alice-example/roadmaps"
+ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
+       "GIT_COMMITTER_EMAIL": "t@x"}
+RECORDS = fprecords.RECORDS
+LANDED = f"{RECORDS}/Landed-0a1b2c3d.toml"
+LANDED_TEXT = ('[[section]]\nkey = "Beta.7"\nfrom_fp = "aaaaaaaaaaaa"\nto_fp = "bbbbbbbbbbbb"\nfp_rule = 1\n'
+               'kind = "editorial"\n')
+OWN = f"{RECORDS}/Alpha-11111111.toml"
+
+
+# --- the check's output -------------------------------------------------------------------------------
+
+# Lines of a real run (a pull request that changes 318 units of 16 roadmaps), cut down.
+REAL = """\
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:143: AutomorphismsOfTheAffinePlane.2.1: fp 7d56265c72ac → 6263198663e6 (own text)
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:413: AutomorphismsOfTheAffinePlane.4.2: fp 8db491321e07 → cdd7c62b310e (own text)
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:445: AutomorphismsOfTheAffinePlane.4.3: fp 1616c00de2f5 → 29f6ec3ef6c2 (own text)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:99: DegreeTheory.0.2: fp f72c4b7cb8f7 → ab7f1fb108a3 (layer introduction or Dependencies, own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:88: Forcing.0.2: fp e9ee88710895 → 58b024245e53 (layer introduction or Dependencies, own text); the id now names another section, “Define family-relative genericity” → “Genericity and the Rasiowa–Sikorski theorem”
+UNCLASSIFIED: … and 31 more sections of DegreeTheory
+UNCLASSIFIED: … and 30 more sections of Forcing
+
+To record them, write a new file, such as goals/fingerprint-changes/AutomorphismsOfTheAffinePlane-818476b6.toml, with these entries, and replace each kind with "editorial" if what must be proved is unchanged, or "strengthened" if the section now requires more or lost a result it rested on:
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.2.1"
+from_fp = "7d56265c72ac"
+to_fp = "6263198663e6"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.4.2"
+from_fp = "8db491321e07"
+to_fp = "cdd7c62b310e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.4.3"
+from_fp = "1616c00de2f5"
+to_fp = "29f6ec3ef6c2"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 3 sections of AutomorphismsOfTheAffinePlane at once:
+
+[[roadmap]]
+roadmap = "AutomorphismsOfTheAffinePlane"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 3
+digest = "1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1"
+
+[[roadmap]]
+roadmap = "DegreeTheory"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 41
+digest = "de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6"
+
+[[section]]
+key = "PolynomialPartitioningAndIncidences.2.4"
+from_fp = "3c8f740a2efa"
+to_fp = "0ded6e8c753e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, as an entry for PolynomialPartitioningAndIncidences:
+
+[[roadmap]]
+roadmap = "PolynomialPartitioningAndIncidences"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 1
+digest = "8d864c26ad8fae231c294a76c7db37ea53fa8307cce2cff1b9baabadb453531f"
+
+
+A [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries for some of them, run this again for the rest's.
+
+check_fingerprint_changes: 318 sections of 16 roadmaps change fingerprint against HEAD^1: 0 editorial, 0 strengthened, 318 unclassified; 0 problems with the record files.
+(10 s)
+"""
+
+
+def test_the_checks_real_output_is_read_line_by_line():
+    check = fprecords.parse(REAL, "", 1)
+    assert check.completed and check.unparsed == [] and not check.early and not check.ok
+    first, degree, forcing = check.transitions[0], check.transitions[3], check.transitions[4]
+    assert (first.file, first.line, first.key, first.roadmap, first.from_fp, first.to_fp, first.reason) == (
+        "TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md", 143, "AutomorphismsOfTheAffinePlane.2.1",
+        "AutomorphismsOfTheAffinePlane", "7d56265c72ac", "6263198663e6", "own text")
+    assert first.remark == "" and first.shared == () and first.state == fprecords.UNCLASSIFIED
+    assert degree.reason == "layer introduction or Dependencies, own text, Lean signatures"
+    assert forcing.remark == "“Define family-relative genericity” → “Genericity and the Rasiowa–Sikorski theorem”"
+    assert check.hidden == {"DegreeTheory": 31, "Forcing": 30}
+    assert check.suggested == "goals/fingerprint-changes/AutomorphismsOfTheAffinePlane-818476b6.toml"
+    assert check.roadmaps == {
+        "AutomorphismsOfTheAffinePlane": ("1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1", 3),
+        "DegreeTheory": ("de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6", 41),
+        "PolynomialPartitioningAndIncidences": ("8d864c26ad8fae231c294a76c7db37ea53fa8307cce2cff1b9baabadb453531f", 1)}
+    assert check.entries == {("AutomorphismsOfTheAffinePlane.2.1", "7d56265c72ac", "6263198663e6"): 1,
+                             ("AutomorphismsOfTheAffinePlane.4.2", "8db491321e07", "cdd7c62b310e"): 1,
+                             ("AutomorphismsOfTheAffinePlane.4.3", "1616c00de2f5", "29f6ec3ef6c2"): 1,
+                             ("PolynomialPartitioningAndIncidences.2.4", "3c8f740a2efa", "0ded6e8c753e"): 1}
+    assert check.fp_rule == 1 and check.problems == [] and check.stale == []
+    assert check.counts == {"sections": 318, "roadmaps": 16, "editorial": 0, "strengthened": 0, "unclassified": 318,
+                            "problems": 0, "moved": 0}
+    # A line this reader does not know is kept aside, never read as anything.
+    assert fprecords.parse(REAL + "SOMETHING NEW: x\n", "", 1).unparsed == ["SOMETHING NEW: x"]
+
+
+DIGEST = "c" * 64
+SHAPES = f"""\
+UNCLASSIFIED: TauCetiRoadmap/Alpha/README.md:12: Alpha.A: fp 0123456789ab → ba9876543210 (own text); line 40 has the key too
+UNCLASSIFIED: TauCetiRoadmap/Alpha/README.md:40: Alpha.A: fp 1123456789ab → ca9876543210 (opening material); the id now names another section, “A (old)” → “A; line 3”; lines 12, 51 have the key too
+UNCLASSIFIED: TauCetiRoadmap/Beta/README.md:7: Beta.Layer2: fp 2123456789ab → da9876543210 ()
+UNCLASSIFIED: … and 1 more section of Alpha
+ERROR: goals/fingerprint-changes/Mine.toml: an entry this change adds classifies nothing in it: [[section]] Alpha.9 aaaaaaaaaaaa → bbbbbbbbbbbb
+ERROR: goals/fingerprint-changes/Mine.toml: an entry this change adds classifies nothing in it: [[roadmap]] Beta digest {DIGEST}
+ERROR: `Alpha.B` 3123456789ab → ea9876543210 is classified both editorial and strengthened, in goals/fingerprint-changes/Landed.toml, goals/fingerprint-changes/Mine.toml
+ERROR: goals/fingerprint-changes/Mine.toml: the [[roadmap]] entry for Gamma says sections = 4; its digest is of 3
+ERROR: goals/alpha.toml: `Alpha.A` is TauCetiRoadmap/Alpha/README.md:40 here; at abc it was line 12, a line with the same key that the change does not carry to this one
+
+To record them, write a new file, such as goals/fingerprint-changes/Alpha-1234abcd.toml, with these entries, and replace each kind with "editorial" if what must be proved is unchanged, or "strengthened" if the section now requires more or lost a result it rested on:
+
+[[section]]
+key = "Beta.Layer2"
+from_fp = "2123456789ab"
+to_fp = "da9876543210"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, as an entry for Beta:
+
+[[roadmap]]
+roadmap = "Beta"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 1
+digest = "{DIGEST}"
+
+A [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries for some of them, run this again for the rest's.
+
+check_fingerprint_changes: 5 sections of 2 roadmaps change fingerprint against abc: 1 editorial, 0 strengthened, 4 unclassified; 4 problems with the record files; 1 item that a goal moves to another line of its key.
+(3 s)
+"""
+
+
+def test_every_line_the_check_prints_is_read():
+    check = fprecords.parse(SHAPES, "", 1)
+    assert check.completed and check.unparsed == []
+    a, again, layer = check.transitions
+    assert (a.key, a.line, a.reason, a.remark, a.shared) == ("Alpha.A", 12, "own text", "", (40,))
+    assert again.remark == "“A (old)” → “A; line 3”" and again.shared == (12, 51) and again.reason == "opening material"
+    assert layer.reason == "" and layer.key == "Beta.Layer2" and layer.roadmap == "Beta"
+    assert check.hidden == {"Alpha": 1} and len(check.problems) == 5
+    assert check.problems[2].startswith("`Alpha.B` 3123456789ab → ea9876543210 is classified both")
+    assert check.stale == [(f"{RECORDS}/Mine.toml", "section", "Alpha.9", "aaaaaaaaaaaa", "bbbbbbbbbbbb"),
+                           (f"{RECORDS}/Mine.toml", "roadmap", "Beta", DIGEST)]
+    assert check.counts == {"sections": 5, "roadmaps": 2, "editorial": 1, "strengthened": 0, "unclassified": 4,
+                            "problems": 4, "moved": 1}
+    assert check.roadmaps == {"Beta": (DIGEST, 1)} and check.suggested == f"{RECORDS}/Alpha-1234abcd.toml"
+    # The singular forms, and a run that finds nothing (exit 0).
+    one = ("check_fingerprint_changes: 1 section of 1 roadmap change fingerprint against abc: 1 editorial, 0 strengthened, "
+           "0 unclassified; 0 problems with the record files.\n(2 s)\n")
+    assert fprecords.parse(one, "", 0).ok
+    assert fprecords.parse(one.replace("0 problems", "1 problem"), "", 1).counts["problems"] == 1
+    moved = one.replace("files.", "files; 2 items that a goal moves to another line of their key.")
+    assert fprecords.parse(moved, "", 1).counts["moved"] == 2
+
+
+def test_problems_with_the_record_files_stop_the_check_before_it_reads_any():
+    early = ("ERROR: goals/fingerprint-changes/Mine.toml: [[section]] #1: choose its kind: \"editorial\" or \"strengthened\"\n"
+             "ERROR: goals/fingerprint-changes/Landed.toml: the change edits a record file abc has; a record file is never "
+             "changed once it has landed\n\ncheck_fingerprint_changes: 7 sections change fingerprint against abc; none is "
+             "read as classified until the record files are fixed.\n(2 s)\n")
+    check = fprecords.parse(early, "", 1)
+    assert check.early and not check.ok and check.counts == {"sections": 7} and len(check.problems) == 2
+    assert fprecords.counts_text(check) == ("7 transitions; the check stops at problems with the record files and reads "
+                                            "none as classified")
+
+
+CLEAN = ("check_fingerprint_changes: 0 sections of 0 roadmaps change fingerprint against abc: 0 editorial, 0 strengthened, "
+         "0 unclassified; 0 problems with the record files.\n")
+
+
+@pytest.mark.parametrize("output,errors,code,why", [
+    ("", "Traceback (most recent call last):\n  ...\nKeyError: 'x'\n", 1, "exited 1: KeyError: 'x'"),     # a crash
+    (CLEAN, "", 2, "exited 2"),                                                      # an exit status it never gives
+    ("", "error: --changed abc: fatal: bad revision\n", 1, "without its summary line"),   # its own error, no summary
+    (CLEAN, "", 1, "which its summary contradicts"),                                 # exit 1 for a clean run
+    (REAL, "", 0, "which its summary contradicts"),                                  # exit 0 with 318 unclassified
+    ("", "", -9, "exited -9"),                                                       # killed
+])
+def test_a_run_that_does_not_complete_is_a_failure_of_the_check_never_a_finding(output, errors, code, why):
+    check = fprecords.parse(output, errors, code)
+    assert check.failure.startswith(f"{fprecords.SCRIPT} ") and why in check.failure
+    assert check.transitions == [] or not check.completed
+    assert not check.completed and not check.ok
+
+
+# --- a content repository ------------------------------------------------------------------------------
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True, env=ENV).stdout.strip()
+
+
+def write(root, path, text):
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text)
+
+
+def change(key, line, **more):
+    """A transition of the stand-in check (`fake_check.py`): its fingerprints are made of its key."""
+    h = hashlib.sha1(key.encode()).hexdigest()
+    return {"key": key, "from": h[:12], "to": h[12:24], "file": f"TauCetiRoadmap/{key.split('.')[0]}/README.md",
+            "line": line, "reason": "own text", **more}
+
+
+def changes(roadmap, count, start=1):
+    return [change(f"{roadmap}.{i}", i) for i in range(start, start + count)]
+
+
+def entry(c, kind, note=""):
+    return (f'[[section]]\nkey = "{c["key"]}"\nfrom_fp = "{c["from"]}"\nto_fp = "{c["to"]}"\nfp_rule = 1\nkind = "{kind}"\n'
+            + (f'note = "{note}"\n' if note else "") + "\n")
+
+
+def digest_of(cs):
+    """The digest the stand-in check prints for a set of transitions (the real check's formula)."""
+    lines = sorted(f"{c['key']} {c['from']} {c['to']}\n" for c in cs)
+    return hashlib.sha256(("fingerprint-rule 1\n" + "".join(lines)).encode()).hexdigest()
+
+
+def content(tmp_path, own=None, head_files=None, main_script=True, landed=LANDED):
+    """A content repository whose main holds the roadmaps Alpha and Beta, the record folder's README, a record
+    file that has landed (`landed`) and, with `main_script`, the stand-in check; the branch `pr` revises Alpha's
+    README and adds `own` and `head_files` (path -> text). (root, main, head)."""
+    root = tmp_path / "content"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\nAlpha.\n")
+    write(root, "TauCetiRoadmap/Beta/README.md", "# Beta\n")
+    write(root, fprecords.FOLDER_README, "# Fingerprint changes\n")
+    write(root, landed, LANDED_TEXT)
+    if main_script:
+        write(root, fprecords.SCRIPT, FAKE.read_text())
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "main")
+    main = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "-b", "pr")
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\nAlpha, revised.\n")
+    for path, text in {**(own or {}), **(head_files or {})}.items():
+        write(root, path, text)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "revise Alpha")
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    return root, main, head
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    """Says which transitions the stand-in check finds and how it ends; `calls()` lists its runs."""
+    spec, log = tmp_path / "spec.json", tmp_path / "calls.jsonl"
+
+    def set_(transitions=(), **more):
+        spec.write_text(json.dumps({"log": str(log), "transitions": list(transitions), **more}))
+    set_.calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    monkeypatch.setenv("FAKE_FINGERPRINTS", str(spec))
+    set_()
+    return set_
+
+
+def merged(tmp_path, root, main, head, checker="main", **kw):
+    return fprecords.MergedTree(root, checker, head=head, base=main, work=tmp_path / "work", **kw)
+
+
+def inspected(tmp_path, root, main, head, **kw):
+    with merged(tmp_path, root, main, head, **kw) as tree:
+        return fprecords.inspect(tree)
+
+
+# --- runs: the trusted scripts, the merge, failures ----------------------------------------------------
+
+SENTINEL = "import os, pathlib\npathlib.Path(os.environ['FP_SENTINEL']).write_text('ran')\n"
+
+
+def test_the_trusted_branchs_check_runs_never_the_one_the_head_carries(tmp_path, fake, monkeypatch):
+    """The head carries a check of its own that would pass, and modules that would shadow the standard
+    library's: none of them runs; main's check decides, in a throwaway clone, and the checkout is untouched."""
+    sentinel = tmp_path / "sentinel"
+    monkeypatch.setenv("FP_SENTINEL", str(sentinel))
+    hostile = {fprecords.SCRIPT: SENTINEL + f"print({CLEAN!r})\n", ".github/scripts/json.py": SENTINEL,
+               ".github/scripts/tomllib.py": SENTINEL}
+    root, main, head = content(tmp_path, head_files=hostile)
+    fake(changes("Alpha", 2))
+    insp = inspected(tmp_path, root, main, head)
+    assert not sentinel.exists()
+    assert [t.key for t in insp.transitions] == ["Alpha.1", "Alpha.2"] and insp.check.counts["unclassified"] == 2
+    calls = fake.calls()
+    assert calls and all(c["argv"] == ["--base", main] and c["cwd"] != str(root) for c in calls)
+    assert git(root, "status", "--short", "--ignored") == ""
+    assert list((tmp_path / "work").iterdir()) == []                  # the throwaway tree is gone
+
+
+def test_a_trusted_branch_without_the_check_runs_none_and_an_unknown_one_fails(tmp_path, fake, monkeypatch):
+    sentinel = tmp_path / "sentinel"
+    monkeypatch.setenv("FP_SENTINEL", str(sentinel))
+    root, main, head = content(tmp_path, main_script=False, head_files={fprecords.SCRIPT: SENTINEL})
+    insp = inspected(tmp_path, root, main, head)
+    assert insp.unavailable == fprecords.unavailable_text("main") and not insp.completed
+    assert fprecords.report_lines(7, insp)[0].endswith(insp.unavailable)
+    unknown = inspected(tmp_path, root, main, head, checker="no-such-branch")
+    assert unknown.failure.startswith(f"the trusted copy of {fprecords.SCRIPT} (no-such-branch) cannot be read")
+    assert not sentinel.exists() and fake.calls() == []
+
+
+def test_a_merge_that_conflicts_with_main_is_a_result_of_its_own(tmp_path, fake):
+    root, _main, head = content(tmp_path)
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\nAlpha, revised on main.\n")
+    git(root, "commit", "-q", "-am", "main revises Alpha too")
+    moved = git(root, "rev-parse", "HEAD")
+    insp = inspected(tmp_path, root, moved, head)
+    assert insp.conflict == "cannot be computed until the conflict with main is resolved" and not insp.failure
+    assert fake.calls() == [] and not insp.completed
+    assert fprecords.report_lines(7, insp) == [f"#7: head {head[:7]} into base {moved[:7]} (merged here): {insp.conflict}"]
+
+
+def test_githubs_merge_commit_and_a_merge_made_here_are_checked_alike(tmp_path, fake):
+    root, main, head = content(tmp_path)
+    git(root, "checkout", "-q", "-b", "test-merge", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "Merge", head)
+    merge = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    fake(changes("Alpha", 3))
+    with fprecords.MergedTree(root, "main", merge=merge, work=tmp_path / "work") as tree:
+        theirs = fprecords.inspect(tree)
+    ours = inspected(tmp_path, root, main, head)
+    assert (theirs.base, theirs.head, theirs.merge, ours.merge) == (main, head, merge, "")
+    assert [t.transition for t in theirs.transitions] == [t.transition for t in ours.transitions]
+    assert {c["argv"][1] for c in fake.calls()} == {main}               # against the merge's first parent
+    assert fprecords.where_text(theirs) == f"head {head[:7]} into base {main[:7]} (GitHub's merge commit {merge[:7]})"
+
+
+def test_a_crash_or_a_run_past_its_time_is_a_failure_of_the_check(tmp_path, fake, monkeypatch):
+    root, main, head = content(tmp_path)
+    fake(changes("Alpha", 1), crash=True)
+    insp = inspected(tmp_path, root, main, head)
+    assert "RuntimeError: boom" in insp.failure and insp.transitions == [] and not insp.completed
+    assert "the check itself failed" in fprecords.report_lines(7, insp)[0] and "not a finding" in \
+        fprecords.report_lines(7, insp)[0]
+    monkeypatch.setattr(fprecords, "TIMEOUT", 1)
+    fake(changes("Alpha", 1), sleep=60)
+    started = time.monotonic()
+    insp = inspected(tmp_path, root, main, head)
+    assert insp.failure == f"{fprecords.SCRIPT} did not finish within 1 s" and time.monotonic() - started < 15
+
+
+def test_every_transition_is_listed_though_the_check_lists_ten_a_roadmap(tmp_path, fake):
+    """Ten a roadmap a run (and every one whose id now names another section): the transitions listed are
+    classified in a scratch record of the throwaway tree, run after run, until none is hidden."""
+    alpha = changes("Alpha", 25)
+    alpha[20]["remark"] = "“Old” → “New”"
+    root, main, head = content(tmp_path)
+    fake([*alpha, change("Beta.1", 1)])
+    insp = inspected(tmp_path, root, main, head)
+    assert sorted(t.key for t in insp.transitions) == sorted([c["key"] for c in alpha] + ["Beta.1"])
+    assert next(t for t in insp.transitions if t.key == "Alpha.21").remark == "“Old” → “New”"
+    assert {t.state for t in insp.transitions} == {fprecords.UNCLASSIFIED} and insp.blocked == ""
+    calls = fake.calls()
+    assert len(calls) == 3                   # 11 listed (one past the ten), then 10, then the last 4
+    scratch = f"{RECORDS}/{fprecords.LISTING_NAME}"
+    assert calls[0]["records"] == [LANDED] and calls[1]["records"] == [LANDED, scratch]
+    assert set(re.findall(r'kind = "([^"]+)"', calls[2]["texts"][scratch])) == {"editorial"}
+    assert git(root, "status", "--short", "--ignored") == ""             # nothing of it outside the throwaway tree
+
+
+def test_the_states_come_from_the_own_record_and_its_stale_entries_are_reported(tmp_path, fake):
+    cs = [*changes("Alpha", 3), change("Beta.1", 1), change("Beta.2", 2)]
+    gone = change("Alpha.9", 9)
+    own = {OWN: entry(cs[0], "editorial") + entry(cs[1], "strengthened") + entry(gone, "editorial")
+           + f'[[roadmap]]\nroadmap = "Beta"\nkind = "editorial"\nfp_rule = 1\nsections = 2\ndigest = "{digest_of(cs[3:])}"\n'}
+    root, main, head = content(tmp_path, own=own)
+    fake([*cs, change("Beta.7", 7, **{"from": "aaaaaaaaaaaa", "to": "bbbbbbbbbbbb"})])     # main's record classifies it
+    insp = inspected(tmp_path, root, main, head)
+    assert insp.own == [OWN] and insp.by_main == 1
+    assert {t.key: t.state for t in insp.transitions} == {"Alpha.1": "editorial", "Alpha.2": "strengthened",
+                                                          "Alpha.3": "unclassified", "Beta.1": "editorial",
+                                                          "Beta.2": "editorial"}
+    assert insp.check.counts["unclassified"] == 1 and insp.notes == []
+    lines = fprecords.report_lines(7, insp)
+    assert lines[1] == ("fingerprints: 6 transitions of 2 roadmaps: 4 editorial, 1 strengthened, 1 unclassified; "
+                        "1 problem(s) with the record files")
+    assert lines[2] == f"own record file: {OWN}" and "Alpha: 3 transitions (1 editorial, 1 strengthened, 1 unclassified)" in lines
+    assert f"stale entry: {OWN}: an entry this change adds classifies nothing in it: [[section]] Alpha.9 " \
+           f"{gone['from']} → {gone['to']}" in lines
+    assert "classified by record files main has: 1" in lines
+    assert lines[-1] == "not everything is classified: 1 unclassified, 1 problem(s)"
+
+
+# --- the record ---------------------------------------------------------------------------------------
+
+def kinds_of(text):
+    kinds, errors = fprecords.read_kinds(text)
+    assert errors == []
+    return kinds
+
+
+def test_the_record_carries_kinds_drops_stale_entries_and_supplied_kinds_win(tmp_path, fake):
+    cs = [*changes("Alpha", 3), change("Beta.1", 1)]
+    gone = change("Alpha.9", 9)
+    own = {OWN: entry(cs[0], "editorial", "a citation renumbered") + entry(cs[1], "strengthened") + entry(gone, "editorial")}
+    root, main, head = content(tmp_path, own=own)
+    fake(cs)
+    kinds = kinds_of('[[section]]\nkey = "Alpha.2"\nkind = "editorial"\nnote = "reworded"\n\n'
+                     '[[roadmap]]\nroadmap = "Beta"\nkind = "strengthened"\n')
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds, note="by hand", partial=True)
+        again = fprecords.build(tree, insp, kinds, note="by hand", partial=True)
+        whole = fprecords.build(tree, insp, kinds, note="by hand")
+    assert rec.path == OWN and not rec.refused and not rec.remove and again.text == rec.text      # deterministic
+    data = tomllib.loads(rec.text)
+    assert [(e["key"], e["kind"], e.get("note")) for e in data["section"]] == [
+        ("Alpha.1", "editorial", "a citation renumbered"), ("Alpha.2", "editorial", "reworded"),
+        ("Beta.1", "strengthened", "by hand")]
+    assert all(e["fp_rule"] == 1 and (e["from_fp"], e["to_fp"]) for e in data["section"]) and "roadmap" not in data
+    assert [t.key for t in rec.remaining] == ["Alpha.3"]                    # nobody classified it: no kind written
+    assert rec.dropped == [f"[[section]] Alpha.9 {gone['from']} → {gone['to']}: classifies no transition of the merge "
+                           "that main's record files leave open"]
+    assert rec.check.counts["unclassified"] == 1 and rec.check.problems == [] and fprecords.PLACEHOLDER not in rec.text
+    assert rec.diff().startswith(f"--- a/{OWN}\n+++ b/{OWN}\n")
+    assert whole.refused.startswith("1 transition nobody classified would stay unclassified; nothing written")
+
+
+def test_a_roadmap_entry_of_the_own_record_carries_while_its_digest_still_matches(tmp_path, fake):
+    beta = changes("Beta", 2)
+    own = {OWN: f'[[roadmap]]\nroadmap = "Beta"\nkind = "strengthened"\nfp_rule = 1\nsections = 2\n'
+                f'digest = "{digest_of(beta)}"\nnote = "lost a result"\n'}
+    root, main, head = content(tmp_path, own=own)
+    fake(beta)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        expanded = fprecords.build(tree, insp)
+        kept = fprecords.build(tree, insp, roadmap_entries="Beta")
+    assert {t.state for t in insp.transitions} == {"strengthened"} and insp.check.ok
+    assert [(e["key"], e["kind"], e["note"]) for e in tomllib.loads(expanded.text)["section"]] == [
+        ("Beta.1", "strengthened", "lost a result"), ("Beta.2", "strengthened", "lost a result")]
+    assert tomllib.loads(kept.text) == tomllib.loads(own[OWN]) and kept.diff() == ""       # asked for: as it was
+    # The pull request alters one more section of Beta: the entry's digest no longer matches, and nothing carries.
+    fake([*beta, change("Beta.3", 3)])
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, partial=True)
+    assert {t.state for t in insp.transitions} == {fprecords.UNCLASSIFIED}
+    assert rec.refused == "no transition is classified; nothing written"
+    assert rec.dropped == ["[[roadmap]] Beta: its digest no longer matches the roadmap's transitions"]
+
+
+def test_a_roadmap_entry_only_when_asked_and_when_what_it_covers_has_one_kind(tmp_path, fake):
+    alpha, beta = changes("Alpha", 4), changes("Beta", 2)
+    root, main, head = content(tmp_path)
+    fake([*alpha, *beta])
+    kinds = kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "strengthened"\nnote = "needs more"\n\n'
+                     '[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n\n'
+                     '[[section]]\nkey = "Beta.1"\nkind = "editorial"\n')
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        bulk = fprecords.build(tree, insp, kinds, roadmap_entries="*", partial=True)
+        plain = fprecords.build(tree, insp, kinds, partial=True)
+    data = tomllib.loads(bulk.text)
+    assert [(e["key"], e["kind"]) for e in data["section"]] == [("Alpha.1", "strengthened"), ("Beta.1", "editorial")]
+    # the digest is the one the check printed with the [[section]] entries in place: Alpha's other three
+    assert data["roadmap"] == [{"roadmap": "Alpha", "kind": "editorial", "fp_rule": 1, "sections": 3,
+                                "digest": digest_of(alpha[1:])}]
+    assert bulk.roadmaps == ["Alpha"] and [t.key for t in bulk.remaining] == ["Beta.2"]
+    # Beta's one transition no [[section]] names has no kind: no [[roadmap]] entry, which would classify it
+    assert bulk.notes == ["Beta: no [[roadmap]] entry: the 1 transitions no [[section]] entry names are 1 unclassified; "
+                          "written as [[section]] entries"]
+    assert bulk.check.counts == {**bulk.check.counts, "editorial": 4, "strengthened": 1, "unclassified": 1}
+    assert bulk.check.problems == []
+    # not asked: [[section]] entries only
+    assert "roadmap" not in tomllib.loads(plain.text) and plain.sections == 5
+
+
+def test_the_placeholder_is_never_written_and_a_pasted_suggestion_is_rewritten(tmp_path, fake):
+    with pytest.raises(ValueError):
+        fprecords.render([{"key": "Alpha.1", "from_fp": "a" * 12, "to_fp": "b" * 12, "fp_rule": 1,
+                           "kind": fprecords.PLACEHOLDER}], [])
+    _kinds, errors = fprecords.read_kinds(f'[[section]]\nkey = "Alpha.1"\nkind = "{fprecords.PLACEHOLDER}"\n')
+    assert errors == ["the kinds file, line 3: kind 'editorial or strengthened' is neither \"editorial\" nor "
+                      "\"strengthened\""]
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], fprecords.PLACEHOLDER) + entry(cs[1], fprecords.PLACEHOLDER)})
+    fake(cs)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        nothing = fprecords.build(tree, insp, partial=True)
+        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'))
+    assert insp.check.early and {t.state for t in insp.transitions} == {fprecords.UNCLASSIFIED}
+    assert nothing.refused == "no transition is classified; nothing written"
+    assert not rec.refused and fprecords.PLACEHOLDER not in rec.text and rec.check.ok
+    assert len(rec.dropped) == 2 and rec.dropped[0].endswith("its kind 'editorial or strengthened' is neither of the two")
+
+
+def test_several_own_record_files_are_left_to_a_person(tmp_path, fake):
+    cs = changes("Alpha", 2)
+    two = f"{RECORDS}/Alpha-22222222.toml"
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial"), two: entry(cs[1], "editorial")})
+    fake(cs)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'))
+    assert insp.own == [OWN, two] and rec.text == "" and rec.check is None
+    assert rec.refused.startswith(f"the pull request has 2 record files of its own ({OWN}, {two})")
+    assert f"own record files: {OWN}, {two} (several: the worker writes none of them)" in fprecords.report_lines(7, insp)
+
+
+def test_a_record_file_main_has_is_never_edited(tmp_path, fake):
+    cs = changes("Alpha", 1)
+    # the head edits the file that has landed: nothing can be listed, and nothing is written
+    root, main, head = content(tmp_path, head_files={LANDED: LANDED_TEXT + "# edited\n"})
+    fake(cs)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n'))
+    assert "the change edits a record file" in insp.blocked and rec.refused == insp.blocked and rec.text == ""
+
+
+def test_a_suggested_name_main_already_has_is_not_written(tmp_path, fake):
+    cs = changes("Alpha", 1)
+    taken = f"{RECORDS}/Alpha-{digest_of(cs)[:8]}.toml"
+    root, main, head = content(tmp_path, landed=taken)
+    fake(cs)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n'))
+    assert insp.suggested == taken and rec.refused == f"{taken} is a record file main has; it is never edited"
+
+
+def test_an_own_record_left_with_nothing_to_classify_is_removed(tmp_path, fake):
+    root, main, head = content(tmp_path, own={OWN: entry(change("Alpha.1", 1), "editorial")})
+    fake([])                                         # the pull request no longer changes a fingerprint
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp)
+    assert rec.remove and rec.path == OWN and rec.files == {OWN: None} and rec.check.ok
+    assert rec.diff().startswith(f"--- a/{OWN}\n+++ /dev/null\n")
+
+
+def test_a_note_is_written_as_toml_text():
+    text = fprecords.render([{"key": "Alpha.1", "from_fp": "a" * 12, "to_fp": "b" * 12, "fp_rule": 1,
+                              "kind": "editorial", "note": 'a "quoted" word,\na tab\t, a backslash \\ and \x7f'}], [])
+    assert tomllib.loads(text)["section"][0]["note"] == 'a "quoted" word,\na tab\t, a backslash \\ and \x7f'
+
+
+# --- the kinds file -----------------------------------------------------------------------------------
+
+def test_the_kinds_file_is_checked_and_each_error_names_its_line():
+    text = """\
+note = "stray"
+
+[[section]]
+key = "Alpha.1"
+kind = "editorial"
+
+[[section]]
+key = "Alpha.2"
+kind = "maybe"
+weight = 2
+
+[[roadmap]]
+kind = "editorial"
+
+[[section]]
+key = "Alpha.1"
+kind = "strengthened"
+
+[extra]
+x = 1
+"""
+    kinds, errors = fprecords.read_kinds(text, "kinds.toml")
+    assert errors == [
+        "kinds.toml, line 19: unknown key `extra`: a kinds file holds [[section]] and [[roadmap]] entries only",
+        "kinds.toml, line 1: unknown key `note`: a kinds file holds [[section]] and [[roadmap]] entries only",
+        "kinds.toml, line 10: unknown key `weight` in [[section]] (it takes key, kind and note)",
+        "kinds.toml, line 9: kind 'maybe' is neither \"editorial\" nor \"strengthened\"",
+        "kinds.toml, line 15: `Alpha.1` is named twice (also on line 3)",
+        "kinds.toml, line 12: [[roadmap]] needs `roadmap`, a roadmap id"]
+    assert kinds.sections == {"Alpha.1": ("editorial", "", 3)} and kinds.roadmaps == {}
+    assert fprecords.read_kinds("[[section]\n")[1][0].startswith("the kinds file does not parse: ")
+    kinds = kinds_of('[[section]]\nkey = "Alpha.7"\nkind = "editorial"\n\n[[roadmap]]\nroadmap = "Gamma"\n'
+                     'kind = "strengthened"\n\n[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n')
+    found = [fprecords.Transition("Alpha.1", "a" * 12, "b" * 12)]
+    assert fprecords.kinds_errors(kinds, found) == [
+        "the kinds file, line 1: `Alpha.7` is not a unit whose fingerprint this pull request changes (or a record file "
+        "main has classifies its change)",
+        "the kinds file, line 5: roadmap `Gamma` has no transition of this pull request to classify"]
+
+
+# --- the command: a pull request fetched, reported, recorded, pushed -------------------------------------
+
+class PullsGH:
+    """GitHub as `fprecords` reads it: a pull request by REST, its state by GraphQL. It writes nothing."""
+
+    def __init__(self, pulls, status):
+        self.pulls, self.status, self.dry_run = pulls, status, False
+
+    def api(self, path, paginate=False):
+        m = re.fullmatch(rf"repos/{REPO}/pulls/(\d+)", path)
+        if m and int(m[1]) in self.pulls:
+            return self.pulls[int(m[1])]
+        raise GHError(f"GET {path}: HTTP 404")
+
+    def graphql(self, query, **variables):
+        return {"repository": {f"p{n}": self.status.get(int(n)) for n in re.findall(r"p(\d+): pullRequest", query)}}
+
+    def write(self, *args, **kwargs):
+        raise AssertionError("the command writes nothing on GitHub")
+
+
+def hosted(tmp_path, monkeypatch, root, main, head, *, author="alice-example", operator="alice-example", merge=True,
+           branch_at=None, jobs=()):
+    """The content repository served from local bare repositories: `origin` with refs/pull/7/head (and, with
+    `merge`, refs/pull/7/merge, as GitHub makes it), and the fork holding the pull request's branch (at `branch_at`,
+    by default its head). A context as the command builds it. (ctx, fork)."""
+    if merge:
+        git(root, "checkout", "-q", "-b", "github-merge", main)
+        git(root, "merge", "-q", "--no-ff", "-m", f"Merge {head} into {main}", head)
+        merged_at = git(root, "rev-parse", "HEAD")
+        git(root, "checkout", "-q", "main")
+    origin, fork = tmp_path / "origin.git", tmp_path / "fork.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(root), str(origin)], check=True)
+    git(origin, "update-ref", "refs/pull/7/head", head)
+    if merge:
+        git(origin, "update-ref", "refs/pull/7/merge", merged_at)
+    subprocess.run(["git", "clone", "-q", "--bare", str(root), str(fork)], check=True)
+    git(fork, "update-ref", "refs/heads/fix-records", branch_at or head)
+    monkeypatch.setattr(gitops, "url", lambda repo: str({REPO: origin, FORK: fork}[repo]))
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    cfg = example_config()
+    cfg.repositories.content = REPO
+    cfg.roadmap.pool = ["alice-example", "bob-example"]
+    pr = {"number": 7, "state": "open", "user": {"login": author}, "base": {"ref": "main"},
+          "head": {"sha": head, "ref": "fix-records", "repo": {"full_name": FORK}}}
+    status = {"state": "OPEN", "headRefOid": head, "headRefName": "fix-records", "headRepository": {"nameWithOwner": FORK},
+              "isInMergeQueue": False, "reviewDecision": None, "latestReviews": {"nodes": []}}
+    ctx = SimpleNamespace(cfg=cfg, gh=PullsGH({7: pr}, {7: status}), board=FakeBoard(jobs=list(jobs)), operator=operator,
+                          dry_run=False)
+    return ctx, fork
+
+
+KINDS = '[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n\n[[section]]\nkey = "Alpha.2"\nkind = "strengthened"\n'
+
+
+def test_the_report_names_each_transition_with_its_state_and_exits_by_the_check(tmp_path, fake, monkeypatch, capsys):
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial")})
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(cs)
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1
+    assert lines[0].startswith(f"#7: head {head[:7]} into base {main[:7]} (GitHub's merge commit ")
+    assert lines[2:6] == [f"own record file: {OWN}", "Alpha: 2 transitions (1 editorial, 1 unclassified)",
+                          f"  editorial    Alpha.1  {cs[0]['from']} → {cs[0]['to']}  TauCetiRoadmap/Alpha/README.md:1 (own text)",
+                          f"  unclassified Alpha.2  {cs[1]['from']} → {cs[1]['to']}  TauCetiRoadmap/Alpha/README.md:2 (own text)"]
+    assert lines[-1] == "not everything is classified: 1 unclassified, 0 problem(s)"
+    lines.clear()
+    assert fprecords.report(ctx, 7, as_json=True, out=lines.append) == 1
+    data = json.loads(lines[0])
+    assert data["pr"] == 7 and data["own"] == [OWN] and not data["classified"]
+    assert [(t["key"], t["state"]) for t in data["transitions"]] == [("Alpha.1", "editorial"), ("Alpha.2", "unclassified")]
+    fake(cs[:1])                                                         # everything classified
+    assert fprecords.report(ctx, 7, out=lines.append) == 0 and lines[-1] == "everything is classified"
+    # the command, with the context it builds
+    monkeypatch.setattr(cli, "_bot_context", lambda args, cfg, dry: ctx)
+    assert cli.main(["--conf", EXAMPLE, "fingerprints", "--pr", "7"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "everything is classified"
+    fake(cs, crash=True)
+    assert cli.main(["--conf", EXAMPLE, "fingerprints", "--pr", "7"]) == 2
+    for wrong in (["fingerprints"], ["fingerprints", "--pr", "7", "--prs", "7,8"], ["fingerprints", "--prs", "7", "--kinds", "k"],
+                  ["fingerprints", "--pr", "7", "--yes"], ["fingerprints", "--pr", "7", "--kinds", "k", "--json"],
+                  ["fingerprints", "--prs", "7,x"]):
+        assert cli.main(["--conf", EXAMPLE, *wrong]) == 2
+
+
+def test_the_sweep_says_one_line_a_pull_request(tmp_path, fake, monkeypatch):
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 2))
+    lines = []
+    assert fprecords.sweep(ctx, [7, 8], out=lines.append) == 2           # #8 cannot be read
+    assert lines == ["#7: 2 transitions of 1 roadmaps: 0 editorial, 0 strengthened, 2 unclassified; 0 problem(s) with "
+                     "the record files; own record file: none", f"#8: not checked: GET repos/{REPO}/pulls/8: HTTP 404"]
+    lines.clear()
+    assert fprecords.sweep(ctx, [7], as_json=True, out=lines.append) == 1
+    [row] = json.loads(lines[0])
+    assert row["pr"] == 7 and row["counts"]["unclassified"] == 2 and row["own"] == [] and not row["classified"]
+
+
+def test_kinds_without_yes_prints_the_record_and_its_diff_and_writes_nothing(tmp_path, fake, monkeypatch):
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "strengthened")})
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(cs)
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, out=lines.append) == 0
+    assert lines[0] == f"#7: record {OWN}: 2 [[section]] entries"
+    text = lines[lines.index("--- the record ---") + 1]
+    assert [e["kind"] for e in tomllib.loads(text)["section"]] == ["editorial", "strengthened"]
+    diff = lines[lines.index("--- its diff against the present file ---") + 1]
+    assert diff.startswith(f"--- a/{OWN}\n+++ b/{OWN}\n") and '+key = "Alpha.2"' in diff
+    assert lines[-1] == ("with this record the check says: 2 transitions of 1 roadmaps: 1 editorial, 1 strengthened, "
+                         "0 unclassified; 0 problem(s) with the record files")
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+    # a kinds file that names what the pull request does not change: exit 2, nothing printed of a record
+    lines.clear()
+    assert fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.7"\nkind = "editorial"\n', out=lines.append) == 2
+    assert lines == ["the kinds file, line 1: `Alpha.7` is not a unit whose fingerprint this pull request changes (or a "
+                     "record file main has classifies its change)"]
+
+
+def test_yes_commits_the_record_checks_its_merge_again_and_pushes_with_a_lease(tmp_path, fake, monkeypatch):
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(cs)
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 0
+    new = git(fork, "rev-parse", "refs/heads/fix-records")
+    path = f"{RECORDS}/Alpha-{digest_of(cs)[:8]}.toml"
+    assert lines[-1] == (f"#7: pushed {new[:7]} on {FORK}:fix-records ({path}); the check of its merge says: 2 transitions "
+                         "of 1 roadmaps: 1 editorial, 1 strengthened, 0 unclassified; 0 problem(s) with the record files")
+    assert git(fork, "rev-parse", f"{new}^") == head and git(fork, "diff", "--name-only", head, new) == path
+    assert git(fork, "log", "-1", "--format=%s|%an", new) == "Record the fingerprint changes|alice-example"
+    assert [e["kind"] for e in tomllib.loads(git(fork, "show", f"{new}:{path}"))["section"]] == ["editorial", "strengthened"]
+    assert git(fork, "show", f"{new}:{LANDED}") + "\n" == LANDED_TEXT            # the record file main has, untouched
+    last = fake.calls()[-1]                                                     # the check of the new commit's merge
+    assert last["argv"] == ["--base", main] and sorted(last["records"]) == sorted([path, LANDED])
+    assert list((tmp_path / "state" / "fingerprints" / "worktrees").iterdir()) == []
+
+
+def test_a_branch_that_moved_is_run_again_never_forced(tmp_path, fake, monkeypatch):
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path)
+    git(root, "checkout", "-q", "pr")
+    write(root, "TauCetiRoadmap/Beta/README.md", "# Beta\n\nMoved meanwhile.\n")
+    git(root, "commit", "-q", "-am", "a later commit")
+    later = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, branch_at=later)
+    fake(cs)
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 1
+    assert lines[-1].startswith(f"#7: not pushed: the pull request moved from {head[:7]} to {later[:7]}")
+    assert lines[-1].endswith("; run the command again") and git(fork, "rev-parse", "refs/heads/fix-records") == later
+
+
+def test_the_worker_pushes_only_where_its_fix_jobs_do(tmp_path, fake, monkeypatch):
+    cfg = example_config()
+    cfg.roadmap.pool = ["alice-example", "bob-example"]
+    status = {"state": "OPEN", "headRefOid": "h" * 40, "headRefName": "b", "headRepository": {"nameWithOwner": FORK},
+              "latestReviews": {"nodes": []}}
+    assert fprecords.push_refusal(cfg, "alice-example", "alice-example", status, "h" * 40) == ""     # its own
+    assert fprecords.push_refusal(cfg, "alice-example", "bob-example", status, "h" * 40) == ""       # within the pool
+    assert fprecords.push_refusal(cfg, "carol-outside", "carol-outside", status, "h" * 40) == ""     # its own, outside
+    for operator, author in (("alice-example", "carol-outside"), ("carol-outside", "alice-example")):
+        assert fprecords.push_refusal(cfg, operator, author, status, "h" * 40).startswith(f"its author {author} is not")
+    approved = {**status, "reviewDecision": "APPROVED"}
+    assert fprecords.push_refusal(cfg, "alice-example", "bob-example", approved, "h" * 40).startswith(
+        "a human approval stands")
+    assert fprecords.push_refusal(cfg, "alice-example", "bob-example", {**status, "isInMergeQueue": True},
+                                  "h" * 40).startswith("it is in the merge queue")
+    # the command refuses before it fetches anything, and skips a pull request a round is reading
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, author="carol-outside")
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 1
+    assert lines[0].startswith("#7: refused: its author carol-outside is not this operator (alice-example)")
+    assert fake.calls() == [] and not (tmp_path / "state" / "fingerprints").exists()
+    busy = review_job(40, 1, 7, head, "claimed", name="Alpha", owner="alice-example", folder="Alpha")
+    ctx.board, ctx.gh.pulls[7]["user"]["login"] = FakeBoard(jobs=[busy]), "alice-example"
+    lines.clear()
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 1
+    assert lines == ["#7: skipped: PRREVIEW-Alpha~1 is claimed (run again once it is over)"]
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+
+
+# --- the AI review's acceptance across a commit that touches only the record -----------------------------
+
+def sync_reviews(gh, jobs, **over):
+    cfg = example_config()
+    cfg.repositories.content = REPO
+    cfg.prreview.enabled = True
+    cfg.prreview.text_per_run = 0             # the checks of accepted heads' text: their own tests
+    for key, value in over.items():
+        setattr(cfg.prreview, key, value)
+    fake = FakeBoard(jobs=list(jobs))
+    return intake.sync_pr_reviews(SimpleNamespace(cfg=cfg, gh=gh, board=fake, operator="board-bot", dry_run=False)), fake
+
+
+def record_commits(tmp_path):
+    """A real pull request branch: H0 a roadmap folder, H1 a small repair of it, H2 a commit that adds the pull
+    request's own record file and nothing else. (heads, the folder's git tree at each)."""
+    repo = tmp_path / "branch"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    heads = []
+    for path, text in (("TauCetiRoadmap/Foo/README.md", "# Foo\n\n### 1.1 Bound\n"),
+                       ("TauCetiRoadmap/Foo/README.md", "# Foo\n\n### 1.1 A bound\n"),
+                       (f"{RECORDS}/Foo-0a1b2c3d.toml", entry(change("Foo.1.1", 3), "editorial"))):
+        write(repo, path, text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", path)
+        heads.append(git(repo, "rev-parse", "HEAD"))
+    return heads, {(h, "TauCetiRoadmap/Foo"): git(repo, "rev-parse", f"{h}:TauCetiRoadmap/Foo") for h in heads}
+
+
+def test_a_commit_that_touches_only_the_own_record_keeps_the_acceptance(tmp_path):
+    """A commit whose changed paths all lie under goals/fingerprint-changes/ leaves the roadmap folders byte for byte
+    as reviewed: `[prreview] carry_unchanged` (on by default) keeps the label and files no review, as for any head that
+    only moved; the record's own file is no roadmap folder of the pull request."""
+    (h0, h1, h2), trees = record_commits(tmp_path)
+    assert trees[(h1, "TauCetiRoadmap/Foo")] == trees[(h2, "TauCetiRoadmap/Foo")]
+    paths = ("TauCetiRoadmap/Foo/README.md", (f"{RECORDS}/Foo-0a1b2c3d.toml", "ADDED"))
+    job = review_job(41, 1, 905, h1, "done", owner="alice-example", folder="Foo")
+    gh = ContentGH([node(905, h2, author="alice-example", paths=paths, labels=["ai-found-no-errors"])],
+                   files=verdict_file(job, "accepted", h1), trees=trees)
+    out, board = sync_reviews(gh, [job])
+    assert out == [f"#905: ai-found-no-errors kept (the roadmap folders at {h2[:7]} are those of {h1[:7]}, whose "
+                   "acceptance stands: the head only moved, no review filed)"]
+    assert gh.writes == [] and created(board) == []
+    assert intake.review_plan({"files": [{"path": p, "change": "modified"} if isinstance(p, str) else
+                                         {"path": p[0], "change": "added"} for p in paths]}, example_config(), set()) \
+        == ({"Foo": "modified"}, "")
+    # A label the move took off is put back, with no review.
+    gh = ContentGH([node(905, h2, author="alice-example", paths=paths)], files=verdict_file(job, "accepted", h1),
+                   trees=trees)
+    out, board = sync_reviews(gh, [job])
+    assert gh.writes == [("POST", f"repos/{REPO}/issues/905/labels", {"labels": ["ai-found-no-errors"]})]
+    assert created(board) == []
+    # The acceptance of h1 was itself carried from h0 by small repairs (`carry_accept`): it still carries to h2.
+    first = review_job(40, 1, 905, h0, "done", owner="alice-example", folder="Foo")
+    carried = {905: [{"id": 1, "body": "Applied the P3 repairs.\n\n" + replies.carried_marker(h0, h1, "w1"),
+                      "user": {"login": "alice-example"}}]}
+    small = {(h0, h1): [{"filename": "TauCetiRoadmap/Foo/README.md", "additions": 1, "deletions": 1}]}
+    gh = ContentGH([node(905, h2, author="alice-example", paths=paths, labels=["ai-found-no-errors"])],
+                   files=verdict_file(first, "accepted", h0), comments=carried, compares=small, trees=trees)
+    out, board = sync_reviews(gh, [first], carry_accept=True)
+    assert out[0].startswith("#905: ai-found-no-errors kept") and gh.writes == [] and created(board) == []
+    # Off (`carry_unchanged = false`), the head's own reviews alone count: the label goes and the folder is reviewed.
+    gh = ContentGH([node(905, h2, author="alice-example", paths=paths, labels=["ai-found-no-errors"])],
+                   files=verdict_file(job, "accepted", h1), trees=trees)
+    out, board = sync_reviews(gh, [job], carry_unchanged=False, carry_unchanged_folders=False)
+    assert out[0] == "#905: ai-found-no-errors removed (head moved)" and created(board) == [("PRREVIEW-Foo~2", "Foo")]
+
+
+def test_a_carried_record_across_a_push_that_also_adds_the_record_carries_nothing(tmp_path):
+    """The limit of the rule above: a reply that records small repairs pushed TOGETHER with the record file (`from`
+    h0, `head` h2) is not carried, since a file outside the roadmap folders changed between the two heads
+    (`intake.folder_change_lines`): the record is to be pushed as a commit of its own on top of the carried head."""
+    (h0, _h1, h2), trees = record_commits(tmp_path)
+    first = review_job(40, 1, 905, h0, "done", owner="alice-example", folder="Foo")
+    carried = {905: [{"id": 1, "body": replies.carried_marker(h0, h2, "w1"), "user": {"login": "alice-example"}}]}
+    both = {(h0, h2): [{"filename": "TauCetiRoadmap/Foo/README.md", "additions": 1, "deletions": 1},
+                       {"filename": f"{RECORDS}/Foo-0a1b2c3d.toml", "additions": 6, "deletions": 0}]}
+    gh = ContentGH([node(905, h2, author="alice-example", labels=["ai-found-no-errors"],
+                         paths=("TauCetiRoadmap/Foo/README.md", (f"{RECORDS}/Foo-0a1b2c3d.toml", "ADDED")))],
+                   files=verdict_file(first, "accepted", h0), comments=carried, compares=both, trees=trees)
+    out, board = sync_reviews(gh, [first], carry_accept=True)
+    assert out[0] == "#905: ai-found-no-errors removed (head moved)" and created(board) == [("PRREVIEW-Foo~2", "Foo")]

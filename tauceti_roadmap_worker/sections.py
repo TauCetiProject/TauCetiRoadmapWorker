@@ -72,25 +72,31 @@ def classify(output: str, errors: str, returncode: int, new: bool) -> SectionChe
                         other=[x for x in found if LINE.match(x).group("kind") not in blocks])
 
 
-def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int | None = None) -> SectionCheck:
-    """The checkout's own script on the roadmap `name`, from the checkout's root, bounded by `timeout`
-    (default `TIMEOUT`). It writes no bytecode (`PYTHONDONTWRITEBYTECODE`, which the Python processes
-    it starts inherit): the script imports modules of its own directory, and the content repository
-    does not ignore `__pycache__/`, so a run would leave the checkout it checks changed. Its output is
-    read as UTF-8, a byte that is not replaced."""
-    if not available(root):
-        return SectionCheck()
-    limit = timeout or TIMEOUT
-    command = [sys.executable, SCRIPT, *(("--base", base) if base else ()), "--roadmap", name]
+@dataclass
+class Process:
+    """What a run of one of the content repository's scripts gave (`execute`): its output, its error
+    output and its exit status, or why it did not complete (`failure`)."""
+    output: str = ""
+    errors: str = ""
+    returncode: int = 0
+    failure: str = ""                   # it did not start, or did not finish within its time
+
+
+def execute(root: Path, command: list[str], timeout: int, script: str = SCRIPT, env: dict | None = None) -> Process:
+    """`command` run from `root`, bounded by `timeout` seconds; `script` names it in a failure, and
+    `env` adds variables to the worker's environment. It writes no bytecode (`PYTHONDONTWRITEBYTECODE`,
+    which the Python processes it starts inherit): the content repository's scripts import modules of
+    their own directory, and the repository does not ignore `__pycache__/`, so a run would leave the
+    checkout it checks changed. Its output is read as UTF-8, a byte that is not replaced."""
     try:
         # Its own process group: on a timeout the git processes it started go with it.
         proc = subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                 encoding="utf-8", errors="replace", start_new_session=True,
-                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})})
     except OSError as exc:
-        return SectionCheck(ran=True, new=new, base=base, failure=f"{SCRIPT} did not run: {exc}")
+        return Process(failure=f"{script} did not run: {exc}")
     try:
-        output, errors = proc.communicate(timeout=limit)
+        output, errors = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -101,8 +107,20 @@ def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int |
         proc.wait()
         for pipe in (proc.stdout, proc.stderr):
             pipe.close()
-        return SectionCheck(ran=True, new=new, base=base, failure=f"{SCRIPT} did not finish within {limit} s")
-    check = classify(output, errors, proc.returncode, new)
+        return Process(failure=f"{script} did not finish within {timeout} s")
+    return Process(output, errors, proc.returncode)
+
+
+def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int | None = None) -> SectionCheck:
+    """The checkout's own script on the roadmap `name`, from the checkout's root, bounded by `timeout`
+    (default `TIMEOUT`), as `execute` runs it."""
+    if not available(root):
+        return SectionCheck()
+    limit = timeout or TIMEOUT
+    done = execute(root, [sys.executable, SCRIPT, *(("--base", base) if base else ()), "--roadmap", name], limit)
+    if done.failure:
+        return SectionCheck(ran=True, new=new, base=base, failure=done.failure)
+    check = classify(done.output, done.errors, done.returncode, new)
     check.base = base
     return check
 
@@ -148,9 +166,26 @@ def check_tree(root: Path, name: str, readme: str, base: str = "", checker: str 
     return run(root, name, base=rev, new=new)
 
 
+SCRIPTS = SCRIPT.rsplit("/", 1)[0]       # the content repository's scripts directory
+
+
+def shared_clone(root: Path, commit: str, into: Path) -> Path:
+    """A throwaway clone of `root` at `into` sharing its objects, checked out at `commit`. Raises GitFailed."""
+    _must(into.parent, "clone", "-q", "--shared", "--no-checkout", str(Path(root).resolve()), str(into))
+    _must(into, "checkout", "-q", "--detach", commit)
+    return into
+
+
+def replace_scripts(tree: Path, trusted: str) -> None:
+    """The scripts directory of the checkout `tree` replaced whole by the one at `trusted` (a commit
+    `tree` can read), so that neither an entry script nor a module it imports, nor a module that would
+    shadow one, comes from the tree's own. Raises GitFailed."""
+    shutil.rmtree(tree / SCRIPTS, ignore_errors=True)
+    _must(tree, "checkout", "-q", trusted, "--", SCRIPTS)
+
+
 def trusted_tree(root: Path, name: str, readme: str, base: str, checker: str) -> SectionCheck:
     """`check_tree` with the scripts of `checker` (above)."""
-    scripts = SCRIPT.rsplit("/", 1)[0]
     try:
         trusted = _must(root, "rev-parse", "--verify", "-q", f"{checker}^{{commit}}")
         head = _must(root, "rev-parse", "--verify", "-q", "HEAD^{commit}")
@@ -162,10 +197,8 @@ def trusted_tree(root: Path, name: str, readme: str, base: str, checker: str) ->
     with tempfile.TemporaryDirectory(prefix="section-check-") as tmp:
         tree = Path(tmp) / "content"
         try:
-            _must(Path(tmp), "clone", "-q", "--shared", "--no-checkout", str(Path(root).resolve()), str(tree))
-            _must(tree, "checkout", "-q", "--detach", head)
-            shutil.rmtree(tree / scripts, ignore_errors=True)
-            _must(tree, "checkout", "-q", trusted, "--", scripts)
+            shared_clone(root, head, tree)
+            replace_scripts(tree, trusted)
         except (GitFailed, OSError, subprocess.SubprocessError) as exc:
             return SectionCheck(ran=True, failure=f"no copy of the tree to check with the trusted {SCRIPT}: {exc}")
         rev = ""
@@ -198,8 +231,7 @@ def check_overlay(content: Path, name: str, readme: str, active_dir: str) -> Sec
         tree = Path(tmp) / "content"
         try:
             head = _must(content, "rev-parse", "HEAD")
-            _must(Path(tmp), "clone", "-q", "--shared", "--no-checkout", str(Path(content).resolve()), str(tree))
-            _must(tree, "checkout", "-q", "--detach", head)
+            shared_clone(content, head, tree)
         except (GitFailed, OSError, subprocess.SubprocessError) as exc:
             return SectionCheck(ran=True, failure=f"no copy of the content checkout to check in: {exc}")
         target = roadmap_readme(tree, active_dir, name)
