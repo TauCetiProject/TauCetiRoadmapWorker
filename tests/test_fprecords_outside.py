@@ -298,30 +298,47 @@ def test_the_red_teams_outside_check_leaves_the_own_record_out_and_its_policy_na
 
 # --- carried acceptance and the review plan -----------------------------------------------------------------
 
-class CompareGH:
-    """GitHub's comparison of two commits, and the modes of the files it lists (`prbatch.entry_modes`): a file
-    with a `mode` field has that one, every other a regular file's."""
+MERGE_BASE = "d" * 40
 
-    def __init__(self, files):
+
+class CompareGH:
+    """GitHub for `folder_change_lines`: the pull request's base branch (`pulls/N`: main), the comparison of two
+    commits (`files`), the merge base of the later one with main (`MERGE_BASE`), and the folders' entries
+    (`prbatch.folder_entries`): at the later commit the files listed (a file with a `mode` field has that mode,
+    every other a regular file's), at main and at the merge base the record folder's README and the files of
+    `base` (path -> mode)."""
+
+    def __init__(self, files, base=None):
         self.files = files
+        self.base = {fprecords.FOLDER_README: 0o100644, LANDED: 0o100644} if base is None else base
 
     def api(self, path, paginate=False):
+        if re.fullmatch(r"repos/[^/]+/[^/]+/pulls/\d+", path):
+            return {"number": 7, "base": {"ref": "main"}}
+        if "/compare/main..." in path:
+            return {"merge_base_commit": {"sha": MERGE_BASE}}
         return {"files": [{k: v for k, v in f.items() if k != "mode"} for f in self.files]}
 
     def graphql(self, query, **variables):
-        asked = re.findall(r'(m\d+): object\(expression: "([0-9a-f]+):([^"]*)"\)', query)
-        return {"repository": {alias: {"entries": [
-            {"name": f["filename"].rpartition("/")[2], "mode": f.get("mode", 0o100644)} for f in self.files
-            if f["filename"].rpartition("/")[0] == folder]} for alias, _sha, folder in asked}}
+        asked = re.findall(r'(m\d+): object\(expression: "([^":]+):([^"]*)"\)', query)
+
+        def entries(rev, folder):
+            if rev in ("main", MERGE_BASE):
+                return [{"name": path.rpartition("/")[2], "mode": mode} for path, mode in self.base.items()
+                        if path.rpartition("/")[0] == folder]
+            return [{"name": f["filename"].rpartition("/")[2], "mode": f.get("mode", 0o100644)} for f in self.files
+                    if f["filename"].rpartition("/")[0] == folder]
+        return {"repository": {alias: {"entries": entries(rev, folder)} for alias, rev, folder in asked}}
 
 
 README_CHANGE = {"filename": "TauCetiRoadmap/Foo/README.md", "status": "modified", "additions": 2, "deletions": 1}
 RECORD_ADDED = {"filename": FOO_RECORD, "status": "added", "additions": 6, "deletions": 0}
 
 
-def lines_between(*files):
-    ctx = SimpleNamespace(gh=CompareGH(list(files)))
-    return intake.folder_change_lines(ctx, "example-org/roadmaps", "a" * 40, "b" * 40, ["Foo"], "TauCetiRoadmap")
+def lines_between(*files, base=None, number=7):
+    ctx = SimpleNamespace(gh=CompareGH(list(files), base=base))
+    return intake.folder_change_lines(ctx, "example-org/roadmaps", "a" * 40, "b" * 40, ["Foo"], "TauCetiRoadmap",
+                                      number)
 
 
 def test_the_lines_carried_across_a_span_leave_the_record_it_adds_out():

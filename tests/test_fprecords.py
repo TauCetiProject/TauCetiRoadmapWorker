@@ -134,7 +134,7 @@ def test_every_line_the_check_prints_is_read():
                    SHAPES.replace('key = "Beta.Layer2"', 'key = "Beta.Layer3"'),
                    SHAPES.replace("sections = 3", "sections = 2"),
                    SHAPES.replace("(own text); line 40", "(own text)/README.md:1: x; line 40")):
-        assert "of a form the content repository does not give it" in fprecords.parse(forged, "", 1).failure
+        assert "of a form the content repository does not give it" in fprecords.parse(forged, "", 1).forged
     # The singular forms, and a run that finds nothing (exit 0).
     one = ("check_fingerprint_changes: 1 section of 1 roadmap change fingerprint against abc: 1 editorial, 0 strengthened, "
            "0 unclassified; 0 problems with the record files.\n(2 s)\n")
@@ -876,7 +876,10 @@ def test_a_carried_record_across_a_push_that_also_adds_the_record_carries(tmp_pa
         gh = ContentGH([node(905, h2, author="alice-example", labels=["ai-found-no-errors"],
                              paths=("TauCetiRoadmap/Foo/README.md", (f"{RECORDS}/Foo-0a1b2c3d.toml", "ADDED")))],
                        files=verdict_file(first, "accepted", h0), comments=carried, compares={(h0, h2): files},
-                       trees=trees)
+                       trees=trees, bases={h2: h0}, pulls={905: {"number": 905, "state": "open", "draft": False,
+                                                                  "head": {"sha": h2}, "base": {"ref": "main"},
+                                                                  "user": {"login": "alice-example"},
+                                                                  "labels": [{"name": "ai-found-no-errors"}]}})
         out, board = sync_reviews(gh, [first], carry_accept=True)
         if kept:
             assert out[0].startswith("#905: ai-found-no-errors kept") and gh.writes == [] and created(board) == []
@@ -950,7 +953,9 @@ def test_f2_an_own_record_that_is_a_link_is_neither_read_nor_written(tmp_path, f
     for run in (lambda out: fprecords.report(ctx, 7, out=out), lambda out: fprecords.record(ctx, 7, KINDS, out=out),
                 lambda out: fprecords.record(ctx, 7, KINDS, write=True, out=out)):
         lines = []
-        assert run(lines.append) == 1 and lines == [f"#7: head {head[:7]} into base {main[:7]} (merged here): {said}"]
+        assert run(lines.append) == 1 and lines == [
+            f"#7: head {head[:7]} into base {main[:7]} (merged here): {said}",
+            f"note: links of the pull request's tree that leave it were removed before the check ran: '{OWN}'"]
     assert victim.read_text() == "PRECIOUS\n" and git(fork, "rev-parse", "refs/heads/fix-records") == head
     assert not any("PRECIOUS" in json.dumps(c) for c in fake.calls())
 

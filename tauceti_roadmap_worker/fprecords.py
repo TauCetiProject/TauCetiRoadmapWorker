@@ -175,6 +175,8 @@ class FingerprintCheck:
     ran: bool = False                   # False: nothing was run (`unavailable` says why)
     failure: str = ""                   # why the run did not complete: a crash, a timeout, output it does not end with
     error: str = ""                     # the check's own error, on a tree it cannot read (a goal that fails)
+    forged: str = ""                    # what it printed of a form the content repository does not give: a name of
+    #                                     the tree shapes its lines, which are not read (`forms_problem`)
     unavailable: str = ""
     base: str = ""
     transitions: list[Transition] = field(default_factory=list)    # the unclassified transitions it lists
@@ -197,7 +199,7 @@ class FingerprintCheck:
 
     @property
     def completed(self) -> bool:
-        return self.ran and not self.failure and not self.error
+        return self.ran and not self.failure and not self.error and not self.forged
 
     @property
     def incomplete(self) -> list[str]:
@@ -269,7 +271,8 @@ def parse(output: str, errors: str, returncode: int) -> FingerprintCheck:
     if not summary:
         return failed(f"exited {returncode} without its summary line")
     if odd := forms_problem(check):
-        return failed(f"printed {odd}, of a form the content repository does not give it: its output is not read")
+        return FingerprintCheck(ran=True, returncode=returncode,
+                                forged=f"printed {odd}, of a form the content repository does not give it")
     found = check.early or check.problems or any(check.counts.get(k) for k in ("unclassified", "problems", "moved"))
     if bool(found) != (returncode == 1):
         return failed(f"exited {returncode}, which its summary contradicts")
@@ -427,13 +430,14 @@ def write_inside(tree: Path, relative: str, data: bytes | None) -> None:
 
 
 def _must_raw(root: Path, *args: str) -> str:
-    """git's output as it printed it (`sections._must` strips it), bytes that are not UTF-8 kept as the
-    file system's own escapes; GitFailed when git fails."""
-    out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, encoding="utf-8",
-                         errors="surrogateescape", timeout=120)
+    """git's output as it printed it, byte for byte (`sections._must` strips it; read as bytes, so that a
+    carriage return stays one), bytes that are not UTF-8 kept as the file system's own escapes; GitFailed
+    when git fails."""
+    out = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=120)
     if out.returncode:
-        raise sections.GitFailed(out.stderr.strip()[:200] or f"git {args[0]} exited {out.returncode}")
-    return out.stdout
+        raise sections.GitFailed(out.stderr.decode("utf-8", "replace").strip()[:200]
+                                 or f"git {args[0]} exited {out.returncode}")
+    return out.stdout.decode("utf-8", "surrogateescape")
 
 
 def tree_entries(root: Path, rev: str, *paths: str, recursive: bool = False) -> dict[str, str]:
@@ -539,6 +543,19 @@ def shown(text: str, limit: int = 120) -> str:
     a byte that is not UTF-8 escaped), at most `limit` characters."""
     quoted = ascii(str(text)).replace("`", "\\x60")
     return quoted if len(quoted) <= limit + 2 else quoted[:limit + 1] + "..." + quoted[0]
+
+
+def printable(text: str) -> str:
+    """`text` as the command prints it on a terminal: each character that is not printable (a control
+    character, an escape sequence's start, a byte that is not UTF-8), line feeds apart, as its Python escape.
+    The check's lines quote the pull request's tree (a record's key names, a title), and a terminal would
+    act on what they hold."""
+    return "".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in text)
+
+
+def terminal(out):
+    """`out`, given every line through `printable`."""
+    return lambda line: out(printable(line))
 
 
 def own_name(path: str) -> str:
@@ -940,6 +957,12 @@ def confirm(tree: MergedTree, insp: Inspection, files: dict[str, str | None], ki
     return ""
 
 
+def forged_text(check: FingerprintCheck) -> str:
+    """Why a run whose lines the pull request's tree shapes is not read (`FingerprintCheck.forged`)."""
+    return (f"the check {check.forged}: a name of the pull request's tree shapes its lines, which are not read, "
+            "and a person mends the tree")
+
+
 def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
     """The merge in `tree` read: the check as it stands, then with the pull request's own record files
     set aside and every transition listed (`listing`). Each transition then has what the own record says of
@@ -973,6 +996,9 @@ def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
     if out.check.error:
         out.blocked = f"the check stops with an error of its own: {shown(out.check.error, 200)}"
         return out
+    if out.check.forged:
+        out.blocked = forged_text(out.check)
+        return out
     if not out.check.completed:
         out.failure, out.unavailable = out.check.failure, out.check.unavailable
         return out
@@ -980,6 +1006,9 @@ def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
     opened = tree.run(clear) if out.own else out.check
     if opened.error:
         out.blocked = f"the check stops with an error of its own: {shown(opened.error, 200)}"
+        return out
+    if opened.forged:
+        out.blocked = forged_text(opened)
         return out
     if not opened.completed:
         out.failure = opened.failure or "the check did not run with the record files of the pull request set aside"
@@ -1320,13 +1349,24 @@ def bulk_errors(tree: MergedTree, insp: Inspection, kinds: Kinds, name: str = "t
     probe = tree.run({**dict.fromkeys(insp.own), path: render(named, [])})
     lines = sorted(line for _k, _n, line in kinds.roadmaps.values())
     if not probe.completed or probe.early or probe.problems or probe.incomplete:
-        why = probe.failure or probe.error or "; ".join([*probe.problems, *probe.incomplete][:2]) or "it stopped"
+        why = (probe.failure or probe.error or probe.forged or "; ".join([*probe.problems, *probe.incomplete][:2])
+               or "it stopped")
         return [f"{name}, line {lines[0]}: the [[roadmap]] entries cannot be checked: the check, with the file's "
-                f"[[section]] entries in place, {why}"]
+                f"[[section]] entries in place, {shown(why, 300)}"]
+    # (the digest CI prints with a record that names some of a roadmap's changes in [[section]] entries is that of
+    # the others; this check sets the record aside, so the file must name those changes itself)
+    own_named = {e.get("key", "").split(".", 1)[0] for e in insp.own_record.get("section") or []
+                 if isinstance(e, dict) and isinstance(e.get("key"), str)} \
+        if isinstance(insp.own_record.get("section"), list) else set()
+
+    def hint(r: str) -> str:
+        return (f"; the pull request's own record names changes of {r} in [[section]] entries, which this check "
+                "sets aside: give them [[section]] entries in this file too, or give every change of the roadmap one"
+                if r in own_named else "")
     return [f"{name}, line {line}: the [[roadmap]] entry for {r} names another set of changes than the one the check, "
             f"with this file's [[section]] entries in place, leaves to it now (the pull request or main moved since "
             "the report, or the file names other changes of the roadmap): read the report again "
-            "(`--template` writes the entry for a roadmap's whole set)"
+            f"(`--template` writes the entry for a roadmap's whole set){hint(r)}"
             for r, (_k, _n, line) in sorted(kinds.roadmaps.items(), key=lambda x: x[1][2])
             if probe.roadmaps.get(r) != (kinds.bulk[r][1], kinds.bulk[r][0])]
 
@@ -1595,14 +1635,15 @@ def transition_line(t: Transition) -> str:
 def report_lines(number: int, insp: Inspection) -> list[str]:
     """The report of one pull request: where it was checked, the check's counts, the own record file,
     each roadmap's transitions with their state, the own file's entries that classify nothing, the
-    problems, and whether everything is classified."""
+    problems, and whether everything is classified; each line `printable`."""
     head = f"#{number}: {where_text(insp)}"
     if insp.conflict or insp.unavailable or insp.failure:
         why = insp.conflict or insp.unavailable or f"the check itself failed ({insp.failure}); nothing was " \
               "checked, and this is not a finding against the pull request"
-        return [f"{head}: {why}"] + [f"note: {n}" for n in insp.notes]
+        return [printable(x) for x in [f"{head}: {why}", *(f"note: {n}" for n in insp.notes)]]
     if not insp.check.completed:          # (refused, or the check's own error: the pull request's to mend)
-        return [f"{head}: {insp.blocked or insp.check.failure or 'the check did not run'}"]
+        return [printable(x) for x in [f"{head}: {insp.blocked or insp.check.failure or 'the check did not run'}",
+                                         *(f"note: {n}" for n in insp.notes)]]
     lines = [head, f"fingerprints: {counts_text(insp.check)}"]
     if len(insp.own) > 1:
         lines.append(f"own record files: {', '.join(own_name(p) for p in insp.own)} (several: the worker writes none "
@@ -1637,7 +1678,7 @@ def report_lines(number: int, insp: Inspection) -> list[str]:
         lines.append(f"not everything is classified: {insp.check.counts.get('unclassified', 0)} unclassified, "
                      f"{len(insp.check.problems)} problem(s)" if not insp.check.early else
                      "not everything is classified: the record files have problems, and the check reads none of them")
-    return lines
+    return [printable(x) for x in lines]       # (the check's lines quote the tree)
 
 
 def record_lines(number: int, rec: Record, head: str = "") -> list[str]:
@@ -1813,6 +1854,7 @@ def report(ctx, number: int, as_json: bool = False, out=print) -> int:
     """`fingerprints --pr N`: exit 0 when nothing is unclassified and there is no problem, 1 otherwise
     (a conflict with the base, a problem of the pull request that keeps the check from reading it,
     included), 2 when the check, or this reader, could not do its part."""
+    out = terminal(out)
     _pr, _root, tree = open_tree(ctx, number)
     with tree:
         insp = inspect(tree)
@@ -1830,6 +1872,7 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
     """`fingerprints --prs N,M,...`: one line (or one JSON object) a pull request, from one run of the
     check each; exit 2 when a check could not be made, else 1 when one is not clean, else 0. Whatever
     goes wrong with one pull request is its line, and the next is read."""
+    out = terminal(out)
     worst, rows = 0, []
     for number in numbers:
         check = FingerprintCheck()
@@ -1839,7 +1882,8 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
                 check = tree.run()
                 row = {"pr": number, "head": tree.head, "base": tree.base, "merge": tree.merge, "own": tree.own,
                        "counts": check.counts, "early": check.early, "problems": len(check.problems),
-                       "conflict": tree.conflict, "refused": tree.refused or check.error,
+                       "conflict": tree.conflict, "refused": tree.refused or check.error
+                       or (forged_text(check) if check.forged else ""),
                        "failure": check.failure or tree.failure, "unavailable": check.unavailable or tree.unavailable,
                        "incomplete": check.incomplete, "classified": check.ok and not check.incomplete,
                        "unlinked": len(tree.unlinked)}
@@ -1851,16 +1895,17 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
         worst = max(worst, 2 if failed else 0 if row["classified"] else 1)
         if as_json:
             continue
+        links = f"; {row['unlinked']} link(s) of its tree that leave it removed first" if row.get("unlinked") else ""
         if row.get("conflict") or row.get("refused"):
-            out(f"#{number}: {row.get('conflict') or row.get('refused')}")
+            out(f"#{number}: {row.get('conflict') or row.get('refused')}{links}")
         elif failed:
-            out(f"#{number}: not checked: {failed}")
+            out(f"#{number}: not checked: {failed}{links}")
         else:
             how = f"GitHub's merge commit {row['merge'][:7]}" if row["merge"] else "merged here"
             out(f"#{number}: against {row['base'][:7]} ({how}): {counts_text(check)}; own record file: "
                 + (", ".join(own_name(p) for p in row["own"]) or "none")
                 + (f"; not read in full: {row['incomplete'][0]}" if row["incomplete"] else "")
-                + (f"; {row['unlinked']} link(s) of its tree that leave it removed first" if row["unlinked"] else ""))
+                + links)
     if as_json:
         out(json.dumps(rows, indent=1))
     return worst
@@ -1871,6 +1916,7 @@ def write_template(ctx, number: int, path: Path, out=print) -> int:
     reads, written to the new file `path` (an existing one is never overwritten). Exit 0 when written, or
     when nothing is unclassified (nothing written); 1 when the check's output was not read in full or a
     problem of the pull request keeps it from being read; 2 when the check could not be made."""
+    out = terminal(out)
     path = Path(path)
     if path.exists() or path.is_symlink():
         out(f"#{number}: {path} exists: the template is written to a new file only")
@@ -1910,6 +1956,7 @@ def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds fi
     force. Exit 0 when the record leaves nothing unclassified and is (or would be) written, 1 when it is
     refused or leaves transitions unclassified, 2 on a kinds file in error or a check that could not be
     made."""
+    out = terminal(out)
     kinds, errors = read_kinds(kinds_text, kinds_name)
     if errors:
         for line in errors:
@@ -2001,7 +2048,7 @@ def push_record(ctx, number: int, pr: dict, root: Path, insp: Inspection, rec: R
         unclassified = check.counts.get("unclassified", 0)
         if (not check.completed or check.early or check.problems or check.incomplete or again.refused
                 or (unclassified and not partial)):
-            why = (again.conflict or again.refused or check.failure or check.error or check.unavailable
+            why = (again.conflict or again.refused or check.failure or check.error or check.forged or check.unavailable
                    or "; ".join(check.problems[:3] or check.incomplete[:1])
                    or f"{unclassified} transitions stay unclassified")
             out(f"#{number}: not pushed: the check of {new[:7]} merged with the base does not pass: {why}")

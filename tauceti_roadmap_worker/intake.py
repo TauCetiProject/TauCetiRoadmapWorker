@@ -2318,7 +2318,9 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
     one (`review_plan`; a chore's plan is left alone): what else a pull request changes (a family's
     index, a file under the completed directory, a repository file, a folder's `metadata.toml` outside
     the plan) is read by the reviews of its folders, so none of them is exempted then. The pull
-    request's own fingerprint-change record, which it adds (`own_record_listed`), is not such a file:
+    request's own fingerprint-change record, which it adds (`own_record_listed`; against the merge base, as
+    the inventory lists, and shown absent from the base branch and regular, `regular_records`), is not such a
+    file:
     of a folder changed in its section tags alone it can classify only what those anchors changed,
     and the content repository's check reads it against the change. A candidate is a
     folder whose one listed change is its README.md, modified, and whose README at the head carries a
@@ -2342,7 +2344,7 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
              if heads[int(e["pr"])] and plans.get(int(e["pr"]), ({}, ""))[0] and not plans[int(e["pr"])][1]
              and inside(e, [f for f in e.get("files") or [] if not record(f)])
              for f in e.get("files") or [] if record(f)]
-    regular = regular_records(ctx, repo, asked, batch) if asked else set()
+    regular = regular_records(ctx, repo, asked, batch, bases=(ctx.cfg.project.branch,)) if asked else set()
     candidates: dict[int, list[str]] = {}
     for entry in listed:
         number = int(entry["pr"])
@@ -2684,41 +2686,60 @@ def carried_from(comments: list[dict], head: str) -> str:
 
 def own_record_listed(path: str, change: str, previous: str = "") -> bool:
     """Whether a file GitHub lists as changed (`path`, how: `change`, the REST listing's `status` or the
-    inventory's `change`, and the old path of a rename, `previous`) is the pull request's own
-    fingerprint-change record: one it adds at a record file's place (`fprecords.record_path`), not by a
-    rename or a copy. GitHub's listing says how the file changed between two commits, not what the base
-    branch has (`fprecords.is_record_path` asks that): a file listed as added is one the earlier commit
-    lacks. An edit, a removal or a rename of a record file the base has is listed as such, and counts
-    outside the roadmaps. Such a file is listed as added only when a merge of the base branch into the
-    pull request's branch brings it, as the base has it (no change of the pull request against its
-    base), or when the pull request adds a file under a name the base has taken since the branch left
-    it, which GitHub's merge of the two refuses as a conflict unless both texts are one. A record file
-    the pull request edits or removes after an earlier commit added it is listed as edited or removed,
-    and counts outside the roadmaps too: no read here can tell it from one the base has."""
+    inventory's `change`, and the old path of a rename, `previous`) may be the pull request's own
+    fingerprint-change record: one listed as added at a record file's place (`fprecords.record_path`), not
+    by a rename or a copy. That is not enough: GitHub's listing says how the file changed between two
+    commits, not what the base branch has, and a record file the base has, brought in by a merge of the
+    base branch and edited in the same span, is listed as added too. So the callers take it as the own
+    record only on positive evidence that the base branch and the merge base lack it, and that it is a
+    regular file (`regular_records`). An edit, a removal or a rename of a record file is listed as such,
+    and counts outside the roadmaps."""
     from . import fprecords         # here: fprecords imports relayout, which imports this module
     return change == "added" and not previous and fprecords.record_path(path)
 
 
-def regular_records(ctx, repo: str, wanted: list[tuple[str, str]], batch: int = 15) -> set[tuple[str, str]]:
+def regular_records(ctx, repo: str, wanted: list[tuple[str, str]], batch: int = 15,
+                    bases: tuple[str, ...] = ()) -> set[tuple[str, str]]:
     """The (commit, path) pairs of `wanted` that git holds at that commit as a regular file (mode 100644 or
-    100755: not a link, not a submodule), read from their folders' entries (`prbatch.entry_modes`). GitHub's
-    listings of changed files give no mode: a record file is the pull request's own only when this says it
-    is a regular file, and a pair GitHub did not answer for is none."""
+    100755: not a link, not a submodule) and that each revision of `bases` (a branch name or a commit) is
+    shown to lack: its folder listed there with no entry of that name (`prbatch.absent_entries`). All read
+    from the folders' entries in one go (`prbatch.folder_entries`). GitHub's listings of changed files give
+    no mode and say nothing of what a base has: a record file is the pull request's own only on this
+    positive evidence, and a pair GitHub did not answer for, at the commit or at a base, is none."""
     from . import fprecords         # here: fprecords imports relayout, which imports this module
-    return {pair for pair, mode in prbatch.entry_modes(ctx.gh, repo, list(dict.fromkeys(wanted)), batch).items()
-            if mode in fprecords.REGULAR}
+    wanted = list(dict.fromkeys(wanted))
+    asked = [*wanted, *((rev, path) for _sha, path in wanted for rev in bases)]
+    found = prbatch.folder_entries(ctx.gh, repo, {(rev, path.rpartition("/")[0]) for rev, path in asked}, batch)
+    modes = prbatch.entry_modes(ctx.gh, repo, wanted, batch, found=found)
+    lacking = prbatch.absent_entries(ctx.gh, repo, [(rev, path) for _sha, path in wanted for rev in bases], batch,
+                                     found=found)
+    return {(sha, path) for (sha, path), mode in modes.items()
+            if mode in fprecords.REGULAR and all((rev, path) in lacking for rev in bases)}
+
+
+def pull_base(ctx, repo: str, number: int) -> str:
+    """The branch pull request #number merges into (`pulls/N`, `base.ref`); '' when it cannot be read."""
+    try:
+        data = ctx.gh.api(f"repos/{repo}/pulls/{int(number)}") if number else None
+    except GHError:
+        return ""
+    ref = ((data or {}).get("base") or {}).get("ref") if isinstance(data, dict) else ""
+    return ref if isinstance(ref, str) else ""
 
 
 COMPARE_FILES = 300            # files GitHub's comparison of two commits lists at most
 
 
-def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir: str) -> int | None:
+def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir: str, number: int = 0) -> int | None:
     """Insertions plus deletions between `old` and `new` inside the roadmap folders `folders` (names
     under `active_dir`); None when the comparison cannot be read, lists as many files as GitHub lists at
     most (what lies past them is not known), or a file outside them changed, under its path or the old
-    path of a rename (then nothing is carried). The pull request's own fingerprint-change record, added
-    between the two as a regular file (`own_record_listed`, `regular_records`), is no such file, and its
-    lines do not count."""
+    path of a rename (then nothing is carried). The pull request's own fingerprint-change record is no
+    such file, and its lines do not count: a file listed as added between the two at a record's place
+    (`own_record_listed`), a regular file at `new`, that the branch pull request #`number` merges into and
+    the merge base of `new` with it are both shown to lack (`regular_records`). The comparison alone
+    cannot tell it from a record file the base has, merged into the branch and edited in the same span;
+    without that evidence (an unknown pull request, a read that fails) it is a change outside."""
     try:
         compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}") or {}
     except GHError:
@@ -2729,7 +2750,12 @@ def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir:
     prefixes = [f"{active_dir.strip('/')}/{str(name).strip('/')}/" for name in folders]
     records = [str(f.get("filename") or "") for f in files if own_record_listed(
         str(f.get("filename") or ""), str(f.get("status") or ""), str(f.get("previous_filename") or ""))]
-    regular = {path for _sha, path in regular_records(ctx, repo, [(new, p) for p in records])} if records else set()
+    regular: set[str] = set()
+    if records and (base := pull_base(ctx, repo, number)):
+        merge_base = prbatch.merge_bases(ctx.gh, repo, base, [new]).get(new, "")
+        if merge_base:
+            regular = {path for _sha, path in regular_records(ctx, repo, [(new, p) for p in records],
+                                                                bases=(base, merge_base))}
     total = 0
     for f in files:
         path, before = str(f.get("filename") or ""), str(f.get("previous_filename") or "")
@@ -2781,7 +2807,7 @@ def carried_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: li
                 accepted, before = moved_acceptance(ctx, repo, number, source, folders, jobs, texts, p, threads,
                                                     batch, moves)
         if accepted:
-            lines = folder_change_lines(ctx, repo, source, head, folders, ctx.cfg.roadmap.active_dir)
+            lines = folder_change_lines(ctx, repo, source, head, folders, ctx.cfg.roadmap.active_dir, number)
             if lines is None or lines + before > p.small_change_lines:
                 return "", 0
             return accepted, lines + before

@@ -34,22 +34,34 @@ class BranchMoved(GitError):
                          "while the fix ran; nothing was pushed (a human, or the next round, rebases the work)")
 
 
-def git(cwd: Path | None, *args: str, check: bool = True, timeout: int = 900) -> str:
+def git(cwd: Path | None, *args: str, check: bool = True, timeout: int = 900, binary: bool = False) -> str | bytes:
+    """git's output as text (in the locale's encoding, line ends made `\n`), or with `binary` its bytes as git
+    wrote them; GitError when git fails and `check`."""
     cmd = ["git", *CRED] + (["-C", str(cwd)] if cwd else []) + list(args)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
-                         timeout=timeout, env=env)
+    out = subprocess.run(cmd, capture_output=True, text=not binary, timeout=timeout, env=env)
     if check and out.returncode != 0:
-        raise GitError(f"git {' '.join(args[:3])}: {out.stderr.strip()[:300]}")
+        stderr = out.stderr.decode("utf-8", "replace") if binary else out.stderr
+        raise GitError(f"git {' '.join(args[:3])}: {stderr.strip()[:300]}")
     return out.stdout
 
 
 def names(cwd: Path | None, *args: str, check: bool = True, timeout: int = 900) -> list[str]:
     """The paths git lists with `args` (a listing that takes `-z`, which is put after its command, before
-    any `--`), split on NUL: a name of a tree is data, taken as git stores it (a byte that is not UTF-8
-    kept as the file system's escape), never unquoted and never trimmed (a name may begin with a line
-    break). `git log --format=` lists each commit's names one after the other, with nothing between."""
-    return [item for item in git(cwd, args[0], "-z", *args[1:], check=check, timeout=timeout).split("\0") if item]
+    any `--`), split on NUL: a name of a tree is data, taken as git stores it, byte for byte (read as bytes,
+    a byte that is not UTF-8 kept as the file system's escape, a carriage return kept), never unquoted and
+    never trimmed (a name may begin with a line break). `git log --format=` lists each commit's names one
+    after the other, with nothing between. Such a name may not encode as UTF-8: written anywhere, it goes
+    through a form that does (`printable_name`)."""
+    out = git(cwd, args[0], "-z", *args[1:], check=check, timeout=timeout, binary=True)
+    text = out.decode("utf-8", "surrogateescape") if isinstance(out, bytes) else out      # (a stand-in gives text)
+    return [item for item in text.split("\0") if item]
+
+
+def printable_name(path: str) -> str:
+    """A name from `names` as a document, a log line or a record of the worker may hold it: as it is when it is
+    printable (it then encodes as UTF-8), else Python's ASCII escape of it, quoted."""
+    return path if path.isprintable() else ascii(path)
 
 
 def url(repo: str) -> str:

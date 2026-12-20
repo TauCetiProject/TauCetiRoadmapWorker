@@ -1201,8 +1201,9 @@ class GateResult:
 
     def add(self, key: str, hits: list) -> None:
         self.counts[key] = len(hits)
-        if hits:
-            self.details[key] = hits
+        if hits:            # (a text that holds a name of the tree not in UTF-8 is kept in a form that encodes)
+            self.details[key] = [h.encode("utf-8", "backslashreplace").decode("utf-8") if isinstance(h, str) else h
+                                 for h in hits]
 
     def summary(self) -> str:
         return f"gate {self.name}: " + " ".join(f"{k}={v}" for k, v in self.counts.items()) + (" OK" if self.ok else " FAIL")
@@ -1539,11 +1540,17 @@ def roadmap_module(active_dir: str, folder: str) -> str:
     return f"{active_dir}.{folder.strip('/').replace('/', '.')}.Suggested"
 
 
+MODULE_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")       # one component of a plain Lean module name
+
+
 def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
     """The Lean modules under `active_dir` outside the roadmap folder that import one of its modules
     (`<active_dir>.<folder, dotted>` or a module below it): the roadmap's consumers in the tree. Their
     build is part of the roadmap's: a change that passes its own targeted build can still rename or
-    drop a declaration a sibling roadmap imports, and the main branch breaks on merge."""
+    drop a declaration a sibling roadmap imports, and the main branch breaks on merge. A file whose
+    path has a component that is no plain module name (`MODULE_PART`) is no consumer: a tree chooses
+    its paths, and a module's name goes into the command line of the build, which briefs give to
+    agents as text and the worker splits on white space."""
     prefix = re.escape(f"{active_dir}.{folder.strip('/').replace('/', '.')}")
     pattern = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?{prefix}(?:\.[\w«».]+)?\s*$", re.M)
     base, own = Path(root) / active_dir, Path(root) / active_dir / folder.strip("/")
@@ -1555,8 +1562,9 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if pattern.search(strip_lean_comments(text)):
-            out.append(".".join(path.relative_to(root).with_suffix("").parts))
+        parts = path.relative_to(root).with_suffix("").parts
+        if pattern.search(strip_lean_comments(text)) and all(MODULE_PART.fullmatch(part) for part in parts):
+            out.append(".".join(parts))
     return out
 
 
@@ -1660,12 +1668,13 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
                 new = {f for f in opts.carried_folders if file_at(root, at, f"{prefix}{f}/README.md") is None}
                 outside = [p for p in outside if not any(p.startswith(f"{prefix}{f}/") for f in new)]
                 outside, found = supplier_additions(root, at, outside, opts.active_dir, opts.addition_consumer or name)
-                r.additions = [a.folder for a in found]
+                r.additions = [gitops.printable_name(a.folder) for a in found]
                 suppliers = [a.folder for a in found if a.lean]
-            r.add("outside-folder", outside)
+            # (the names are read as git stores them, `gitops.names`; the gate's record holds them as they print)
+            r.add("outside-folder", [gitops.printable_name(p) for p in outside])
             for p in changed:
                 if not p.startswith(folder.rstrip("/") + "/") and (root / p).is_file():
-                    material += source_material_problems(p, (root / p).read_bytes())
+                    material += source_material_problems(gitops.printable_name(p), (root / p).read_bytes())
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         r.add("git", [str(exc)])
     r.add("source-material", material)

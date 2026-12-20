@@ -203,16 +203,28 @@ def other_families(job: Job) -> list[str]:
     return list(dict.fromkeys(g for f in other_folders(job) for g in family_folders(f) if g not in own))
 
 
-def folder_leans(folder: Path) -> list[Path]:
+PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")       # a path component that a brief can name in a code span
+
+
+def plain_path(path: Path) -> bool:
+    """Whether every component of the relative path is plain (`PLAIN_NAME`): a brief lists files by name,
+    in its own text, and a name of a pull request's tree may hold a backtick, a line break or a sentence."""
+    return all(PLAIN_NAME.fullmatch(part) for part in path.parts)
+
+
+def folder_leans(folder: Path, plain: bool = True) -> list[Path]:
     """The roadmap's Lean files: Suggested.lean (listed whether or not it exists yet), then every other
-    `*.lean` under the folder outside a subfolder with a README.md of its own."""
+    `*.lean` under the folder outside a subfolder with a README.md of its own, those with a plain path
+    below the folder (`plain_path`), or with `plain` false those without one, which no brief names."""
     suggested = folder / "Suggested.lean"
 
     def own(path: Path) -> bool:
         return not any((folder / up / "README.md").is_file() for up in path.relative_to(folder).parents
                        if up != Path("."))
     extra = sorted(p for p in folder.rglob("*.lean") if p != suggested and own(p)) if folder.is_dir() else []
-    return [suggested, *extra]
+    if not plain:
+        return [p for p in extra if not plain_path(p.relative_to(folder))]
+    return [suggested, *(p for p in extra if plain_path(p.relative_to(folder)))]
 
 
 def prreview_verdict_problems(data, job: Job, adding: bool = False) -> list[str]:
@@ -855,8 +867,8 @@ def fingerprint_document(number: int, insp, readme: str, base_name: str) -> tupl
                      "until they are fixed.")
     for why in [insp.own_mismatch, *insp.incomplete]:
         if why:
-            lines.append(f"The worker's own reading falls short here: {why}.")
-    lines += [f"Note: {note}." for note in insp.notes]
+            lines.append(fprecords.printable(f"The worker's own reading falls short here: {why}."))
+    lines += [fprecords.printable(f"Note: {note}.") for note in insp.notes]
     lines += ["", f"## `{folder}/`", ""]
     for t in mine:
         said, read = t.said or "nothing", t.read or "not known here"
@@ -875,7 +887,7 @@ def fingerprint_document(number: int, insp, readme: str, base_name: str) -> tupl
                      "change).")
     if insp.check.problems:
         lines += ["", "## Problems the check reports with the record files", "",
-                  *(f"- {p[:400]}" for p in insp.check.problems[:20])]
+                  *(f"- {fprecords.printable(p[:400])}" for p in insp.check.problems[:20])]
         if len(insp.check.problems) > 20:
             lines.append(f"- … and {len(insp.check.problems) - 20} more")
     return "\n".join(lines) + "\n", len(mine)
@@ -1813,7 +1825,8 @@ class PRReviewLane(Lane):
                         base_ref=(data.get("base") or {}).get("ref") or cfg.project.branch,
                         answerers=sorted(pr_answerers(cfg, owner)), prs=prs,
                         siblings=sibling_checkouts(ctx, prs, skip=job.name), folder=folder,
-                        readme=folder / "README.md", lean=leans[0], leans=leans)
+                        readme=folder / "README.md", lean=leans[0], leans=leans,
+                        odd_leans=len(folder_leans(folder, plain=False)))
         base = fetch_pr_base(ctx, ws)
         ws.extra["records"] = sorted(own_record_files(wt, base, recorded, "diff", "--raw", "-z", "-M",
                                                       f"{base}...{recorded}"))
@@ -2069,7 +2082,10 @@ class PRReviewLane(Lane):
         except (gitops.GitError, OSError, subprocess.SubprocessError) as exc:
             at, record = "", {"why": FINGERPRINT_WHY["error"]}
         if at and (not isinstance(record, dict) or record.get("head") != head or record.get("base") != at):
-            record = self.fingerprint_record(ctx, ws, number, head, at, readme, base_name)
+            try:
+                record = self.fingerprint_record(ctx, ws, number, head, at, readme, base_name)
+            except Exception:  # noqa: BLE001 - evidence for the reviewer: its failure never fails the review
+                record = {"why": FINGERPRINT_WHY["error"]}
             if record.get("keep"):
                 try:
                     kept.write_text(json.dumps({**record, "head": head, "base": at}, indent=1) + "\n",
@@ -2091,13 +2107,16 @@ class PRReviewLane(Lane):
         the job folder, with the project branch's scripts): {"report", "changes"} when it ran, {"why"} when it
         could not; `keep` for a result another attempt at the same commits would only repeat."""
         from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
-        # (a blobless checkout holds no merge base's copy of a file both sides changed: `merge-tree` reads every
-        # blob the merge needs, and the checkout fetches those it lacks, before the throwaway clone, which cannot)
-        gitops.git(ws.workdir, "merge-tree", "--write-tree", base, head, check=False)
+        deadline = time.monotonic() + FINGERPRINT_BUDGET
         try:
+            # (a blobless checkout holds no merge base's copy of a file both sides changed: `merge-tree` reads every
+            # blob the merge needs, and the checkout fetches those it lacks, before the throwaway clone, which
+            # cannot; within the step's time)
+            gitops.git(ws.workdir, "merge-tree", "--write-tree", base, head, check=False,
+                       timeout=max(1, int(deadline - time.monotonic())))
             with fprecords.MergedTree(ws.workdir, f"origin/{ctx.cfg.project.branch}", head=head, base=base,
                                       work=ws.job_dir / "fingerprint-check", base_name=base_name) as tree:
-                insp = fprecords.inspect(tree, deadline=time.monotonic() + FINGERPRINT_BUDGET)
+                insp = fprecords.inspect(tree, deadline=deadline)
         except Exception:  # noqa: BLE001 - evidence for the reviewer: its failure never fails the review
             return {"why": FINGERPRINT_WHY["error"]}
         if insp.conflict or insp.unavailable or insp.blocked:
@@ -2208,6 +2227,11 @@ class PRReviewLane(Lane):
         files = "\n".join(f"- `{p}`" for p in [readme, *leans])
         files += ("\n\nThe Lean form rules below apply to each `.lean` file listed; the build is of "
                   f"`{leans[0].name}`'s module.")
+        odd = int(ws.extra.get("odd_leans") or 0)
+        if odd:
+            files += (f"\n\nThe folder holds {odd} more Lean file{'s' if odd != 1 else ''} whose name"
+                      f"{'s hold' if odd != 1 else ' holds'} characters other than letters, digits, `.`, `_` and "
+                      "`-`: not listed by name here. A file so named is a finding.")
         tagged_only, reviewed = tags_only_folders(job), reviewed_folders(job)
         if reviewed:
             files += ("\n\nThe pull request also adds or changes the roadmap folders "

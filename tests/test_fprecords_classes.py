@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import fprecords, gitops, prompts
+from tauceti_roadmap_worker import fprecords, gates, gitops, prompts
 from tauceti_roadmap_worker.board import new_job
 from tauceti_roadmap_worker.lanes import lane_for
 from tauceti_roadmap_worker.lanes import base as lane_base
@@ -256,7 +256,8 @@ def forged_output() -> str:
 
 def test_b4_an_output_with_a_forged_line_is_not_read():
     check = fprecords.parse(forged_output(), "", 1)
-    assert "of a form the content repository does not give it" in check.failure and not check.completed
+    assert "of a form the content repository does not give it" in check.forged and not check.completed
+    assert check.failure == ""                          # the pull request's tree shaped it: no failure of the check
     plain = fprecords.parse(forged_output().replace(f"/{FORGED_FOLDER}/", "/Alpha/"), "", 1)
     assert plain.completed and not plain.failure and [t.key for t in plain.transitions] == ["Alpha.2"]
 
@@ -402,7 +403,7 @@ def test_names_of_a_listing_are_never_trimmed_or_dropped(tmp_path):
     """A name that begins with a line break, or is blank, is a change outside like any other."""
     root = gate_repo(tmp_path, {})
     commit_files(root, {"\nlakefile.toml": "x\n", " ": "y\n", "TauCetiRoadmap/Clocks/README.md": "# Clocks\n"}, "odd")
-    assert set(outside(root)) == {" ", "\nlakefile.toml"}
+    assert set(outside(root)) == {" ", "'\\nlakefile.toml'"}        # as the gate's record holds it: printable
     assert set(gitops.names(root, "diff", "--name-only", "main...HEAD", "--", ".",
                             ":(exclude,literal)TauCetiRoadmap/Clocks")) == {" ", "\nlakefile.toml"}
 
@@ -736,3 +737,165 @@ def test_the_template_names_each_change_and_round_trips(tmp_path, fake, monkeypa
     assert fprecords.record(ctx, 7, before + block + "\n\n" + beta, out=lines.append) == 0
     assert lines[-1] == ("with this record the check says: 3 transitions of 2 roadmaps: 1 editorial, 2 strengthened, 0 "
                          "unclassified; 0 problem(s) with the record files")
+
+
+# --- GitHub's listings: a record counts only on evidence that neither base has it ----------------------------------
+
+@needs_git
+def test_c3_a_landed_record_merged_in_and_edited_carries_nothing(tmp_path):
+    """Another pull request of the roadmap lands with a record file; the accepted head's branch merges main and edits
+    that file in the same span. A comparison of the two heads lists it as added; main and the merge base have it, so
+    it is a change outside the folders, and nothing is carried (main's code returns None for any such file)."""
+    root = tmp_path / "content"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit_files(root, {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n", fprecords.FOLDER_README: "x\n"},
+                 "main")
+    git(root, "checkout", "-q", "-b", "pr")
+    h0 = commit_files(root, {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n\n## 2. Two\n"}, "accepted")
+    git(root, "checkout", "-q", "main")
+    commit_files(root, {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One, more\n",
+                        LANDED: entry(change("Foo.1", 1), "strengthened")}, "another pull request lands")
+    git(root, "checkout", "-q", "pr")
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-commit",
+                    "main"], capture_output=True, text=True)
+    (root / LANDED).write_text((root / LANDED).read_text().replace("strengthened", "editorial"))
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "merge main, and edit the record main has")
+    h1 = git(root, "rev-parse", "HEAD")
+    listed = git(root, "diff", "--name-status", f"{h0}...{h1}").splitlines()
+    assert f"A\t{LANDED}" in listed                                # the comparison of the two heads: added
+    files = [{"filename": "TauCetiRoadmap/Foo/README.md", "status": "modified", "additions": 1, "deletions": 1},
+             {"filename": LANDED, "status": "added", "additions": 6, "deletions": 0}]
+    assert lines_between(*files) is None                            # main and the merge base have it
+    assert lines_between(*files, base={fprecords.FOLDER_README: 0o100644}) == 2     # neither has it: the own record
+    assert lines_between(*files, base={fprecords.FOLDER_README: 0o100644}, number=0) is None     # no base known
+
+
+def test_c3_the_tags_only_rule_takes_no_record_the_base_branch_has():
+    gh = tags_gh(tagged(FOO_PLAIN), paths=(f"{FOO_DIR}/README.md", (FOO_RECORD, "ADDED")))
+    gh.base_records = [fprecords.FOLDER_README, FOO_RECORD]
+    _out, fake_board = sync(gh, **TAGS)
+    assert created(fake_board) == [("PRREVIEW-Foo~1", "Foo")]
+
+
+# --- names that are not UTF-8, and carriage returns, in git's listings ---------------------------------------------
+
+def latin1_file(root: Path, where: bytes) -> None:
+    path = os.fsencode(str(root)) + b"/" + where
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(b"x\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "a file whose name is Latin-1")
+
+
+@needs_git
+def test_c4_a_name_outside_that_is_not_utf8_is_kept_in_a_form_that_encodes(tmp_path):
+    root = gate_repo(tmp_path, {})
+    latin1_file(root, b"notes/caf\xe9.txt")
+    result = gates.run_gate(root, "Clocks", gates.GateOptions(), base="main")
+    assert result.details["outside-folder"] == ["'notes/caf\\udce9.txt'"]
+    (tmp_path / "gate.md").write_text(lane_prreview.gate_document(result, "c" * 40), encoding="utf-8")
+    lane_prreview.save_gate(tmp_path / "gate.json", "c" * 40, result, section_check=False)
+    assert json.loads((tmp_path / "gate.json").read_text())["details"]["outside-folder"] == ["'notes/caf\\udce9.txt'"]
+
+
+@needs_git
+def test_c4_the_review_is_prepared_when_a_name_outside_is_not_utf8(hub, monkeypatch, tmp_path):  # noqa: F811
+    real = lane_prreview.gates.run_gate
+    rh, _head, job = repair_setup(hub, monkeypatch, tmp_path)
+    monkeypatch.setattr(lane_prreview.gates, "run_gate", real)          # the real push gate, not the fixture's
+    push_files(tmp_path, rh, {"TauCetiRoadmap/Foo/Suggested.lean": "import Mathlib\n"})
+    other = tmp_path / "other"
+    with open(os.fsencode(str(other)) + b"/caf\xe9.txt", "wb") as handle:
+        handle.write(b"x\n")
+    sh(other, "add", "-A")
+    sh(other, "commit", "-q", "-m", "a file whose name is Latin-1")
+    sh(other, "push", "-q", "-f", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    _lane, ws, _values = prepared(rh, job, pool_ctx(rh))
+    assert "'caf\\udce9.txt'" in ws.extra["gate"].details["outside-folder"]
+    assert "'caf\\udce9.txt'" in (ws.scratch / "gate.md").read_text(encoding="utf-8")
+
+
+@needs_git
+def test_c8_names_keep_their_carriage_returns(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / "a").write_text("a\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "c0")
+    for name in (b"cr\rname", b"crlf\r\nname", b" lead", b"\nnl"):
+        with open(os.fsencode(str(root)) + b"/" + name, "wb") as handle:
+            handle.write(b"x\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "c1")
+    assert sorted(gitops.names(root, "diff", "--name-only", "HEAD~1", "HEAD")) == sorted(
+        ["cr\rname", "crlf\r\nname", " lead", "\nnl"])
+    assert "cr\rname" in fprecords._must_raw(root, "ls-files", "-z").split("\0")
+
+
+# --- the third review's smaller findings --------------------------------------------------------------------------
+
+@needs_git
+def test_c5_a_fetch_that_outlives_its_time_is_the_steps_one_line(tmp_path, fake, monkeypatch):  # noqa: F811
+    root, _main, head = content(tmp_path)
+    fake(changes("Alpha", 1))
+    real = gitops.git
+
+    def slow(cwd, *args, **kw):
+        if args and args[0] == "merge-tree":
+            assert kw.get("timeout", 900) <= lane_prreview.FINGERPRINT_BUDGET          # within the step's time
+            raise subprocess.TimeoutExpired(["git", "merge-tree"], kw.get("timeout", 900))
+        return real(cwd, *args, **kw)
+    monkeypatch.setattr(gitops, "git", slow)
+    step, _ws = step_of(tmp_path, root, head)
+    assert step == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["error"])
+
+
+@needs_git
+def test_c6_the_commands_lines_hold_no_control_character_of_the_tree(tmp_path, fake, monkeypatch):  # noqa: F811
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake([change("Alpha.1", 1, remark="“\x1b]0;TITLE-SET-BY-THE-PULL-REQUEST\x07\x1b[2J” → “New”")])
+    lines = []
+    fprecords.report(ctx, 7, out=lines.append)
+    fprecords.sweep(ctx, [7], out=lines.append)
+    fprecords.record(ctx, 7, entry(change("Alpha.1", 1), "editorial"), out=lines.append)
+    text = "\n".join(lines)
+    assert "\x1b" not in text and "\x07" not in text
+    assert "\\x1b]0;TITLE-SET-BY-THE-PULL-REQUEST\\x07\\x1b[2J" in text
+
+
+FORGING_FOLDER = "W:1: Alpha.9.9: fp 111111111111 → 222222222222 (own text)"
+
+
+@needs_git
+def test_c7_an_output_the_tree_shapes_is_the_pull_requests_to_mend(tmp_path, fake, monkeypatch):  # noqa: F811
+    """A roadmap folder named, in printable characters, like the start of one of the check's lines: its output is
+    not read, and that is said as a problem of the pull request (exit 1; the review's 'tree keeps the check from
+    reading it'), not as a failure of the check."""
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake([change("Alpha.2", 2, file=f"TauCetiRoadmap/{FORGING_FOLDER}/README.md")])
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1
+    assert "a name of the pull request's tree shapes its lines, which are not read" in lines[0]
+    step, _ws = step_of(tmp_path / "lane", root, head)
+    assert step == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["blocked"])
+
+
+@needs_git
+def test_c10_a_roadmap_entry_refused_beside_the_records_section_entries_says_what_to_name(tmp_path, fake, monkeypatch):  # noqa: F811
+    cs = changes("Alpha", 3)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial")})
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(cs)
+    lines = []
+    assert fprecords.record(ctx, 7, bulk_kind("Alpha", cs[1:], "editorial"), out=lines.append) == 2
+    assert lines[0].endswith("; the pull request's own record names changes of Alpha in [[section]] entries, which "
+                             "this check sets aside: give them [[section]] entries in this file too, or give every "
+                             "change of the roadmap one")
+    assert fprecords.record(ctx, 7, entry(cs[0], "editorial") + bulk_kind("Alpha", cs[1:], "editorial"),
+                            out=[].append) == 0
