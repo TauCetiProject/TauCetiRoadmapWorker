@@ -15,6 +15,9 @@
     tauceti-roadmap gate --candidate <folder | README.md> --only <Name> [--order FILE]
     tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
     tauceti-roadmap signs <README.md> [--names FILE] [--own NAME]   citations of other roadmaps the reader drops
+    tauceti-roadmap fingerprints --pr N [--json] | --prs N,M,... [--json]   the fingerprint-change check of PRs
+    tauceti-roadmap fingerprints --pr N --template FILE                       a kinds file to fill, one entry a change
+    tauceti-roadmap fingerprints --pr N --kinds FILE [--note TEXT] [--roadmap-entries [NAMES]] [--partial] [--yes]
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
@@ -754,6 +757,59 @@ def signs_cmd(args) -> int:
         for note in notes:
             print(f"{readme}: {note}")
     return 1 if problems else 0
+
+
+def fingerprints_cmd(args) -> int:
+    """The fingerprint-change record of roadmap pull requests (`fprecords`): the check's report of one
+    (`--pr`), one line a pull request (`--prs`), a kinds file to fill (`--template`), or the record built
+    from a kinds file (`--kinds`), shown with its diff, and with `--yes` committed and pushed to the pull
+    request's branch. Exit 0 when nothing
+    is unclassified and there is no problem, 1 otherwise, 2 on a usage or infrastructure failure."""
+    from . import fprecords
+
+    def usage(text: str) -> int:
+        print(f"fingerprints: {text}", file=sys.stderr)
+        return 2
+    if bool(args.pr) == bool(args.prs):
+        return usage("name one pull request with --pr N, or several with --prs N,M,...")
+    try:
+        numbers = [int(x) for x in args.prs.split(",") if x.strip()] if args.prs else [args.pr]
+    except ValueError:
+        return usage(f"--prs takes pull request numbers separated by commas, not {args.prs!r}")
+    if args.template and (args.prs or args.kinds or args.json or args.yes or args.note or args.roadmap_entries
+                          or args.partial):
+        return usage("--template FILE takes one pull request (--pr N) and nothing else")
+    if not args.kinds and (args.yes or args.note or args.roadmap_entries or args.partial):
+        return usage("--yes, --note, --roadmap-entries and --partial go with --kinds FILE")
+    if args.kinds and (args.prs or args.json):
+        return usage("--kinds takes one pull request (--pr N) and prints text")
+    kinds = ""
+    if args.kinds:
+        try:
+            kinds = Path(args.kinds).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return usage(f"cannot read {args.kinds}: {getattr(exc, 'strerror', None) or exc}")
+    cfg = _load(args)
+    write = args.yes and not args.dry_run
+    ctx = _bot_context(args, cfg, not write)
+    try:
+        if args.template:
+            return fprecords.write_template(ctx, args.pr, Path(args.template), out=lambda line: print(line, flush=True))
+        if args.prs:
+            return fprecords.sweep(ctx, numbers, as_json=args.json, out=lambda line: print(line, flush=True))
+        if args.kinds:
+            return fprecords.record(ctx, args.pr, kinds, kinds_name=args.kinds, note=args.note,
+                                    roadmap_entries=args.roadmap_entries, partial=args.partial, write=write,
+                                    out=lambda line: print(line, flush=True))
+        return fprecords.report(ctx, args.pr, as_json=args.json, out=lambda line: print(line, flush=True))
+    except (gitops.GitError, GHError) as exc:
+        print(fprecords.printable(f"fingerprints: {(str(exc).splitlines() or [type(exc).__name__])[0][:300]}"),
+              file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - a failure of the command is status 2, never a finding's 1
+        print(fprecords.printable(f"fingerprints: the command failed: {type(exc).__name__}: "
+                                  f"{(str(exc).splitlines() or [''])[0][:300]}"), file=sys.stderr)
+        return 2
 
 
 # --- merge-order, sources, board ------------------------------------------------------------------
@@ -1584,6 +1640,34 @@ def parser() -> argparse.ArgumentParser:
                          "roadmap pull requests, from this host's index)")
     sg.add_argument("--own", default="", metavar="NAME", help="the README's own roadmap (default: its folder's name)")
 
+    fp = sub.add_parser("fingerprints", help="the content repository's fingerprint-change check of roadmap pull "
+                                             "requests, run with main's script on each one's merge with its base, and "
+                                             "the record file classifying the changes: shown, and written with --kinds "
+                                             "--yes")
+    fp.add_argument("--pr", type=int, default=0, help="one pull request: each roadmap's transitions with their state, "
+                                                      "its own record file, stale entries and problems")
+    fp.add_argument("--prs", default="", metavar="N,M,...", help="several pull requests: one line of counts each")
+    fp.add_argument("--json", action="store_true")
+    fp.add_argument("--kinds", default="", metavar="FILE",
+                    help="TOML of [[section]] key/from_fp/to_fp/kind/note entries (one change each) and [[roadmap]] "
+                         "roadmap/sections/digest/kind/note entries (the set the check prints that digest for), "
+                         "optionally head = SHA, a person's or a classifying agent's: the record built from it, the "
+                         "kinds of the present record carried where the check bears them out, printed with its diff "
+                         "(written only with --yes)")
+    fp.add_argument("--template", default="", metavar="FILE",
+                    help="with --pr: write a kinds file to the new FILE, one [[section]] entry with an empty kind for "
+                         "each change nothing classifies, and each roadmap's [[roadmap]] entry commented out")
+    fp.add_argument("--note", default="", help="with --kinds: the note of a supplied kind whose entry has none")
+    fp.add_argument("--roadmap-entries", nargs="?", const="*", default="", metavar="NAMES",
+                    help="with --kinds: one [[roadmap]] entry for each roadmap named (comma list; bare: every roadmap) "
+                         "whose transitions no [[section]] entry names all have one kind (default: [[section]] "
+                         "entries only)")
+    fp.add_argument("--partial", action="store_true",
+                    help="with --kinds: write the record although transitions stay unclassified")
+    fp.add_argument("--yes", action="store_true",
+                    help="with --kinds: commit the record on the pull request's branch, check its merge again and push "
+                         "with a lease on the head read (default: print only)")
+
     m = sub.add_parser("merge-order", help="refresh the merge-order chain in every open roadmap pull request")
     m.add_argument("--list", action="store_true")
     m.add_argument("--pr", type=int, default=0)
@@ -1757,7 +1841,8 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {"doctor": doctor, "targets": targets, "work": work, "gate": gate, "merge-order": merge_order,
                 "summary": summary_cmd, "sources": sources_cmd, "board": board_cmd, "tail": tail_cmd, "status": status_cmd,
                 "usage": usage_cmd, "roadmaps": roadmaps_cmd, "throttle": throttle_cmd, "layout": layout_cmd,
-                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd, "signs": signs_cmd}
+                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd, "signs": signs_cmd,
+                "fingerprints": fingerprints_cmd}
     try:
         return handlers[args.command](args)
     except GHRateLimited as exc:

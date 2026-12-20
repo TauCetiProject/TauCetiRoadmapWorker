@@ -237,6 +237,24 @@ the merge queue, and `board sync` carries the AI acceptance across such a push (
 the two heads' files). `reformat-reviews` edits our latest review of each folder in place without
 changing what the pipeline reads from it. See [docs/OPERATORS.md](docs/OPERATORS.md).
 
+A pull request that changes what a section of a roadmap on main requires (its fingerprint) adds a
+record file classifying each such change as `editorial` or `strengthened`
+(`goals/fingerprint-changes/`, described in the content repository's `goals/README.md`), which the
+content repository's CI checks. `fingerprints` runs that check with main's script on a pull request's
+merge and writes the record from kinds a person or an agent chose:
+
+```bash
+tauceti-roadmap --conf $CONF fingerprints --pr 1201                           # each change and its state
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --template kinds.toml     # a kinds file to fill
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml --yes  # write the record, push it
+```
+
+Each entry of the kinds file names the exact change its author saw (a section's key and both
+fingerprints, or a roadmap's set by the check's count and digest), as the template writes them: an entry
+whose change the pull request or main has moved past is an error, and nothing is written. The classification is a judgement that the pull request's reviewer reads: the worker never
+guesses a kind, and a change nobody classified stays unclassified. See "The fingerprint-change record" in
+[docs/OPERATORS.md](docs/OPERATORS.md), after the section check.
+
 ## Development
 
 ```bash

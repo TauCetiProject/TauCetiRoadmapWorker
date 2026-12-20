@@ -445,6 +445,20 @@ class ContentGH:
         return (self.trees or {}).get((sha, path), f"{sha[:8]}:{path}") if self.trees != "unread" else None
 
     def graphql(self, query, **variables):
+        moded = re.findall(r'(m\d+): object\(expression: "([^":]+):([^"]*)"\) \{ \.\.\. on Tree \{ entries \{ name mode', query)
+        if moded:                                  # `prbatch.folder_entries`: every listed file a regular one, unless
+            self.mode_queries = getattr(self, "mode_queries", 0) + 1         # `modes`; main and the merge bases hold
+            listed = [p if isinstance(p, str) else p["path"] for n in self.nodes for p in       # `base_records` only
+                      (f["path"] for f in n["files"]["nodes"])]
+            modes = getattr(self, "modes", None) or {}
+            based = getattr(self, "base_records", None) or ["goals/fingerprint-changes/README.md"]
+
+            def held(sha):
+                return based if sha == "main" or sha in self.bases.values() else listed
+            return {"repository": {alias: {"entries": [
+                {"name": p.rpartition("/")[2], "mode": modes.get((sha, p), 0o100644)}
+                for p in dict.fromkeys(held(sha) + [p for (s_, p) in modes if s_ == sha])
+                if p.rpartition("/")[0] == folder]} for alias, sha, folder in moded}}
         if "fragment PullFields" in query:         # `prbatch.PullReader`: the listed pull requests asked for
             self.pull_queries += 1
             if self.unreadable:
@@ -3053,6 +3067,10 @@ def finished_ws(tmp_path, ctx, job, status, gate_ok=True):
                    "reports" / f"{job.id}.md", branch=f"alice-1/PRREVIEW-{job.name}_r1", job_id=job.id)
     for d in (ws.scratch, ws.workdir, ws.report.parent):
         d.mkdir(parents=True, exist_ok=True)
+    if not (board_dir / ".git").exists():       # the board checkout is a repository of its own, wherever the test runs
+        subprocess.run(["git", "init", "-q", str(board_dir)], check=True)
+        subprocess.run(["git", "-C", str(board_dir), "-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-q",
+                        "--allow-empty", "-m", "board"], check=True)
     report = REPORT.format(h7=H1[:7], v=status, findings="" if status == "accepted" else FINDING)
     ws.report.write_text(report.replace("# Review of Foo", f"# Review of {job.name}"))
     lane = lane_for(job)
@@ -3262,8 +3280,9 @@ def test_the_brief_of_a_nested_roadmap_names_its_folder_module_and_sibling_folde
     assert "`TauCetiRoadmap/Foo/`, `TauCetiRoadmap/RepresentationTheory/LieGroups/`" in files
     assert "`TauCetiRoadmap/RepresentationTheory/` (the family's index)" in files
     assert values["OUTSIDE_CHECK"].endswith(
-        "-- . ':!TauCetiRoadmap/RepresentationTheory/CompactGroups' ':!TauCetiRoadmap/Foo' "
-        "':!TauCetiRoadmap/RepresentationTheory/LieGroups' ':(exclude,glob)TauCetiRoadmap/RepresentationTheory/*'")
+        "-- . ':(exclude,literal)TauCetiRoadmap/RepresentationTheory/CompactGroups' ':(exclude,literal)TauCetiRoadmap/Foo' "
+        "':(exclude,literal)TauCetiRoadmap/RepresentationTheory/LieGroups' "
+        "':(exclude,glob)TauCetiRoadmap/RepresentationTheory/*'")
     text = prompts.render("prreview", values)
     assert not re.search(r"__[A-Z][A-Z0-9_]*__", text) and "You review ONE roadmap folder" in text
     assert ("first line `# Review of CompactGroups (pull request #905 at abc1234)`, then this second line: "
@@ -3287,7 +3306,7 @@ def test_the_review_of_a_folder_beside_a_tags_only_one_takes_that_change_as_the_
     assert ("The pull request also changes `TauCetiRoadmap/Foo/README.md` in its section tags only (anchors "
             "`<a id=\"...\"></a>` added to its units): that change is the pull request's own, needs no review, and is "
             "no change outside the folder.") in files
-    assert "':!TauCetiRoadmap/Foo'" in values["OUTSIDE_CHECK"]
+    assert "':(exclude,literal)TauCetiRoadmap/Foo'" in values["OUTSIDE_CHECK"]
     seen = {}
 
     def run_gate(worktree, name, opts, base="", build_cmd=""):
@@ -3398,8 +3417,9 @@ def test_the_index_of_a_family_another_folder_is_nested_in_is_the_pull_requests_
             "other folders is nested in) are the pull request's own too") in values["FILES"]
     assert "(the family's index)" not in values["FILES"]                         # Foo itself is not nested
     assert values["OUTSIDE_CHECK"].endswith(
-        "-- . ':!TauCetiRoadmap/Foo' ':!TauCetiRoadmap/RepresentationTheory/CompactGroups' "
-        "':!TauCetiRoadmap/RepresentationTheory/LieGroups' ':(exclude,glob)TauCetiRoadmap/RepresentationTheory/*'")
+        "-- . ':(exclude,literal)TauCetiRoadmap/Foo' ':(exclude,literal)TauCetiRoadmap/RepresentationTheory/CompactGroups' "
+        "':(exclude,literal)TauCetiRoadmap/RepresentationTheory/LieGroups' "
+        "':(exclude,glob)TauCetiRoadmap/RepresentationTheory/*'")
 
 
 def test_a_nested_review_writes_its_folder_under_the_head_line_and_in_its_verdict(review_env, monkeypatch):
@@ -5650,7 +5670,7 @@ def test_the_outside_check_is_one_command_whatever_the_folders_are_named(dry_ctx
     ws = lane.prepare(job, dry_ctx)
     values = {**lane.common_values(job, dry_ctx, ws), **lane.values(job, dry_ctx, ws)}
     words = shlex.split(values["OUTSIDE_CHECK"])
-    assert f":!TauCetiRoadmap/{hostile}" in words and words[:2] == ["git", "-C"] and ";" not in words
+    assert f":(exclude,literal)TauCetiRoadmap/{hostile}" in words and words[:2] == ["git", "-C"] and ";" not in words
     cwd = tmp_path / "agent"
     cwd.mkdir()
     subprocess.run(["bash", "-c", values["OUTSIDE_CHECK"]], cwd=cwd, capture_output=True, text=True)

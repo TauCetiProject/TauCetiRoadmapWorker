@@ -155,7 +155,7 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    `__ELABORATE__` (`sorry` the only warning). A key definition with an evident plausible wrong
    variant and no Check is at most a format note suggesting one; the README's shape (the order of its sections, its headings, whether a layer ends with Examples and Dependencies) and the number of Checks a definition has are never a finding (at most a
    format note), and a roadmap in the older order, scope and supplier contracts near the top, is
-   not raised at all.
+   not raised at all.__FINGERPRINT_STEP__
 7. **Headline theorems and padding.** List the roadmap's headline theorems from the README. Are the
    headline theorems that are statable at the pins stated in `Suggested.lean`, and is each one that
    is not statable named in its module docstring? A statable headline that is absent, or one forced

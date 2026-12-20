@@ -33,6 +33,7 @@ from .base import (
     checkout_board_pr,
     citable_names,
     open_roadmap_prs,
+    own_record_files,
     rev_dir,
     sibling_checkouts,
 )
@@ -257,14 +258,27 @@ class RedTeamLane(Lane):
                       "missed (supplier names that do not match the siblings' current heads, padding in Suggested.lean "
                       "or a statable headline theorem it lacks, "
                       "locators the sample did not cover) as well as mathematical defects.")
+        record = ""
         if self.board_pr(job):
             outside = f"git -C {shlex.quote(str(ws.workdir))} diff --stat origin/main...HEAD"
         else:
-            outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat "
-                       f"{shlex.quote(f'origin/{ctx.cfg.project.branch}...HEAD')} -- . "
-                       f"{shlex.quote(f':!{ctx.cfg.roadmap.active_dir}/{job.name}')}")
+            # The pull request's own fingerprint-change record is no change outside the folder: the command
+            # leaves it out (each word quoted for a shell, each exclusion a literal pathspec) and the policy says
+            # so without its names, which are the pull request's.
+            base = f"origin/{ctx.cfg.project.branch}"
+            records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--raw", "-z", "-M",
+                                              f"{base}...HEAD", project=base))
+            outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat {shlex.quote(f'{base}...HEAD')} -- . "
+                       + " ".join(shlex.quote(spec) for spec in (
+                           f":(exclude,literal){ctx.cfg.roadmap.active_dir}/{job.name}",
+                           *(f":(exclude,literal){p}" for p in records))))
+            if records:
+                record = (", and its fingerprint-change record (" + ("one file" if len(records) == 1 else
+                                                                     f"{len(records)} files")
+                          + " under `goals/fingerprint-changes/`), which that command leaves out")
         return {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "PASS": f"{j.pass_} ({ctx.agent})",
-                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "FOLDER": str(ws.extra.get("folder", ""))}
+                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "OUTSIDE_RECORD": record,
+                "FOLDER": str(ws.extra.get("folder", ""))}
 
     def briefs(self, job: Job, ctx: Context, ws: Workspace, values: dict) -> list[tuple[str, str]]:
         runs = super().briefs(job, ctx, ws, values)
