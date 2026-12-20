@@ -2248,8 +2248,10 @@ def review_folders(entry: dict, active_dir: str, completed_dir: str, on_main: se
     `openroadmaps.inventory` entry and `on_main`, the folders holding a README.md on main
     (`openroadmaps.readme_folders`).
 
-    A roadmap folder is a folder under `active_dir`, at any depth, named like a roadmap (`NAME_RE`:
-    `references/` is not one), that holds a README.md at the head: one the pull request adds or
+    A roadmap folder is a folder under `active_dir`, at any depth, named like a roadmap in every
+    component of its path (`NAME_RE`: `references/` is not one, and no folder below a directory named
+    otherwise is: a pull request chooses its paths, and a folder's path goes into job names, briefs and
+    command lines), that holds a README.md at the head: one the pull request adds or
     changes, or one on main it does not remove (a README the pull request leaves alone is at its head
     as at its merge base). A folder with a roadmap folder below it is a family's index
     (`RepresentationTheory/`), not a roadmap. Each changed file belongs to the nearest roadmap folder
@@ -2269,7 +2271,7 @@ def review_folders(entry: dict, active_dir: str, completed_dir: str, on_main: se
         if path.endswith("/README.md"):
             folder = path[len(active):-len("/README.md")]
             (readmes.discard if change == "removed" else readmes.add)(folder)
-    roadmaps = {d for d in readmes if d and re.fullmatch(board.NAME_RE, d.rsplit("/", 1)[-1])}
+    roadmaps = {d for d in readmes if d and all(re.fullmatch(board.NAME_RE, part) for part in d.split("/"))}
     # a roadmap with sub-roadmaps below it is a family index (its README is a table of contents, not reviewed)
     # unless the configuration names it as a roadmap in its own right (`prreview.parent_roadmaps`)
     index = {d for d in roadmaps if any(other.startswith(d + "/") for other in roadmaps)} - set(parents)

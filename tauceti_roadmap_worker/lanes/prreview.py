@@ -71,6 +71,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -2033,8 +2034,11 @@ class PRReviewLane(Lane):
                       "folder's review covers them.")
         build = (cfg.gates.build.format(module=gates.build_targets(ws.workdir, active, own)) if cfg.gates.build
                  else "(no build configured)")
-        excluded = " ".join([f"':!{folder}'", *(f"':!{active}/{f}'" for f in others),
-                             *(f"':(exclude,glob){active}/{f}/*'" for f in (*family, *kin))])
+        # Each word of the command is quoted for a shell: the agent runs the line as it stands, and the folders
+        # are paths of the pull request.
+        excluded = " ".join(shlex.quote(spec) for spec in (
+            f":!{folder}", *(f":!{active}/{f}" for f in others),
+            *(f":(exclude,glob){active}/{f}/*" for f in (*family, *kin))))
         previous, changes = ws.extra.get("previous_report"), ws.extra.get("changes")
         mode = ws.extra.get("mode") or "full"
         # A review of the change reads the change since the merge base (MODE), not the one since a previous head.
@@ -2049,7 +2053,8 @@ class PRReviewLane(Lane):
                 "GATE": ctx.cli("gate", str(ws.workdir), job.name, *(("--folder", own) if own != job.name else ()),
                                 "--base", pr_base(ctx, ws), *gate_mode_args(cfg, self.gap_mode(job, ctx, ws))),
                 "GATE_REPORT": str(ws.scratch / GATE_REPORT), "PR_TEXT": str(ws.scratch / PULL_REQUEST_TEXT),
-                "OUTSIDE_CHECK": f"git -C {ws.workdir} diff --stat {pr_base(ctx, ws)}...HEAD -- . {excluded}",
+                "OUTSIDE_CHECK": (f"git -C {shlex.quote(str(ws.workdir))} diff --stat "
+                                  f"{shlex.quote(pr_base(ctx, ws) + '...HEAD')} -- . {excluded}"),
                 "PREVIOUS": f"`{previous}`" if previous else "none", "CHANGES": since,
                 "MODE": (mode_text(mode, job, cfg, ws.extra) + decisions_text(cfg, ws.extra.get("pr"))
                          + deferred_text(ws.extra.get("deferred") or [])),
