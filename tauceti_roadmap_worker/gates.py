@@ -1252,6 +1252,9 @@ class GateOptions:
     # on when that is not the gate's `base` (a repair diffs against the head it repaired).
     section_check: bool = True
     sections_base: str = ""
+    # The ref of the project branch (`origin/<branch>`): a file is the pull request's own fingerprint-change record
+    # only when that branch lacks it too (`own_records`); '' : not known, and no file is the own record.
+    project_base: str = ""
     # A ref of the trusted branch whose `.github/scripts/` runs the section check, for a tree whose own
     # scripts are not to be run (the head of a pull request under review, `sections.check_tree`); '' : the
     # tree's own copy (a tree the worker made from its own checkout).
@@ -1283,7 +1286,7 @@ class GateOptions:
                    merged=set(merged or ()),
                    statement_hygiene=cfg.prreview.statement_hygiene,
                    open_readmes=list(open_readmes or []) if g.require_depcheck else [], pull_request=pull_request,
-                   section_check=g.require_section_check,
+                   section_check=g.require_section_check, project_base=f"origin/{cfg.project.branch}",
                    supplier_gaps=getattr(cfg.roadmap, "supplier_gaps", "contract"))
 
 
@@ -1488,17 +1491,20 @@ def outside_folder(changed: list[str], folder: str, allow: list[str]) -> list[st
     return [p for p in changed if not p.startswith(prefix) and not any(re.search(a, p) for a in allow)]
 
 
-def own_records(root: Path, base: str, mb: str) -> set[str]:
+def own_records(root: Path, base: str, mb: str, project: str) -> set[str]:
     """The pull request's own fingerprint-change record files (`fprecords.own_records`) among what HEAD
     changes since `mb`: files under `goals/fingerprint-changes/` that neither `base`, the branch the
-    pull request merges into, nor HEAD's merge base with it has (for a repair, which diffs against the
-    head it repaired, `mb` is that head, and the record the pull request added before it is still its
-    own). Empty when git cannot say: each such file is then a change outside the folder, as any other
-    path is."""
+    pull request merges into, nor HEAD's merge base with it, nor `project`, the project branch, has (a
+    pull request stacked on another branch merges into a base that may lack a record main has; for a
+    repair, which diffs against the head it repaired, `mb` is that head, and the record the pull request
+    added before it is still its own). Empty when git cannot say, or `project` is not known: each such
+    file is then a change outside the folder, as any other path is."""
     from . import fprecords         # here: fprecords imports relayout, the intake and the lanes, which import this
+    if not project:
+        return set()
     try:
         since = _git(root, "merge-base", base, "HEAD").strip()
-        return fprecords.own_records(root, (base, since), "diff", "--raw", "-z", "-M", mb, "HEAD")
+        return fprecords.own_records(root, (base, since, project), "diff", "--raw", "-z", "-M", mb, "HEAD")
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return set()
 
@@ -1660,7 +1666,7 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
             changed = gitops.names(root, "diff", "--name-only", "--no-renames", mb, "HEAD")
             outside = outside_folder(changed, folder, opts.outside_folder_allow)
             if outside:                 # the pull request's own fingerprint-change record is none of them
-                record = own_records(root, opts.sections_base or base, mb)
+                record = own_records(root, opts.sections_base or base, mb, opts.project_base)
                 outside = [p for p in outside if p not in record]
             if adding:
                 at = _git(root, "merge-base", opts.addition_base, "HEAD").strip() if opts.addition_base else mb
@@ -1674,7 +1680,10 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
             r.add("outside-folder", [gitops.printable_name(p) for p in outside])
             for p in changed:
                 if not p.startswith(folder.rstrip("/") + "/") and (root / p).is_file():
-                    material += source_material_problems(gitops.printable_name(p), (root / p).read_bytes())
+                    # (the test reads the name as git stores it, its suffix included; the line says it printable)
+                    printed = gitops.printable_name(p)
+                    material += [printed + hit[len(p):] if hit.startswith(p) else hit
+                                 for hit in source_material_problems(p, (root / p).read_bytes())]
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         r.add("git", [str(exc)])
     r.add("source-material", material)

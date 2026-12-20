@@ -119,6 +119,7 @@ from .base import (
     pr_base,
     pr_head,
     pr_mode,
+    project_ref,
     read_pending,
     repair_line,
     repair_order_file,
@@ -1829,7 +1830,7 @@ class PRReviewLane(Lane):
                         odd_leans=len(folder_leans(folder, plain=False)))
         base = fetch_pr_base(ctx, ws)
         ws.extra["records"] = sorted(own_record_files(wt, base, recorded, "diff", "--raw", "-z", "-M",
-                                                      f"{base}...{recorded}"))
+                                                      f"{base}...{recorded}", project=project_ref(ctx)))
         # (the record's names are the pull request's: a file of the scratch folder, marked as data, holds them)
         (ws.scratch / OWN_RECORDS).write_text(own_records_document(ws.extra["records"]), encoding="utf-8")
         change = base_change(wt, base, f"{cfg.roadmap.active_dir}/{board.prreview_folder(job)}")
@@ -2535,7 +2536,8 @@ class PRReviewLane(Lane):
         record["folders"] = sorted(f for f in folders if any(p.startswith(f"{active}/{f}/") for p in changed))
         outside = [p for p in changed if not any(p.startswith(f"{active}/{f}/") for f in folders)]
         if outside:
-            mine = own_record_files(ws.workdir, pr_base(ctx, ws), new, "diff", "--raw", "-z", "-M", onto or head, new)
+            mine = own_record_files(ws.workdir, pr_base(ctx, ws), new, "diff", "--raw", "-z", "-M", onto or head, new,
+                                    project=project_ref(ctx))
             outside = [p for p in outside if p not in mine]
         if outside:
             record["outside"] = True
@@ -2770,7 +2772,8 @@ class PRReviewLane(Lane):
                            "--not", pr_base(ctx, ws), check=False)
         if any(path and not path.startswith(active) for path in own):
             record = own_record_files(wt, pr_base(ctx, ws), found, "log", "--format=", "--raw", "-z", "-M",
-                                      "--no-merges", f"{head}..{found}", "--not", pr_base(ctx, ws))
+                                      "--no-merges", f"{head}..{found}", "--not", pr_base(ctx, ws),
+                                      project=project_ref(ctx))
             own = [path for path in own if path not in record]
         if (gitops.git(wt, "merge-base", head, found, check=False).strip() != head
                 or any(path and (not path.startswith(active) or path.startswith(f"{active}{folder}/")) for path in own)):
@@ -2827,7 +2830,8 @@ class PRReviewLane(Lane):
             raise moved
         active, folder = cfg.roadmap.active_dir.strip("/") + "/", board.prreview_folder(job)
         changed = gitops.names(wt, "diff", "--name-only", "--no-renames", since, found, check=False)
-        record = (own_record_files(wt, pr_base(ctx, ws), found, "diff", "--raw", "-z", "-M", since, found)
+        record = (own_record_files(wt, pr_base(ctx, ws), found, "diff", "--raw", "-z", "-M", since, found,
+                                   project=project_ref(ctx))
                   if any(not path.startswith(active) for path in changed) else set())
         if not changed or any((not path.startswith(active) and path not in record)
                               or path.startswith(f"{active}{folder}/") for path in changed):

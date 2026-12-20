@@ -127,7 +127,7 @@ def gate_repo(tmp_path, branch: dict, main_after: dict | None = None) -> Path:
 
 
 def outside(root: Path) -> list[str]:
-    result = gates.run_gate(root, "Clocks", gates.GateOptions(), base="main")
+    result = gates.run_gate(root, "Clocks", gates.GateOptions(project_base="main"), base="main")
     assert "git" not in result.details, result.details
     return result.details.get("outside-folder", [])
 
@@ -164,11 +164,11 @@ def test_a_repairs_gate_takes_the_record_its_pull_request_added_before_as_its_ow
     reviewed_head = git(root, "rev-parse", "HEAD").strip()
     commit(root, {OWN: RECORD_TEXT + 'note = "refreshed"\n', LANDED: LANDED_TEXT + "# edited\n",
                   "TauCetiRoadmap/Clocks/README.md": "# Roadmap: clocks\n\nrepaired\n"}, "a repair")
-    opts = dataclasses.replace(gates.GateOptions(), sections_base="main")
+    opts = dataclasses.replace(gates.GateOptions(), sections_base="main", project_base="main")
     result = gates.run_gate(root, "Clocks", opts, base=reviewed_head)
     assert result.details.get("outside-folder") == [LANDED]
     # A caller that names no other base: the head it diffs against has the record, which then counts outside.
-    result = gates.run_gate(root, "Clocks", gates.GateOptions(), base=reviewed_head)
+    result = gates.run_gate(root, "Clocks", gates.GateOptions(project_base="main"), base=reviewed_head)
     assert result.details.get("outside-folder") == [OWN, LANDED]
 
 
@@ -179,7 +179,7 @@ def test_the_lanes_read_the_own_record_of_a_span_against_the_base_and_take_none_
     edited = commit(root, {OWN: RECORD_TEXT + 'note = "x"\n', "TauCetiRoadmap/Clocks/README.md": "# Clocks\n"}, "edit")
 
     def own(*listing, tip=edited):
-        return lane_base.own_record_files(root, "main", tip, *listing)
+        return lane_base.own_record_files(root, "main", tip, *listing, project="main")
     assert own("diff", "--raw", "-z", "-M", "main...HEAD") == {OWN}
     assert own("diff", "--raw", "-z", "-M", added, edited) == {OWN}             # edited after it was added
     assert own("log", "--format=", "--raw", "-z", "-M", "--no-merges", f"{added}..{edited}", "--not", "main") == {OWN}
@@ -191,7 +191,10 @@ def test_the_lanes_read_the_own_record_of_a_span_against_the_base_and_take_none_
     merged = git(root, "rev-parse", "HEAD").strip()
     assert own("diff", "--raw", "-z", "-M", edited, merged, tip=merged) == set()
     assert own("diff", "--raw", "-z", "-M", "no-such-commit", merged, tip=merged) == set()
-    assert lane_base.own_record_files(root, "no-such-branch", merged, "diff", "--raw", "-z", "main...HEAD") == set()
+    assert lane_base.own_record_files(root, "no-such-branch", merged, "diff", "--raw", "-z", "main...HEAD",
+                                      project="main") == set()
+    assert lane_base.own_record_files(root, "main", merged, "diff", "--raw", "-z", "main...HEAD",
+                                      project="no-such-branch") == set()            # the project branch unread
 
 
 # --- the reviewer's outside check -----------------------------------------------------------------------------
@@ -336,7 +339,7 @@ RECORD_ADDED = {"filename": FOO_RECORD, "status": "added", "additions": 6, "dele
 
 
 def lines_between(*files, base=None, number=7):
-    ctx = SimpleNamespace(gh=CompareGH(list(files), base=base))
+    ctx = SimpleNamespace(gh=CompareGH(list(files), base=base), cfg=example_config())
     return intake.folder_change_lines(ctx, "example-org/roadmaps", "a" * 40, "b" * 40, ["Foo"], "TauCetiRoadmap",
                                       number)
 

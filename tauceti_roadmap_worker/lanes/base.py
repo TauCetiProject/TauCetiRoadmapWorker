@@ -640,6 +640,11 @@ def pr_base(ctx: Context, ws: Workspace) -> str:
     return f"origin/{ws.extra.get('base_ref') or ctx.cfg.project.branch}"
 
 
+def project_ref(ctx: Context) -> str:
+    """The project branch as the lanes' checkouts hold it (`origin/<branch>`), which every round syncs."""
+    return f"origin/{ctx.cfg.project.branch}"
+
+
 def fetch_pr_base(ctx: Context, ws: Workspace) -> str:
     """`pr_base`, with a base other than the project branch (which every round syncs) fetched afresh
     into the worktree's repository first: a stale copy would put the parent's newer commits in the
@@ -650,18 +655,22 @@ def fetch_pr_base(ctx: Context, ws: Workspace) -> str:
     return f"origin/{ref}"
 
 
-def own_record_files(wt: Path, base: str, tip: str, *listing: str) -> set[str]:
+def own_record_files(wt: Path, base: str, tip: str, *listing: str, project: str) -> set[str]:
     """The pull request's own fingerprint-change record files (`fprecords.own_records`) among the paths
     that `git <listing>` (`--raw -z -M`) prints in the worktree `wt`: regular files under a name the check
     takes directly in `goals/fingerprint-changes/` that neither `base`, the branch the pull request merges
-    into, nor its merge base with `tip` has. Empty when git cannot say: every such file then counts as a
-    change outside the roadmaps, as any other path does."""
+    into, nor its merge base with `tip`, nor `project`, the project branch's ref, has (a pull request
+    stacked on another branch merges into a base that may lack a record main has). Empty when git cannot
+    say, or `project` cannot be read: every such file then counts as a change outside the roadmaps, as any
+    other path does."""
     from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+    if not project:
+        return set()
     try:
         mb = gitops.git(wt, "merge-base", base, tip).strip()
         if not mb:
             return set()
-        return fprecords.own_records(wt, (base, mb), *listing)
+        return fprecords.own_records(wt, (base, mb, project), *listing)
     except (gitops.GitError, RuntimeError, OSError, subprocess.SubprocessError):
         return set()
 

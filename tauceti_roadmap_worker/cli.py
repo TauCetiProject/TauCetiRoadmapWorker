@@ -803,11 +803,12 @@ def fingerprints_cmd(args) -> int:
                                     out=lambda line: print(line, flush=True))
         return fprecords.report(ctx, args.pr, as_json=args.json, out=lambda line: print(line, flush=True))
     except (gitops.GitError, GHError) as exc:
-        print(f"fingerprints: {(str(exc).splitlines() or [type(exc).__name__])[0][:300]}", file=sys.stderr)
+        print(fprecords.printable(f"fingerprints: {(str(exc).splitlines() or [type(exc).__name__])[0][:300]}"),
+              file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - a failure of the command is status 2, never a finding's 1
-        print(f"fingerprints: the command failed: {type(exc).__name__}: "
-              f"{(str(exc).splitlines() or [''])[0][:300]}", file=sys.stderr)
+        print(fprecords.printable(f"fingerprints: the command failed: {type(exc).__name__}: "
+                                  f"{(str(exc).splitlines() or [''])[0][:300]}"), file=sys.stderr)
         return 2
 
 

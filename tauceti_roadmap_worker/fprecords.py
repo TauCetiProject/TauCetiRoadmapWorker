@@ -794,6 +794,12 @@ class Inspection:
                 "transitions": [t.to_dict() for t in self.transitions]}
 
 
+class TreeProblem(Exception):
+    """A run of the listing (`listing`) whose output the pull request's tree keeps from being read: lines a name
+    of the tree shapes (`FingerprintCheck.forged`), or the check's own error on the tree. The pull request's to
+    mend, as in the first runs (`Inspection.blocked`), never a failure of the check."""
+
+
 def listing(tree: MergedTree, files: dict[str, str | None], first: FingerprintCheck
             ) -> tuple[dict[tuple, Transition], str, list[str]]:
     """Every transition `first` (a run with `files` in place of what the merge holds there: the pull
@@ -802,7 +808,8 @@ def listing(tree: MergedTree, files: dict[str, str | None], first: FingerprintCh
     a roadmap: while it hides some, it runs again with those listed so far classified by a scratch record
     of the throwaway tree (`LISTING_NAME`, written inside the tree as every record is, `MergedTree.run`),
     which lists the next ten. Nothing that scratch record says is read as a classification. The
-    transitions listed must number what the check counts, in all and roadmap by roadmap."""
+    transitions listed must number what the check counts, in all and roadmap by roadmap. TreeProblem when a
+    later run's output is the tree's to mend."""
     found = {t.transition: t for t in first.transitions}
     hidden, runs, partial = dict(first.hidden), 1, []
     name = next(f"{RECORDS}/{n}{LISTING_NAME}" for n in ("", *range(2, 100))
@@ -814,6 +821,9 @@ def listing(tree: MergedTree, files: dict[str, str | None], first: FingerprintCh
         scratch = [{"key": k, "from_fp": a, "to_fp": b, "fp_rule": rule, "kind": "editorial"} for k, a, b in found]
         more = tree.run({**files, name: render(scratch, [])})
         runs += 1
+        if more.forged or more.error:
+            raise TreeProblem(forged_text(more) if more.forged
+                              else f"the check stops with an error of its own: {shown(more.error, 200)}")
         if not more.completed or more.early or more.problems:
             why = more.failure or more.error or "; ".join(more.problems[:2])
             return found, f"the check failed while it listed the transitions: {why}", []
@@ -938,9 +948,12 @@ def confirm(tree: MergedTree, insp: Inspection, files: dict[str, str | None], ki
     first = first if first is not None else tree.run(files)
     if not first.completed or first.early or first.problems or first.incomplete:
         return ("the check, with that record in place, "
-                + (first.failure or first.error or "; ".join([*first.problems, *first.incomplete][:2])
-                   or "stops at problems with it"))
-    found, why, partial = listing(tree, files, first)
+                + (first.failure or first.error or (forged_text(first) if first.forged else "")
+                   or "; ".join([*first.problems, *first.incomplete][:2]) or "stops at problems with it"))
+    try:
+        found, why, partial = listing(tree, files, first)
+    except TreeProblem as exc:
+        return f"the check, with that record in place: {exc}"
     if why or partial:
         return f"the check, with that record in place: {why or partial[0]}"
     left, wanted = set(found), {t.transition for t in insp.transitions} - set(kinds)
@@ -1017,7 +1030,11 @@ def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
         out.blocked = ("with the pull request's own record files set aside the check still stops at problems with the "
                        "record files (" + "; ".join(opened.problems[:3]) + "): no transition can be listed")
         return out
-    found, why, partial = listing(tree, clear, opened)
+    try:
+        found, why, partial = listing(tree, clear, opened)
+    except TreeProblem as exc:
+        out.blocked = str(exc)
+        return out
     if why:
         out.failure = f"the transitions could not all be listed: {why}"
         return out
@@ -1928,6 +1945,8 @@ def write_template(ctx, number: int, path: Path, out=print) -> int:
         for line in report_lines(number, insp):
             out(line)
         return 2 if insp.failure or insp.unavailable else 1
+    for note in insp.notes:
+        out(f"note: {note}")
     if insp.incomplete:
         out(f"#{number}: no template: the check's output was not read in full ({insp.incomplete[0]})")
         return 1
@@ -1985,12 +2004,12 @@ def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds fi
             return 2 if insp.failure or insp.unavailable else 1
         errors = kinds_errors(kinds, insp.transitions, kinds_name)
         if errors:
-            for line in errors:
+            for line in [*(f"note: {n}" for n in insp.notes), *errors]:
                 out(line)
             return 2
         rec = build(tree, insp, kinds, note=note, roadmap_entries=roadmap_entries, partial=partial)
     if rec.errors:
-        for line in rec.errors:
+        for line in [*(f"note: {n}" for n in insp.notes), *rec.errors]:
             out(line)
         return 2
     for line in [*(f"note: {n}" for n in insp.notes), *record_lines(number, rec, insp.head)]:

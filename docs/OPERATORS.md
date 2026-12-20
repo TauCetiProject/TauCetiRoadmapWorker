@@ -1381,8 +1381,10 @@ strengthened"`), and never marks a change `editorial` to make the check pass.
 The pull request's own record file is no change outside its roadmap folders: a regular file (git mode
 100644 or 100755: not a link, not a submodule) directly under `goals/fingerprint-changes/`, under a name
 the check takes (`NAME.toml`, NAME of letters, digits, `.`, `_` and `-`), that the pull request adds, one
-that neither the branch it merges into nor its merge base with it has (`fprecords.is_record_path`,
-`own_records_in`, read from git's NUL-separated `--raw` listing). The push gate does not count it under
+that neither the branch it merges into, nor its merge base with it, nor the project branch has (a pull
+request stacked on another branch merges into a base that may lack a record main has;
+`fprecords.is_record_path`, `own_records_in`, read from git's NUL-separated `--raw` listing; where the
+project branch cannot be read, no file is the own record). The push gate does not count it under
 `outside-folder`, so no `[gates] outside_folder_allow` entry is needed for it; the review's brief says
 that the pull request adds such a file, names it only in a data file of the job's scratch folder
 (`own-records.md`), and its outside check leaves it out, as does the red team's policy step (each such
@@ -1399,18 +1401,19 @@ would not take, the path a rename removes (every listing of the worker names bot
 any other path beside the record, in the same commit or not. Where the worker reads GitHub's listing of
 the files between two heads instead of git (carried acceptance, the tags-only rule), a record file counts
 as the pull request's own only on positive evidence: the listing gives it as added, GitHub's tree gives it
-as a regular file at the later head, and the folder's entries GitHub gives show that the base branch (for
-carried acceptance, the branch the pull request merges into, read from the pull request, and the merge
-base of the later head with it; for the tags-only rule, whose listing is against the merge base, the
-project branch) has no file of that name (`intake.regular_records`, `prbatch.folder_entries`). A listing
-alone cannot tell a record the pull request adds from one main has, merged into the branch and edited in
-the same span: without that evidence (a read that fails, a pull request whose base cannot be read) the
-file counts outside. One an earlier head already had and a later commit edits counts outside there too,
-and a comparison that lists 300 files (the most GitHub lists) carries nothing; that costs a review, never
-an acceptance a change outside earned. The kinds are read by a reviewer only when the record is there
-while a review runs (below): a record added or rewritten afterwards, in a push that changes no roadmap
-folder, keeps the acceptance by the rules above, and a repair or fix agent may add, edit or remove it too;
-such a record is read by the content repository's check alone until a later review of the folder.
+as a regular file at the later head, and the folder's entries GitHub gives show that the base branches
+have no file of that name (for carried acceptance, the branch the pull request merges into, read from the
+pull request, the merge base of the later head with it, and the project branch; for the tags-only rule,
+whose listing is against the merge base, the project branch) (`intake.regular_records`,
+`prbatch.folder_entries`). A listing alone cannot tell a record the pull request adds from one main has,
+merged into the branch and edited in the same span: without that evidence (a read that fails, a pull
+request whose base cannot be read) the file counts outside. One an earlier head already had and a later
+commit edits counts outside there too, and a comparison that lists 300 files (the most GitHub lists)
+carries nothing; that costs a review, never an acceptance a change outside earned. The kinds are read by a
+reviewer only when the record is there while a review runs (below): a record added or rewritten
+afterwards, in a push that changes no roadmap folder, keeps the acceptance by the rules above, and a
+repair or fix agent may add, edit or remove it too; such a record is read by the content repository's
+check alone until a later review of the folder.
 
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
 the check, the project branch's copy, on the merge of the head it reviews with the pull request's base

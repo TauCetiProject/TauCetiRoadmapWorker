@@ -7,6 +7,7 @@ the command's push, each shown to stop what it is there to stop. Every repositor
 
 import json
 import os
+import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -14,8 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import fprecords, gates, gitops, prompts
+from tauceti_roadmap_worker import fprecords, gates, gitops, intake, prompts
 from tauceti_roadmap_worker.board import new_job
+from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.lanes import lane_for
 from tauceti_roadmap_worker.lanes import base as lane_base
 from tauceti_roadmap_worker.lanes import prreview as lane_prreview
@@ -384,7 +386,8 @@ def test_b7_a_link_or_a_submodule_at_a_records_place_is_a_change_outside(tmp_pat
     git(root, "update-index", "--add", "--cacheinfo", f"160000,{git(root, 'rev-parse', 'main')},{sub}")
     git(root, "commit", "-q", "-m", "a link and a submodule at records' places")
     assert outside(root) == [link, sub]
-    assert lane_base.own_record_files(root, "main", "HEAD", "diff", "--raw", "-z", "-M", "main...HEAD") == set()
+    assert lane_base.own_record_files(root, "main", "HEAD", "diff", "--raw", "-z", "-M", "main...HEAD",
+                                      project="main") == set()
 
 
 @needs_git
@@ -538,6 +541,18 @@ def test_links_removed_before_the_check_are_said_by_every_form(tmp_path, fake, m
     _step, ws = step_of(tmp_path / "lane", root, head)
     assert ("Note: links of the pull request's tree that leave it were removed before the check ran: "
             "'TauCetiRoadmap/Alpha/Host.md'.") in (ws.scratch / lane_prreview.FINGERPRINTS).read_text()
+    note = ("note: links of the pull request's tree that leave it were removed before the check ran: "
+            "'TauCetiRoadmap/Alpha/Host.md'")
+    for run in (lambda out: fprecords.write_template(ctx, 7, tmp_path / "t.toml", out=out),     # written
+                lambda out: fprecords.record(ctx, 7, entry(change("Alpha.7", 7), "editorial"), out=out),  # exit 2
+                lambda out: fprecords.record(ctx, 7, bulk_kind("Alpha", changes("Alpha", 3), "editorial"),
+                                             out=out)):                                         # exit 2
+        lines = []
+        run(lines.append)
+        assert note in lines, lines
+    fake([])                                                    # nothing unclassified: no template written
+    lines = []
+    assert fprecords.write_template(ctx, 7, tmp_path / "t2.toml", out=lines.append) == 0 and note in lines
 
 
 # --- GitHub's listings: modes, renames, and as many files as a comparison lists ------------------------------------
@@ -899,3 +914,162 @@ def test_c10_a_roadmap_entry_refused_beside_the_records_section_entries_says_wha
                              "change of the roadmap one")
     assert fprecords.record(ctx, 7, entry(cs[0], "editorial") + bulk_kind("Alpha", cs[1:], "editorial"),
                             out=[].append) == 0
+
+
+# --- a pull request stacked on another branch: the project branch must lack the record too -------------------------
+
+class GitGH:
+    """GitHub over the local repository `root`: `pulls/N` (its base branch from `pulls`), `compare/A...B` (the merge
+    base, and the three-dot listing as GitHub's comparison gives it) and the folder listing
+    `object(expression: "<rev>:<folder>") { ... on Tree { entries { name mode } } }` (`git ls-tree`; null when the
+    revision or the folder is missing)."""
+
+    STATUS = {"A": "added", "M": "modified", "D": "removed", "R": "renamed", "C": "copied", "T": "changed"}
+
+    def __init__(self, root, pulls):
+        self.root, self.pulls = root, pulls
+
+    def api(self, path, paginate=False):
+        if m := re.fullmatch(r"repos/[^/]+/[^/]+/pulls/(\d+)", path):
+            if int(m[1]) not in self.pulls:
+                raise GHError(f"GET {path}: 404")
+            return {"number": int(m[1]), "base": {"ref": self.pulls[int(m[1])]}}
+        if m := re.fullmatch(r"repos/[^/]+/[^/]+/compare/(.+?)\.\.\.(.+)", path):
+            base = git(self.root, "merge-base", m[1], m[2])
+            listed = subprocess.run(["git", "-C", str(self.root), "diff", "--name-status", "-z", "-M", base, m[2]],
+                                    capture_output=True, text=True, check=True).stdout.split("\0")
+            files, at = [], 0
+            while at < len(listed) and listed[at]:
+                status = listed[at][:1]
+                if status in "RC":
+                    files.append({"filename": listed[at + 2], "previous_filename": listed[at + 1],
+                                  "status": self.STATUS[status], "additions": 1, "deletions": 1})
+                    at += 3
+                else:
+                    files.append({"filename": listed[at + 1], "status": self.STATUS[status], "additions": 1,
+                                  "deletions": 0})
+                    at += 2
+            return {"merge_base_commit": {"sha": base}, "files": files}
+        raise GHError(f"GET {path}: 404")
+
+    def graphql(self, query, **variables):
+        out = {}
+        for alias, quoted in re.findall(r'(m\d+): object\(expression: ("(?:[^"\\]|\\.)*")\)', query):
+            where, _colon, folder = json.loads(quoted).partition(":")
+            done = subprocess.run(["git", "-C", str(self.root), "ls-tree", "-z", f"{where}:{folder}"],
+                                  capture_output=True, text=True)
+            out[alias] = None if done.returncode else {"entries": [
+                {"name": item.partition("\t")[2], "mode": int(item.split()[0], 8)}
+                for item in done.stdout.split("\0") if item]}
+        return {"repository": out}
+
+
+STACK_ENTRY = entry(change("Foo.1", 1), "strengthened")
+
+
+def stacked_repo(tmp_path, merge_main: bool):
+    """main with Foo and the records folder; `parent` left main there; the pull request's branch `pr` (H0 accepted)
+    merges into `parent`. Then another pull request lands on main with `LANDED` (`strengthened`), and H1 either
+    merges main and changes that record to `editorial` in the same commit, or (no merge) adds a file at its path with
+    the kind changed. (root, H0, H1)."""
+    root = tmp_path / "content"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    commit_files(root, {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n", fprecords.FOLDER_README: "x\n",
+                        "TauCetiRoadmap/Foo/Suggested.lean": "import Mathlib\n"}, "main")
+    git(root, "branch", "parent", "main")
+    git(root, "checkout", "-q", "-b", "pr", "parent")
+    h0 = commit_files(root, {"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n\n## 2. Two\n"}, "accepted")
+    git(root, "checkout", "-q", "main")
+    commit_files(root, {LANDED: STACK_ENTRY, **({"TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One, more\n"}
+                                                if merge_main else {})}, "another pull request lands, with its record")
+    git(root, "checkout", "-q", "pr")
+    if merge_main:
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q",
+                        "--no-commit", "main"], capture_output=True, text=True)
+        (root / LANDED).write_text(STACK_ENTRY.replace("strengthened", "editorial"))
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "merge main, and edit the record main has")
+        return root, h0, git(root, "rev-parse", "HEAD")
+    h1 = commit_files(root, {LANDED: STACK_ENTRY.replace("strengthened", "editorial"),
+                             "TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n\n## 2. Two, more\n"},
+                      "a file at the path of main's record")
+    return root, h0, h1
+
+
+def stacked_lines(root, h0, h1, base="parent"):
+    ctx = SimpleNamespace(gh=GitGH(root, {7: base}), cfg=example_config())
+    return intake.folder_change_lines(ctx, "example-org/roadmaps", h0, h1, ["Foo"], "TauCetiRoadmap", 7)
+
+
+@needs_git
+@pytest.mark.parametrize("merge_main", [True, False], ids=["merges-main", "no-merge"])
+def test_d1_a_stacked_pull_request_takes_no_record_main_has_for_its_own(tmp_path, merge_main):
+    """The review's scenarios 1 (the branch merges main and edits the record that came with it) and 1c (no merge: a
+    file added at the path of main's record, its kind changed). `parent` and the merge base lack the file; main has
+    it, so it is a change outside, and nothing is carried, as for a pull request into main."""
+    root, h0, h1 = stacked_repo(tmp_path, merge_main)
+    assert stacked_lines(root, h0, h1) is None
+    assert stacked_lines(root, h0, h1, base="main") is None
+    # control: a record neither the base, the merge base nor main has is still the pull request's own
+    h2 = commit_files(root, {f"{RECORDS}/Foo-22222222.toml": STACK_ENTRY.replace("Foo.1", "Foo.2"),
+                             "TauCetiRoadmap/Foo/README.md": "# Roadmap: foo\n\n## 1. One\n\n## 2. Two, again\n"}, "own")
+    assert stacked_lines(root, h1, h2) == 1                          # its lines do not count; the README's do
+
+
+@needs_git
+def test_d1_gits_listings_of_a_stacked_pull_request_take_no_record_main_has(tmp_path):
+    """The review's scenario 1b: the push gate's and the lanes' reading of the same stacked pull request."""
+    root, _h0, _h1 = stacked_repo(tmp_path, merge_main=True)
+    mb = git(root, "merge-base", "parent", "HEAD")
+    assert gates.own_records(root, "parent", mb, "main") == set()
+    assert gates.own_records(root, "parent", mb, "") == set()                   # no project branch: no own record
+    assert lane_base.own_record_files(root, "parent", "HEAD", "diff", "--raw", "-z", "-M", "parent...HEAD",
+                                      project="main") == set()
+    result = gates.run_gate(root, "Foo", gates.GateOptions(project_base="main"), base="parent")
+    assert LANDED in result.details.get("outside-folder", []), result.details
+
+
+@needs_git
+@pytest.mark.parametrize("name", [b"big.txt", b"big\x07.txt", b"caf\xe9.txt", "big\u2028.txt".encode(), b"paper\x07.pdf"])
+def test_d2_the_source_material_check_reads_the_name_git_stores(tmp_path, name):
+    """A text of 40 KB, or a PDF by its name, outside the folder: the check of source material tests the name's
+    suffix as git stores it, and its line gives the name printable."""
+    root = gate_repo(tmp_path, {})
+    path = os.fsencode(str(root)) + b"/notes/" + name
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(b"x" * 40_000 + b"\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "a large text outside the folder")
+    result = gates.run_gate(root, "Clocks", gates.GateOptions(project_base="main"), base="main")
+    shown = gitops.printable_name("notes/" + os.fsdecode(name))
+    assert result.counts["source-material"] == 1 and result.details["source-material"][0].startswith(f"{shown}: ")
+    (tmp_path / "gate.md").write_text(lane_prreview.gate_document(result, "c" * 40), encoding="utf-8")
+
+
+@needs_git
+def test_d3_an_output_the_tree_shapes_in_a_later_listing_run_is_the_pull_requests_to_mend(tmp_path, fake, monkeypatch):  # noqa: F811
+    """Twelve changes of Alpha; the check lists ten a run, so the forging line of the twelfth comes in the second
+    run only: exit 1 with the reason, and the review's 'tree keeps the check from reading it' phrase."""
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 11) + [change("Alpha.12", 12, file=f"TauCetiRoadmap/{FORGING_FOLDER}/README.md")])
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1
+    [said] = [x for x in lines if x.startswith("transitions not listed: ")]
+    assert "a name of the pull request's tree shapes its lines, which are not read" in said
+    step, _ws = step_of(tmp_path / "lane", root, head)
+    assert step == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["blocked"])
+
+
+def test_d4_the_commands_error_line_is_printable(monkeypatch, capsys):
+    from tauceti_roadmap_worker import cli
+    from tauceti_roadmap_worker.paths import HERE
+    monkeypatch.setattr(cli, "_bot_context", lambda args, cfg, dry: SimpleNamespace(cfg=cfg))
+
+    def odd(ctx, number, **kw):
+        raise ValueError("a value \x1b]0;TITLE\x07 of the tree")
+    monkeypatch.setattr(fprecords, "open_tree", odd)
+    assert cli.main(["--conf", str(HERE / "tauceti-roadmap.toml.example"), "fingerprints", "--pr", "7"]) == 2
+    assert capsys.readouterr().err == "fingerprints: the command failed: ValueError: a value \\x1b]0;TITLE\\x07 of the tree\n"

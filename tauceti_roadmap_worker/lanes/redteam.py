@@ -267,7 +267,7 @@ class RedTeamLane(Lane):
             # so without its names, which are the pull request's.
             base = f"origin/{ctx.cfg.project.branch}"
             records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--raw", "-z", "-M",
-                                              f"{base}...HEAD"))
+                                              f"{base}...HEAD", project=base))
             outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat {shlex.quote(f'{base}...HEAD')} -- . "
                        + " ".join(shlex.quote(spec) for spec in (
                            f":(exclude,literal){ctx.cfg.roadmap.active_dir}/{job.name}",

@@ -2736,10 +2736,12 @@ def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir:
     most (what lies past them is not known), or a file outside them changed, under its path or the old
     path of a rename (then nothing is carried). The pull request's own fingerprint-change record is no
     such file, and its lines do not count: a file listed as added between the two at a record's place
-    (`own_record_listed`), a regular file at `new`, that the branch pull request #`number` merges into and
-    the merge base of `new` with it are both shown to lack (`regular_records`). The comparison alone
-    cannot tell it from a record file the base has, merged into the branch and edited in the same span;
-    without that evidence (an unknown pull request, a read that fails) it is a change outside."""
+    (`own_record_listed`), a regular file at `new`, that the branch pull request #`number` merges into,
+    the merge base of `new` with it and the project branch (`[project] branch`: a pull request stacked on
+    another branch merges into a base that may lack a record main has) are all shown to lack
+    (`regular_records`). The comparison alone cannot tell it from a record file a base has, merged into
+    the branch and edited in the same span; without that evidence (an unknown pull request or project
+    branch, a read that fails) it is a change outside."""
     try:
         compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}") or {}
     except GHError:
@@ -2751,11 +2753,12 @@ def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir:
     records = [str(f.get("filename") or "") for f in files if own_record_listed(
         str(f.get("filename") or ""), str(f.get("status") or ""), str(f.get("previous_filename") or ""))]
     regular: set[str] = set()
-    if records and (base := pull_base(ctx, repo, number)):
+    project = getattr(getattr(getattr(ctx, "cfg", None), "project", None), "branch", "")
+    if records and project and (base := pull_base(ctx, repo, number)):
         merge_base = prbatch.merge_bases(ctx.gh, repo, base, [new]).get(new, "")
-        if merge_base:
-            regular = {path for _sha, path in regular_records(ctx, repo, [(new, p) for p in records],
-                                                                bases=(base, merge_base))}
+        if merge_base:          # (the project branch too: a stacked pull request's base may lack a record main has)
+            bases = tuple(dict.fromkeys((base, merge_base, project)))
+            regular = {path for _sha, path in regular_records(ctx, repo, [(new, p) for p in records], bases=bases)}
     total = 0
     for f in files:
         path, before = str(f.get("filename") or ""), str(f.get("previous_filename") or "")
