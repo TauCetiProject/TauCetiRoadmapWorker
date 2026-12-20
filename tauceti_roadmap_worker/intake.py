@@ -2315,7 +2315,10 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
     Only a pull request every changed file of which lies inside a roadmap folder of its plan can have
     one (`review_plan`; a chore's plan is left alone): what else a pull request changes (a family's
     index, a file under the completed directory, a repository file, a folder's `metadata.toml` outside
-    the plan) is read by the reviews of its folders, so none of them is exempted then. A candidate is a
+    the plan) is read by the reviews of its folders, so none of them is exempted then. The pull
+    request's own fingerprint-change record, which it adds (`own_record_listed`), is not such a file:
+    of a folder changed in its section tags alone it can classify only what those anchors changed,
+    and the content repository's check reads it against the change. A candidate is a
     folder whose one listed change is its README.md, modified, and whose README at the head carries a
     tag: one GraphQL read of those READMEs (`prbatch.blob_texts`, kept in the object cache by commit),
     then, for those with a tag, the merge base (`prbatch.merge_bases`, one REST comparison per head,
@@ -2332,7 +2335,9 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
         if why or not folders or not heads[number]:
             continue
         prefixes = [f"{active}/{folder}/" for folder in folders]
-        paths = [str(x) for f in entry.get("files") or [] for x in (f.get("path"), f.get("previous")) if x]
+        files = [f for f in entry.get("files") or [] if not own_record_listed(
+            str(f.get("path") or ""), str(f.get("change") or ""), str(f.get("previous") or ""))]
+        paths = [str(x) for f in files for x in (f.get("path"), f.get("previous")) if x]
         if not paths or not all(any(path.startswith(prefix) for prefix in prefixes) for path in paths):
             continue                     # it changes something outside its planned folders
         for folder, prefix in zip(folders, prefixes):
@@ -2663,10 +2668,28 @@ def carried_from(comments: list[dict], head: str) -> str:
     return ""
 
 
+def own_record_listed(path: str, change: str, previous: str = "") -> bool:
+    """Whether a file GitHub lists as changed (`path`, how: `change`, the REST listing's `status` or the
+    inventory's `change`, and the old path of a rename, `previous`) is the pull request's own
+    fingerprint-change record: one it adds at a record file's place (`fprecords.record_path`), not by a
+    rename or a copy. GitHub's listing says how the file changed between two commits, not what the base
+    branch has (`fprecords.is_record_path` asks that): a file listed as added is one the earlier commit
+    lacks. An edit, a removal or a rename of a record file the base has is listed as such, and counts
+    outside the roadmaps. Such a file is listed as added only when a merge of the base branch into the
+    pull request's branch brings it, as the base has it (no change of the pull request against its
+    base), or when the pull request adds a file under a name the base has taken since the branch left
+    it, which GitHub's merge of the two refuses as a conflict unless both texts are one. A record file
+    the pull request edits or removes after an earlier commit added it is listed as edited or removed,
+    and counts outside the roadmaps too: no read here can tell it from one the base has."""
+    from . import fprecords         # here: fprecords imports relayout, which imports this module
+    return change == "added" and not previous and fprecords.record_path(path)
+
+
 def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir: str) -> int | None:
     """Insertions plus deletions between `old` and `new` inside the roadmap folders `folders` (names
     under `active_dir`); None when the comparison cannot be read or a file outside them changed (then
-    nothing is carried)."""
+    nothing is carried). The pull request's own fingerprint-change record, added between the two
+    (`own_record_listed`), is no such file, and its lines do not count."""
     try:
         compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}") or {}
     except GHError:
@@ -2676,6 +2699,8 @@ def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir:
     for f in compared.get("files") or []:
         path = str(f.get("filename") or "")
         if not any(path.startswith(prefix) for prefix in prefixes):
+            if own_record_listed(path, str(f.get("status") or ""), str(f.get("previous_filename") or "")):
+                continue
             return None
         total += int(f.get("additions") or 0) + int(f.get("deletions") or 0)
     return total

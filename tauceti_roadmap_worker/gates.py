@@ -1487,6 +1487,22 @@ def outside_folder(changed: list[str], folder: str, allow: list[str]) -> list[st
     return [p for p in changed if not p.startswith(prefix) and not any(re.search(a, p) for a in allow)]
 
 
+def own_records(root: Path, base: str, mb: str) -> set[str]:
+    """The pull request's own fingerprint-change record files (`fprecords.own_records`) among what HEAD
+    changes since `mb`: files under `goals/fingerprint-changes/` that neither `base`, the branch the
+    pull request merges into, nor HEAD's merge base with it has (for a repair, which diffs against the
+    head it repaired, `mb` is that head, and the record the pull request added before it is still its
+    own). Empty when git cannot say: each such file is then a change outside the folder, as any other
+    path is."""
+    from . import fprecords         # here: fprecords imports relayout, the intake and the lanes, which import this
+    try:
+        since = _git(root, "merge-base", base, "HEAD").strip()
+        return fprecords.own_records(lambda *args: _git(root, *args), (base, since), "diff", "--name-status", "-M",
+                                     mb, "HEAD")
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return set()
+
+
 def _git(worktree: Path, *args: str) -> str:
     out = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True, timeout=120)
     if out.returncode != 0:
@@ -1635,6 +1651,9 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
             mb = _git(root, "merge-base", base, "HEAD").strip()
             changed = [p for p in _git(root, "diff", "--name-only", mb, "HEAD").splitlines() if p.strip()]
             outside = outside_folder(changed, folder, opts.outside_folder_allow)
+            if outside:                 # the pull request's own fingerprint-change record is none of them
+                record = own_records(root, opts.sections_base or base, mb)
+                outside = [p for p in outside if p not in record]
             if adding:
                 at = _git(root, "merge-base", opts.addition_base, "HEAD").strip() if opts.addition_base else mb
                 prefix = opts.active_dir.strip("/") + "/"

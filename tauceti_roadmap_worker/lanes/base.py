@@ -18,6 +18,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -647,6 +648,22 @@ def fetch_pr_base(ctx: Context, ws: Workspace) -> str:
     if ref != ctx.cfg.project.branch:
         gitops.git(ws.workdir, "fetch", "-q", "origin", f"+refs/heads/{ref}:refs/remotes/origin/{ref}", check=False)
     return f"origin/{ref}"
+
+
+def own_record_files(wt: Path, base: str, tip: str, *listing: str) -> set[str]:
+    """The pull request's own fingerprint-change record files (`fprecords.own_records`) among the paths
+    that `git <listing>` (`--name-status -M`) prints in the worktree `wt`: files under
+    `goals/fingerprint-changes/` that neither `base`, the branch the pull request merges into, nor its
+    merge base with `tip` has. Empty when git cannot say: every such file then counts as a change
+    outside the roadmaps, as any other path does."""
+    from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+    try:
+        mb = gitops.git(wt, "merge-base", base, tip).strip()
+        if not mb:
+            return set()
+        return fprecords.own_records(lambda *args: gitops.git(wt, *args), (base, mb), *listing)
+    except (gitops.GitError, OSError, subprocess.SubprocessError):
+        return set()
 
 
 def merged_for(ctx: Context, ws: Workspace) -> set[str]:

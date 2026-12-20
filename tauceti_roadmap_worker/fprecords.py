@@ -284,6 +284,55 @@ def record_files(root: Path, rev: str) -> set[str]:
     return set(sections._must(root, "ls-tree", "-r", "--name-only", rev, "--", f"{RECORDS}/").splitlines())
 
 
+# --- the pull request's own record among the files it changes ------------------------------------------
+#
+# The worker's checks of what a pull request changes outside its roadmap folders (the push gate, the
+# reviewer's listing, carried acceptance, a repair carried onto a moved head) take the pull request's own
+# record file as no such change. They ask these.
+
+def record_path(path: str) -> bool:
+    """Whether `path` is at a record file's place: a `*.toml` directly under `RECORDS`. The folder's
+    README, a file in a subfolder and every other path are not. A name the check refuses is still at
+    that place: whether the file is a valid record is the check's to say, and the review's."""
+    folder, _sep, name = path.rpartition("/")
+    return folder == RECORDS and name.endswith(".toml")
+
+
+def is_record_path(path: str, base) -> bool:
+    """Whether `path` is the pull request's own record file: at a record's place (`record_path`) and
+    not among `base`, the paths under `RECORDS` that the base has (`record_files` of the branch the pull
+    request merges into, and of its merge base with it). A record file the base has is never the pull
+    request's own, whatever the change does to it: an edit or a removal of one is a change outside the
+    roadmaps, which the content repository's check fails and a reviewer must see. A caller asks it of
+    a path the change adds, edits or removes (`own_records_in`), never of one a rename or a copy names."""
+    return record_path(path) and path not in base
+
+
+def own_records_in(listing: str, base) -> set[str]:
+    """The pull request's own record files (`is_record_path`, `base` as there) among the paths of
+    `listing`, what `git diff --name-status -M` or `git log --format= --name-status -M` prints for
+    commits of the pull request. A path that a rename or a copy names, on either side, is none: a
+    listing of names gives a renamed file under its new name alone, so a record file the base has,
+    moved to another name, would leave unseen."""
+    out = set()
+    for line in listing.splitlines():
+        status, *paths = line.split("\t")
+        if len(paths) == 1 and status[:1] in ("A", "M", "D") and is_record_path(paths[0], base):
+            out.add(paths[0])
+    return out
+
+
+def own_records(git, bases, *listing: str) -> set[str]:
+    """`own_records_in` of what `git(*listing)` prints, against the record files that `git` lists at
+    each of `bases`. `git(*args) -> str` runs git where the commits are and raises when git fails (a
+    listing of the base that failed must not read as an empty one); what it raises is the caller's,
+    which then takes no file for the pull request's own record."""
+    base: set[str] = set()
+    for rev in bases:
+        base |= set(git("ls-tree", "-r", "--name-only", rev, "--", f"{RECORDS}/").splitlines())
+    return own_records_in(git(*listing), base)
+
+
 class MergedTree:
     """A throwaway shared clone of the content repository `root` holding the merge of a pull request:
     GitHub's merge commit `merge` (its first parent the base, its second the head), or `head` merged

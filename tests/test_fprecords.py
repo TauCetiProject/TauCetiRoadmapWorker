@@ -883,17 +883,24 @@ def test_a_commit_that_touches_only_the_own_record_keeps_the_acceptance(tmp_path
     assert out[0] == "#905: ai-found-no-errors removed (head moved)" and created(board) == [("PRREVIEW-Foo~2", "Foo")]
 
 
-def test_a_carried_record_across_a_push_that_also_adds_the_record_carries_nothing(tmp_path):
-    """The limit of the rule above: a reply that records small repairs pushed TOGETHER with the record file (`from`
-    h0, `head` h2) is not carried, since a file outside the roadmap folders changed between the two heads
-    (`intake.folder_change_lines`): the record is to be pushed as a commit of its own on top of the carried head."""
+def test_a_carried_record_across_a_push_that_also_adds_the_record_carries(tmp_path):
+    """A reply that records small repairs pushed TOGETHER with the pull request's own record file (`from` h0, `head`
+    h2) carries the acceptance of h0: the record the span adds is no file outside the roadmap folders, and its lines
+    do not count (`intake.folder_change_lines`). Another file outside them in the same span still carries nothing."""
     (h0, _h1, h2), trees = record_commits(tmp_path)
     first = review_job(40, 1, 905, h0, "done", owner="alice-example", folder="Foo")
     carried = {905: [{"id": 1, "body": replies.carried_marker(h0, h2, "w1"), "user": {"login": "alice-example"}}]}
-    both = {(h0, h2): [{"filename": "TauCetiRoadmap/Foo/README.md", "additions": 1, "deletions": 1},
-                       {"filename": f"{RECORDS}/Foo-0a1b2c3d.toml", "additions": 6, "deletions": 0}]}
-    gh = ContentGH([node(905, h2, author="alice-example", labels=["ai-found-no-errors"],
-                         paths=("TauCetiRoadmap/Foo/README.md", (f"{RECORDS}/Foo-0a1b2c3d.toml", "ADDED")))],
-                   files=verdict_file(first, "accepted", h0), comments=carried, compares=both, trees=trees)
-    out, board = sync_reviews(gh, [first], carry_accept=True)
-    assert out[0] == "#905: ai-found-no-errors removed (head moved)" and created(board) == [("PRREVIEW-Foo~2", "Foo")]
+    readme = {"filename": "TauCetiRoadmap/Foo/README.md", "status": "modified", "additions": 1, "deletions": 1}
+    record = {"filename": f"{RECORDS}/Foo-0a1b2c3d.toml", "status": "added", "additions": 6, "deletions": 0}
+    for files, kept in (([readme, record], True),
+                        ([readme, record, {"filename": "lakefile.toml", "status": "modified", "additions": 1}], False)):
+        gh = ContentGH([node(905, h2, author="alice-example", labels=["ai-found-no-errors"],
+                             paths=("TauCetiRoadmap/Foo/README.md", (f"{RECORDS}/Foo-0a1b2c3d.toml", "ADDED")))],
+                       files=verdict_file(first, "accepted", h0), comments=carried, compares={(h0, h2): files},
+                       trees=trees)
+        out, board = sync_reviews(gh, [first], carry_accept=True)
+        if kept:
+            assert out[0].startswith("#905: ai-found-no-errors kept") and gh.writes == [] and created(board) == []
+        else:
+            assert out[0] == "#905: ai-found-no-errors removed (head moved)"
+            assert created(board) == [("PRREVIEW-Foo~2", "Foo")]

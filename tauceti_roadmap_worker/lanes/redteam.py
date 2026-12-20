@@ -32,6 +32,7 @@ from .base import (
     checkout_board_pr,
     citable_names,
     open_roadmap_prs,
+    own_record_files,
     rev_dir,
     sibling_checkouts,
 )
@@ -256,13 +257,23 @@ class RedTeamLane(Lane):
                       "missed (supplier names that do not match the siblings' current heads, padding in Suggested.lean "
                       "or a statable headline theorem it lacks, "
                       "locators the sample did not cover) as well as mathematical defects.")
+        record = ""
         if self.board_pr(job):
             outside = f"git -C {ws.workdir} diff --stat origin/main...HEAD"
         else:
-            outside = (f"git -C {ws.workdir} diff --stat origin/{ctx.cfg.project.branch}...HEAD -- . "
-                       f"':!{ctx.cfg.roadmap.active_dir}/{job.name}'")
+            # The pull request's own fingerprint-change record is no change outside the folder: the command
+            # leaves it out and the policy names it.
+            base = f"origin/{ctx.cfg.project.branch}"
+            records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--name-status", "-M",
+                                              f"{base}...HEAD"))
+            outside = (f"git -C {ws.workdir} diff --stat {base}...HEAD -- . "
+                       f"':!{ctx.cfg.roadmap.active_dir}/{job.name}'" + "".join(f" ':!{p}'" for p in records))
+            if records:
+                record = (", and its fingerprint-change record" + ("s " if len(records) > 1 else " ")
+                          + " and ".join(f"`{p}`" for p in records) + ", which that command leaves out")
         return {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "PASS": f"{j.pass_} ({ctx.agent})",
-                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "FOLDER": str(ws.extra.get("folder", ""))}
+                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "OUTSIDE_RECORD": record,
+                "FOLDER": str(ws.extra.get("folder", ""))}
 
     def briefs(self, job: Job, ctx: Context, ws: Workspace, values: dict) -> list[tuple[str, str]]:
         runs = super().briefs(job, ctx, ws, values)

@@ -108,6 +108,7 @@ from .base import (
     on_main_note,
     open_cycle_inputs,
     open_roadmap_prs,
+    own_record_files,
     owe,
     owes,
     port_marker,
@@ -150,6 +151,8 @@ BODY_LIMIT = 65536                     # GitHub's limit on a description, genera
 REPAIR_REPORT = "repair-report.md"        # in the job folder: the repair's report, H01… per finding
 REPAIR_GATE = "repair-gate.json"          # in the job folder: the gate's result at the repaired head
 CARRIES = 2                               # times a repair is carried onto a head that moved under it (`carry`)
+FINGERPRINTS = "fingerprints.md"          # in the scratch folder: the worker's fingerprint report (`fingerprint_step`)
+FINGERPRINT_RECORD = "fingerprints.json"  # in the job folder: that report, for the head and base it was made at
 
 
 def report_head(name: str, pr: int, head: str) -> str:
@@ -354,10 +357,12 @@ def has_commit(wt: Path, sha: str) -> bool:
     return True
 
 
-def change_set(wt: Path, previous: str, head: str, folder: str, cap: int, base: str = "") -> tuple[str, int | None]:
+def change_set(wt: Path, previous: str, head: str, folder: str, cap: int, base: str = "",
+               records=()) -> tuple[str, int | None]:
     """(the change document, the roadmap folder's changed lines) from the head the previous review
     read to `head`, in the worktree `wt` (`folder` relative to it): `git diff --stat` of the folder,
-    its diff cut at `cap` lines, and the names of the files changed outside it. The previous head is
+    its diff cut at `cap` lines, and the names of the files changed outside it, the pull request's own
+    fingerprint-change record files (`records`) named apart. The previous head is
     fetched when the worktree's repository lacks it; when it still cannot be read, the document says
     so and the lines are None (the change counts as large). With `base`, the branch the pull request
     merges into, `previous` is the merge base of `head` with it instead (a review of the change)."""
@@ -375,6 +380,7 @@ def change_set(wt: Path, previous: str, head: str, folder: str, cap: int, base: 
     diff = [] if diff == [""] else diff
     outside = [p for p in gitops.git(wt, "diff", "--name-only", span, "--", ".", f":(exclude){folder}").splitlines()
                if p.strip()]
+    own, outside = [p for p in outside if p in records], [p for p in outside if p not in records]
     read = (f"The merge base of this head with `{base}` is `{previous}`: the folder's text there is `{base}`'s. "
             if base else f"The previous review read `{previous}`; ")
     lines = [f"# Changes since {previous[:7]}{f', the merge base with `{base}`' if base else ''} (data)", "",
@@ -386,6 +392,9 @@ def change_set(wt: Path, previous: str, head: str, folder: str, cap: int, base: 
     if len(diff) > cap:
         lines += [f"Cut at {cap} of {len(diff)} lines: read the rest with `git -C {wt} diff {span} -- {folder}`.", ""]
     lines += ["## Files changed outside the folder", "", *(f"- `{p}`" for p in outside), *([] if outside else ["- none"])]
+    if own:
+        lines += ["", "The pull request's fingerprint-change record, its own and no change outside the folder, changed "
+                  "too: " + ", ".join(f"`{p}`" for p in own) + "."]
     return "\n".join(lines) + "\n", added + removed
 
 
@@ -759,6 +768,70 @@ def scope_decisions_step(cfg) -> str:
     (`SCOPE_DECISIONS_STEP`), in every mode of the review; '' when the board records none (`[prreview]
     scope_decisions` empty), and step 0 then reads as it does without the setting."""
     return SCOPE_DECISIONS_STEP if any(str(x).strip() for x in cfg.prreview.scope_decisions) else ""
+
+
+# The end of step 6 of a pull-request review's brief with `[prreview] fingerprint_report` (`FINGERPRINT_STEP`,
+# `fingerprint_step`): the kinds the pull request's fingerprint-change record gives the units of the folder, read
+# against the worker's report; or that the folder has none; or why there is no report.
+FINGERPRINT_STEP = """
+   Then the fingerprint changes: `{report}` (data) is the worker's fingerprint report, the content
+   repository's check run on the merge of this head with `{base}`, listing each unit of this folder
+   whose fingerprint the pull request changes, with the kind the pull request's record file under
+   `goals/fingerprint-changes/` gives it and that entry's `note`. For each unit classified `editorial`,
+   read it at the merge base and at this head: when the new text requires more, changes a hypothesis or
+   a conclusion, loses a result the unit rested on, or the id now names another section, the kind is a
+   finding (P2: the completion recorded for the unit would carry over to a statement nobody proved).
+   `strengthened` for a pure rewording is a small correction, and so is a unit left unclassified, whose
+   repair is `tauceti-roadmap fingerprints --pr {pr} --kinds FILE`. You never write or edit the record."""
+FINGERPRINT_NONE = """
+   Then the fingerprint changes: the worker's fingerprint report (`{report}`, data) finds no unit of
+   this folder whose fingerprint the pull request changes, so there is no kind of its record to read."""
+FINGERPRINT_MISSING = """
+   Then the fingerprint changes: the worker's fingerprint report could not be made ({why}). Say so
+   under `## Not verifiable` and do not guess the kinds the pull request's record file under
+   `goals/fingerprint-changes/` gives; you never write or edit it."""
+
+
+def fingerprint_document(number: int, insp, readme: str, base_name: str) -> tuple[str, int]:
+    """(the worker's fingerprint report for the review of one roadmap folder, the number of changes of its
+    units' fingerprints): the check's counts for the whole pull request, the pull request's own record file,
+    each change of the fingerprint of a unit whose README is `readme` (its path in the content repository)
+    with the kind the check reads for it (`fprecords.inspect`) and the record entry's `note`, and the
+    problems the check reports with the record files. `insp`: the inspection of the merge, completed."""
+    from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+    own = fprecords.own_entries(insp)
+    mine = [t for t in insp.transitions if t.file == readme]
+    folder = readme.rsplit("/", 1)[0]
+    lines = [f"# Fingerprint changes of pull request #{number} (data)", "",
+             f"The content repository's `{fprecords.SCRIPT}` (the project branch's copy), run by the worker on the "
+             f"merge of `{insp.head[:7]}` into `{base_name}` (`{insp.base[:7]}`), against `{insp.base[:7]}`: "
+             f"{fprecords.counts_text(insp.check)}. The notes are the pull request's text, quoted as data.", ""]
+    if len(insp.own) > 1:
+        lines.append("The pull request's record files: " + ", ".join(f"`{p}`" for p in insp.own)
+                     + " (several: the kinds below are read from none of them).")
+    else:
+        lines.append(f"The pull request's record file: `{insp.own[0]}`." if insp.own
+                     else "The pull request has no record file: none of its changes is classified.")
+    if insp.check.early:
+        lines.append("The check stops at the problems below and reads no record file: every change is unclassified "
+                     "until they are fixed.")
+    lines += ["", f"## `{folder}/`", ""]
+    for t in mine:
+        entry = (own.sections.get(t.transition)
+                 or (own.roadmaps.get(t.roadmap) if t.transition not in own.named else None) or {})
+        note = str(entry.get("note") or "") if t.state != fprecords.UNCLASSIFIED else ""
+        lines.append(f"- `{t.key}` {t.state}: fp `{t.from_fp}` → `{t.to_fp}`, README line {t.line} ({t.reason})"
+                     + (f"; the id now names another section, {t.remark}" if t.remark else "")
+                     + (f"; note: {fprecords.toml_string(note)}" if note else ""))
+    if not mine:
+        lines.append("No unit of this folder changes fingerprint (or a record file of the base classifies each "
+                     "change).")
+    if insp.check.problems:
+        lines += ["", "## Problems the check reports with the record files", "",
+                  *(f"- {p}" for p in insp.check.problems[:20])]
+        if len(insp.check.problems) > 20:
+            lines.append(f"- … and {len(insp.check.problems) - 20} more")
+    return "\n".join(lines) + "\n", len(mine)
 
 
 def scope_gate(cfg, job: Job) -> str:
@@ -1695,6 +1768,8 @@ class PRReviewLane(Lane):
                         siblings=sibling_checkouts(ctx, prs, skip=job.name), folder=folder,
                         readme=folder / "README.md", lean=leans[0], leans=leans)
         base = fetch_pr_base(ctx, ws)
+        ws.extra["records"] = sorted(own_record_files(wt, base, recorded, "diff", "--name-status", "-M",
+                                                      f"{base}...{recorded}"))
         change = base_change(wt, base, f"{cfg.roadmap.active_dir}/{board.prreview_folder(job)}")
         ws.extra["fixed_title"] = fixed_title_prefix(cfg, data.get("title") or "")
         (ws.scratch / PULL_REQUEST_TEXT).write_text(
@@ -1724,6 +1799,7 @@ class PRReviewLane(Lane):
         self.order_for_review(ctx, ws, job.name)
         ws.extra["gate"] = self.review_gate(job, ctx, ws)
         (ws.scratch / GATE_REPORT).write_text(gate_document(ws.extra["gate"], recorded), encoding="utf-8")
+        ws.extra["fingerprint_step"] = self.fingerprint_step(job, ctx, ws, base)
         self.verdict_file(job, ctx, ws).parent.mkdir(parents=True, exist_ok=True)
         return ws
 
@@ -1738,7 +1814,8 @@ class PRReviewLane(Lane):
         if not previous:
             return None
         folder = f"{ctx.cfg.roadmap.active_dir}/{board.prreview_folder(job)}"
-        text, changed = change_set(ws.workdir, previous, ws.extra["head"], folder, ctx.cfg.prreview.diff_cap_lines)
+        text, changed = change_set(ws.workdir, previous, ws.extra["head"], folder, ctx.cfg.prreview.diff_cap_lines,
+                                   records=ws.extra.get("records") or ())
         path = ws.scratch / CHANGES
         path.write_text(text, encoding="utf-8")
         ws.extra.update(change_lines=changed, changes=path)
@@ -1765,7 +1842,7 @@ class PRReviewLane(Lane):
             if not ws.extra["merge_base"]:
                 return "", f"{folder}/: the head has no merge base with {base}"
             text, lines = change_set(wt, ws.extra["merge_base"], head, folder, ctx.cfg.prreview.diff_cap_lines,
-                                     base_branch(ctx, ws))
+                                     base_branch(ctx, ws), records=ws.extra.get("records") or ())
         except (gitops.GitError, OSError) as exc:
             reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
             return "", f"{folder}/ not compared with {base}: " + scrub_paths(reason, ctx.state, Path.home())[:200]
@@ -1798,7 +1875,8 @@ class PRReviewLane(Lane):
             found = gates.supplier_additions(wt, mb, changed, ctx.cfg.roadmap.active_dir, "")[1] if changed else []
             if not found:
                 return ""
-            text, lines = change_set(wt, mb, head, folder, ctx.cfg.prreview.diff_cap_lines, base_branch(ctx, ws))
+            text, lines = change_set(wt, mb, head, folder, ctx.cfg.prreview.diff_cap_lines, base_branch(ctx, ws),
+                                     records=ws.extra.get("records") or ())
         except (gitops.GitError, OSError, subprocess.SubprocessError):
             return ""
         if lines is None:
@@ -1914,6 +1992,71 @@ class PRReviewLane(Lane):
         if unverified:
             raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
         return result
+
+    def fingerprint_step(self, job: Job, ctx: Context, ws: Workspace, base: str) -> str:
+        """With `[prreview] fingerprint_report`: the end of step 6 of the brief (`FINGERPRINT_STEP`), with the
+        worker's report (`fingerprint_document`) of the content repository's fingerprint check, the project
+        branch's copy, on the merge of the head reviewed with `base` (`fprecords.inspect`), written to the
+        scratch folder; `FINGERPRINT_NONE` when no unit of the folder changes fingerprint; `FINGERPRINT_MISSING`
+        with the one line saying why there is no report (the check is unavailable, the merge conflicts, the
+        check failed). '' with the setting off. One report a job: the step and the report are kept in the job
+        folder for the head and the base commit they read, and an attempt that finds them makes none again (a
+        report whose check failed is not kept). Nothing here fails the review: the check takes one to several
+        runs of about 15 s, and any failure is the one line."""
+        cfg = ctx.cfg
+        if not cfg.prreview.fingerprint_report:
+            return ""
+        if ctx.dry_run:
+            return FINGERPRINT_MISSING.format(why="not computed in a dry run")
+        head, number, path = ws.extra["head"], ws.extra["pr"], ws.scratch / FINGERPRINTS
+        readme = f"{cfg.roadmap.active_dir.strip('/')}/{board.prreview_folder(job).strip('/')}/README.md"
+        kept, base_name = ws.job_dir / FINGERPRINT_RECORD, base.removeprefix("origin/")
+        try:
+            record = json.loads(kept.read_text(encoding="utf-8")) if kept.is_file() else {}
+        except (OSError, ValueError):
+            record = {}
+        try:
+            at = gitops.git(ws.workdir, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
+        except (gitops.GitError, OSError, subprocess.SubprocessError) as exc:
+            at, record = "", {"why": f"`{base}` cannot be read: {(str(exc).strip().splitlines() or ['?'])[0][:200]}"}
+        if at and (not isinstance(record, dict) or record.get("head") != head or record.get("base") != at):
+            record = self.fingerprint_record(ctx, ws, number, head, at, readme, base_name)
+            if record.get("keep"):
+                try:
+                    kept.write_text(json.dumps({**record, "head": head, "base": at}, indent=1) + "\n",
+                                    encoding="utf-8")
+                except OSError:
+                    pass                # (the next attempt makes the report again)
+        if record.get("report"):
+            try:
+                path.write_text(record["report"], encoding="utf-8")
+                return (FINGERPRINT_STEP if record.get("changes") else FINGERPRINT_NONE).format(
+                    report=path, base=base_name, pr=number)
+            except OSError as exc:
+                record = {"why": f"the report could not be written: {exc}"}
+        why = scrub_paths(str(record.get("why") or "the check did not run"), ctx.state, Path.home())
+        return FINGERPRINT_MISSING.format(why=why[:300])
+
+    def fingerprint_record(self, ctx: Context, ws: Workspace, number: int, head: str, base: str, readme: str,
+                           base_name: str) -> dict:
+        """The fingerprint check of the merge of `head` with the commit `base` (`fprecords.MergedTree`, made in
+        the job folder, with the project branch's scripts): {"report", "changes"} when it ran, {"why"} when it
+        could not; `keep` for a result another attempt at the same commits would only repeat."""
+        from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+        try:
+            with fprecords.MergedTree(ws.workdir, f"origin/{ctx.cfg.project.branch}", head=head, base=base,
+                                      work=ws.job_dir / "fingerprint-check", base_name=base_name) as tree:
+                insp = fprecords.inspect(tree)
+        except Exception as exc:  # noqa: BLE001 - evidence for the reviewer: its failure never fails the review
+            return {"why": "the check could not be run: "
+                           + (str(exc).strip().splitlines() or [type(exc).__name__])[0][:200]}
+        if insp.conflict or insp.unavailable:
+            return {"why": insp.conflict or insp.unavailable, "keep": True}
+        if not insp.completed:
+            return {"why": "the check could not be computed: " + (insp.failure or insp.blocked or insp.check.failure
+                                                                   or "it did not complete")}
+        report, changes = fingerprint_document(number, insp, readme, base_name)
+        return {"report": report, "changes": changes, "keep": True}
 
     def gate_options(self, job: Job, ctx: Context, ws: Workspace) -> gates.GateOptions:
         """The push gate's options for the roadmap folder reviewed: the review's merge order, the folder,
@@ -2031,10 +2174,20 @@ class PRReviewLane(Lane):
             files += ("\n\nThe files directly in " + ", ".join(f"`{active}/{f}/`" for f in kin) + " (the index of a "
                       "family that one of those other folders is nested in) are the pull request's own too: that "
                       "folder's review covers them.")
+        records = list(ws.extra.get("records") or [])
+        if records:
+            one = len(records) == 1
+            files += ("\n\nThe pull request also adds " + " and ".join(f"`{p}`" for p in records)
+                      + f", the pull request's fingerprint-change record{'' if one else 's'} (the kind of each change "
+                      "it makes to the fingerprint of a unit its base has): "
+                      f"{'it is' if one else 'they are'} its own, not a change outside the folder, and the outside "
+                      f"check below leaves {'it' if one else 'them'} out. You never write or edit "
+                      f"{'it' if one else 'them'}.")
         build = (cfg.gates.build.format(module=gates.build_targets(ws.workdir, active, own)) if cfg.gates.build
                  else "(no build configured)")
         excluded = " ".join([f"':!{folder}'", *(f"':!{active}/{f}'" for f in others),
-                             *(f"':(exclude,glob){active}/{f}/*'" for f in (*family, *kin))])
+                             *(f"':(exclude,glob){active}/{f}/*'" for f in (*family, *kin)),
+                             *(f"':!{p}'" for p in records)])
         previous, changes = ws.extra.get("previous_report"), ws.extra.get("changes")
         mode = ws.extra.get("mode") or "full"
         # A review of the change reads the change since the merge base (MODE), not the one since a previous head.
@@ -2056,7 +2209,8 @@ class PRReviewLane(Lane):
                 "VERDICT_FILE": str(self.verdict_file(job, ctx, ws)),
                 "ELABORATE": elaborate_line(cfg, dataclasses.replace(ws, content=ws.workdir)),
                 "LIBRARY": library_description(ws.workdir), "SCOPE_GATE": scope_gate(cfg, job),
-                "SCOPE_DECISIONS_STEP": scope_decisions_step(cfg)}
+                "SCOPE_DECISIONS_STEP": scope_decisions_step(cfg),
+                "FINGERPRINT_STEP": ws.extra.get("fingerprint_step", "") if cfg.prreview.fingerprint_report else ""}
 
     # -- the checks --
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
@@ -2276,7 +2430,8 @@ class PRReviewLane(Lane):
         head the repair left (the same when it changed nothing); `onto`: the head the repair was
         carried onto, when the pull request moved meanwhile; `folders`: the roadmap folders of the pull
         request the repair's push changed; `outside`: it changed a file outside them (a merge of the
-        base branch, a family index); `findings` and `lines`."""
+        base branch, a family index), the pull request's own fingerprint-change record apart
+        (`own_record_files`); `findings` and `lines`."""
         cfg = ctx.cfg
         report = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
         accepted = self.verdict(job, ctx, ws).get("status") == "accepted"
@@ -2299,7 +2454,11 @@ class PRReviewLane(Lane):
         changed = gitops.git(ws.workdir, "diff", "--name-only", onto or head, new, check=False).splitlines()
         folders = [own, *other_folders(job)]
         record["folders"] = sorted(f for f in folders if any(p.startswith(f"{active}/{f}/") for p in changed))
-        if any(not any(p.startswith(f"{active}/{f}/") for f in folders) for p in changed if p.strip()):
+        outside = [p for p in changed if p.strip() and not any(p.startswith(f"{active}/{f}/") for f in folders)]
+        if outside:
+            mine = own_record_files(ws.workdir, pr_base(ctx, ws), new, "diff", "--name-status", "-M", onto or head, new)
+            outside = [p for p in outside if p not in mine]
+        if outside:
             record["outside"] = True
         if onto:
             record["onto"] = onto
@@ -2517,7 +2676,8 @@ class PRReviewLane(Lane):
         reviews ran, and each review was followed by a full repair that was thrown away). That is a
         branch that no longer contains the head reviewed, or one that gained a commit of its own (not
         a merge, and not a commit of the base branch that a merge brought in) changing the folder
-        reviewed or a file outside the roadmaps. The next round reviews the head the branch is at.
+        reviewed or a file outside the roadmaps, the pull request's own fingerprint-change record apart
+        (`own_record_files`, as `carry` takes it). The next round reviews the head the branch is at.
         Any other move, and one that cannot be read here, is left to `carry`, as before."""
         wt, branch = ws.workdir, ws.extra["pr_branch"]
         found = gitops.remote_head(wt, ws.extra["head_repo"], branch)
@@ -2529,6 +2689,10 @@ class PRReviewLane(Lane):
         active, folder = ctx.cfg.roadmap.active_dir.strip("/") + "/", board.prreview_folder(job)
         own = gitops.git(wt, "log", "--format=", "--name-only", "--no-merges", f"{head}..{found}", "--not",
                          pr_base(ctx, ws), check=False).splitlines()
+        if any(path and not path.startswith(active) for path in own):
+            record = own_record_files(wt, pr_base(ctx, ws), found, "log", "--format=", "--name-status", "-M",
+                                      "--no-merges", f"{head}..{found}", "--not", pr_base(ctx, ws))
+            own = [path for path in own if path not in record]
         if (gitops.git(wt, "merge-base", head, found, check=False).strip() != head
                 or any(path and (not path.startswith(active) or path.startswith(f"{active}{folder}/")) for path in own)):
             raise LaneError(f"the pull request moved from {head[:7]} to {found[:7]} before the repair started; "
@@ -2560,7 +2724,8 @@ class PRReviewLane(Lane):
         (2026-11-10: the three folders of one pull request were reviewed in parallel, the first
         repair's push moved the head, and the other two repairs were thrown away). The repair is
         carried when the branch only gained commits on top of the head the repair was built on, those
-        commits change files under the active directory only and none in the folder reviewed, the
+        commits change files under the active directory only (and the pull request's own
+        fingerprint-change record, `own_record_files`) and none in the folder reviewed, the
         repair's commits apply on top of them as they are, and the gate passes there. Its record then
         names the carried commit and the head it stands on (`carried_onto`), which the push expects.
         Any other move leaves the worktree at the repair and raises BranchMoved: a merge of the base
@@ -2583,7 +2748,10 @@ class PRReviewLane(Lane):
             raise moved
         active, folder = cfg.roadmap.active_dir.strip("/") + "/", board.prreview_folder(job)
         changed = gitops.git(wt, "diff", "--name-only", since, found, check=False).splitlines()
-        if not changed or any(not path.startswith(active) or path.startswith(f"{active}{folder}/") for path in changed):
+        record = (own_record_files(wt, pr_base(ctx, ws), found, "diff", "--name-status", "-M", since, found)
+                  if any(not path.startswith(active) for path in changed) else set())
+        if not changed or any((not path.startswith(active) and path not in record)
+                              or path.startswith(f"{active}{folder}/") for path in changed):
             raise moved
         try:
             gitops.git(wt, "reset", "-q", "--hard", found)

@@ -1305,15 +1305,44 @@ to a pull request a human approved, one in the merge queue, or one a review or g
 
 The classification is a judgement about the mathematics, and the pull request's reviewer reads it with
 the change: the worker never chooses a kind, never writes the check's placeholder (`kind = "editorial or
-strengthened"`), and never marks a change `editorial` to make the check pass. A commit that touches only
-the pull request's own record file leaves its roadmap folders byte for byte as they were reviewed, so an
-AI acceptance stays (`[prreview] carry_unchanged`: the label is kept, no review is filed). A reply that
-records small repairs (`carry_accept`) carries nothing across a push that also adds the record, since a
-file outside the roadmap folders changed between the two heads: the record goes on top of the carried
-head as a commit of its own. The push gate's outside-folder check counts the record file as a change
-outside the roadmap folder: a host whose gate rounds and repairs work on pull requests that carry one
-allows it with `[gates] outside_folder_allow = ['^goals/fingerprint-changes/[^/]+\.toml$']`. The AI
-review's brief lists it among the pull request's changes outside its folder too.
+strengthened"`), and never marks a change `editorial` to make the check pass.
+
+The pull request's own record file is no change outside its roadmap folders: a `*.toml` directly under
+`goals/fingerprint-changes/` that the pull request adds, one that neither the branch it merges into nor
+its merge base with it has (`fprecords.is_record_path`), whatever its name (whether it is a valid record
+is the check's to say, and the review's). The push gate does not count it under `outside-folder`, so no
+`[gates] outside_folder_allow` entry is needed for it; the review's brief names it as the pull request's
+fingerprint-change record and its outside check leaves it out, as does the red team's policy step; a
+commit that touches only it leaves the roadmap folders byte for byte as they were reviewed, so an AI
+acceptance stays (`[prreview] carry_unchanged`); a reply that records small repairs (`carry_accept`)
+carries across a push that also adds it, and its lines do not count; the record of a review's small
+repairs (`carry_minor`) does not take it for a change outside the folders; a folder changed in its
+section tags alone beside it is still not reviewed (`tags_only`); and a review's repair is made, and
+carried, over a head that gained it while the review or the repair ran. Everything else stays outside,
+as before: a record file the base has, edited, removed or renamed (the content repository's check fails
+on it, and a reviewer must see it), the folder's README, a file in a subfolder, and any other path beside
+the record, in the same commit or not. Where the worker reads GitHub's listing of the files between two
+heads instead of git (carried acceptance, the tags-only rule), a record file counts as the pull request's
+own only when the listing gives it as added: one an earlier head already had and a later commit edits
+counts outside there, since the listing cannot say whether the base has it; that costs a review, never an
+acceptance a change outside earned.
+
+**The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
+the check once, the project branch's copy, on the merge of the head it reviews with the pull request's
+base (one to several runs of about 15 s; the result is kept in the job folder for that head and base, so a
+second attempt runs nothing), and hands the reviewer `scratch/fingerprints.md`: the check's counts, the
+pull request's record file, and each unit of the folder under review whose fingerprint the pull request
+changes, with the kind the record gives it (`editorial`, `strengthened` or unclassified) and the entry's
+`note`. Step 6 of the brief then has the reviewer read each unit the record calls `editorial` at the merge
+base and at the head: when the new text requires more, changes a hypothesis or a conclusion, loses a
+result the unit rested on, or the id now names another section, the kind is a finding (P2: the completion
+recorded for the unit would carry over to a statement nobody proved); `strengthened` for a pure rewording
+is a small correction, and so is a unit left unclassified, whose repair names `tauceti-roadmap
+fingerprints --pr N --kinds FILE`. The reviewer never writes or edits the record. When the check cannot
+be made (the project branch has no script, the merge conflicts with the base, a run crashes or outlives
+five minutes), the step is one line that says why and asks the reviewer to say so under `## Not
+verifiable` and not to guess; the review goes on, and a check that failed is tried again by the next
+attempt. With the setting off no check runs and step 6 reads as it did without it.
 
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
@@ -1864,6 +1893,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `repair_index` | `true` | such a repair of a nested roadmap may also edit the family's `README.md`, when the pull request itself changes that file, for findings about what the index says of the roadmap reviewed |
 | `statement_hygiene` | `true` | the push gate's statement-hygiene scan of Suggested.lean (count `statement-hygiene`; every push gate and `tauceti-roadmap gate` run it): `Nonempty`/`∃` isomorphism headlines, choice in data, `letI`/`haveI` in signatures, `[Fintype k]` beside `[Field k]`, `ULift`, instance removals, `HEq`/`cast`/`eqToHom` conclusions (P3), duplicate statements (P2); each hit names its line, severity and repair, and a review reports it as a finding |
 | `repair_merges_base` | `true` | a repair of a pool author's pull request (`repair_pool`) first merges the base branch into the pull request's branch when the branch's Lake pins (manifest, toolchain, lakefile) are behind it and the branch changed none of them itself; a merge that conflicts is not made |
+| `fingerprint_report` | `true` | each review job runs the content repository's fingerprint check once on the merge of its head with the base and gives the reviewer the changes of the folder's units with the kinds the pull request's record gives them, and a step of the brief that checks each `editorial` against the text ("The review reads the kinds", above); a check that cannot be made is one line of the brief, never a failure of the review; `false`: no check and no step |
 
 The review runs on the review models: `[agents.lanes.prreview]` pins them, and without that table the
 lane uses `[agents.lanes.review]`'s. For example
