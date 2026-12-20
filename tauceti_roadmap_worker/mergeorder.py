@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import depgraph
-from .gh import GHError, pr_writer
+from .gh import GHError, not_found, pr_writer
 
 
 def _order(ctx) -> list[str]:
@@ -90,7 +90,7 @@ def on_main(ctx) -> set[str] | None:
         try:
             items = ctx.gh.api(f"repos/{cfg.repositories.content}/contents/{folder}?ref={cfg.project.branch}")
         except GHError as exc:
-            if folder == cfg.roadmap.completed_dir and "404" in str(exc):
+            if folder == cfg.roadmap.completed_dir and not_found(exc):
                 continue
             return None
         names |= {i.get("name", "") for i in items if isinstance(i, dict) and i.get("type") == "dir"}

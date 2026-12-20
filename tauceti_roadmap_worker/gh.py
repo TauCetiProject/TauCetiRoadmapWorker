@@ -49,7 +49,14 @@ def error_detail(body: str) -> str:
 
 
 class GHError(Exception):
-    pass
+    """A GitHub call that failed. `detail` is what GitHub or `gh` answered, apart from the command that was
+    sent; None when the error was not built from an answer. `transient` reads the detail where there is
+    one: the message also names the command, and a repository path in a command can hold the letters of
+    any word (`packages/FineStructureOfL/...` holds those of `EOF`; an issue can have the number 502)."""
+
+    def __init__(self, message: str = "", detail: str | None = None):
+        super().__init__(message)
+        self.detail = detail
 
 
 class GHHalt(Exception):
@@ -82,13 +89,31 @@ SUSPENDED = re.compile(r"account (?:was|has been|is) suspended", re.IGNORECASE)
 HALT_CONFIRM = (20, 60)   # seconds before the second and third try of a request GitHub answered 401
 
 
-TRANSIENT = re.compile(r"HTTP 5\d\d|\b50[0-4]\b|timed? ?out|couldn't respond to your request in time|"
-                       r"Server Error|Bad Gateway|Service Unavailable|connection (?:reset|refused)|EOF", re.IGNORECASE)
+# Words of an answer that say "try again". Each is a whole word, `EOF` in capitals only and a status code
+# not as the last part of a path or after `#`: an answer can quote the URL that was asked for.
+TRANSIENT = re.compile(r"HTTP 5\d\d|(?<![/#\w])50[0-4]\b|\btimed? ?out\b|couldn't respond to your request in time|"
+                       r"Server Error|Bad Gateway|Service Unavailable|connection (?:reset|refused)|\b(?-i:EOF)\b",
+                       re.IGNORECASE)
 
 
 def transient(exc: BaseException) -> bool:
-    """A GitHub error worth trying again: a 5xx answer, a timeout, a dropped connection."""
-    return isinstance(exc, GHError) and bool(TRANSIENT.search(str(exc)))
+    """A GitHub error worth trying again: a 5xx answer, a timeout, a dropped connection. Judged by the
+    answer (`GHError.detail`), by the whole message only for an error that carries none."""
+    if not isinstance(exc, GHError):
+        return False
+    detail = getattr(exc, "detail", None)
+    return bool(TRANSIENT.search(str(exc) if detail is None else detail))
+
+
+NOT_FOUND = re.compile(r"\bHTTP 404\b")     # the status GitHub answers, never a 404 inside a path, a number or a sha
+
+
+def not_found(exc: BaseException) -> bool:
+    """Whether GitHub answered this error with HTTP 404: judged, like `transient`, by the answer."""
+    if not isinstance(exc, GHError):
+        return False
+    detail = getattr(exc, "detail", None)
+    return bool(NOT_FOUND.search(str(exc) if detail is None else detail))
 
 
 def looks_like_api_error(text: str) -> bool:
@@ -209,10 +234,13 @@ class GH:
                                         timeout=self.listing_timeout if "--paginate" in args else self.timeout,
                                         env=env)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                raise GHError(f"gh {' '.join(args[:3])}: {exc}") from exc
+                # A timeout's own text repeats the whole command: its detail says only what happened.
+                detail = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+                raise GHError(f"gh {' '.join(args[:3])}: {exc}", detail) from exc
             if result.returncode == 0:
                 return result.stdout
-            message = f"gh {' '.join(args[:3])}: {result.stderr.strip()[:400]}" + error_detail(result.stdout)
+            detail = result.stderr.strip()[:400] + error_detail(result.stdout)
+            message = f"gh {' '.join(args[:3])}: {detail}"
             if HALT.search(result.stderr):
                 if delay is not None and UNAUTHORIZED.search(result.stderr) and not SUSPENDED.search(result.stderr):
                     self.sleep(delay)
@@ -224,7 +252,7 @@ class GH:
             if RATE_LIMITED.search(result.stderr):
                 self.paused_until = self.clock() + RATE_PAUSE
                 raise GHRateLimited(message, self.paused_until)
-            raise GHError(message)
+            raise GHError(message, detail)
         raise AssertionError("unreachable")
 
     # Conditional requests (2026-11-05). GitHub answers a GET that carries the ETag of the last answer
@@ -293,7 +321,7 @@ class GH:
         while True:
             body = self._cached_get(f"{base}&page={page}")
             if looks_like_api_error(body):
-                raise GHError(f"GET {path}: API error: {body[:200]}")
+                raise GHError(f"GET {path}: API error: {body[:200]}", body[:200])
             value = json.loads(body) if body.strip() else []
             chunk = value if isinstance(value, list) else [value]
             items.extend(chunk)
@@ -311,7 +339,7 @@ class GH:
                 return self._cached_pages(path)
             body = self._cached_get(path)
             if looks_like_api_error(body):
-                raise GHError(f"GET {path}: API error: {body[:200]}")
+                raise GHError(f"GET {path}: API error: {body[:200]}", body[:200])
             return json.loads(body) if body.strip() else None
         args = ["api", path]
         if paginate:
@@ -322,7 +350,7 @@ class GH:
         if jq:
             return out
         if looks_like_api_error(out):
-            raise GHError(f"GET {path}: API error: {out[:200]}")
+            raise GHError(f"GET {path}: API error: {out[:200]}", out[:200])
         if paginate:
             # --paginate concatenates JSON arrays; parse each top-level array and join them.
             items, decoder, pos, text, pages = [], json.JSONDecoder(), 0, out.strip(), 0
@@ -344,7 +372,7 @@ class GH:
                 args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
         out = json.loads(self._read(args) or "{}")
         if out.get("errors"):
-            raise GHError(f"graphql: {str(out['errors'])[:300]}")
+            raise GHError(f"graphql: {str(out['errors'])[:300]}", str(out["errors"])[:300])
         return out.get("data") or {}
 
     def write(self, method: str, path: str, payload: dict | None = None) -> dict | None:
