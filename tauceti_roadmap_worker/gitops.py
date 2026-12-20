@@ -37,10 +37,19 @@ class BranchMoved(GitError):
 def git(cwd: Path | None, *args: str, check: bool = True, timeout: int = 900) -> str:
     cmd = ["git", *CRED] + (["-C", str(cwd)] if cwd else []) + list(args)
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+    out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="surrogateescape",
+                         timeout=timeout, env=env)
     if check and out.returncode != 0:
         raise GitError(f"git {' '.join(args[:3])}: {out.stderr.strip()[:300]}")
     return out.stdout
+
+
+def names(cwd: Path | None, *args: str, check: bool = True, timeout: int = 900) -> list[str]:
+    """The paths git lists with `args` (a listing that takes `-z`, which is put after its command, before
+    any `--`), split on NUL: a name of a tree is data, taken as git stores it (a byte that is not UTF-8
+    kept as the file system's escape), never unquoted and never trimmed (a name may begin with a line
+    break). `git log --format=` lists each commit's names one after the other, with nothing between."""
+    return [item for item in git(cwd, args[0], "-z", *args[1:], check=check, timeout=timeout).split("\0") if item]
 
 
 def url(repo: str) -> str:

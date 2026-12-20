@@ -492,6 +492,38 @@ def tree_entries(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> di
     return out
 
 
+def entry_modes(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> dict[tuple[str, str], str]:
+    """The git mode of each file of `wanted` ((commit, path) pairs) at that commit, as git writes it
+    (`100644`, `100755`, `120000` for a link, `160000` for a submodule), read from the entries of its folder
+    (`object(expression: "<commit>:<folder>") { ... on Tree { entries { name mode } } }`), four times `batch`
+    folders per GraphQL query. A pair whose folder, or whose entry, GitHub did not give is left out."""
+    out: dict[tuple[str, str], str] = {}
+    if not wanted or not hasattr(gh, "graphql"):
+        return out
+    owner, name = repo.split("/", 1)
+    folders = sorted({(sha, path.rpartition("/")[0]) for sha, path in wanted})
+    found: dict[tuple[str, str], dict] = {}
+    for chunk in chunks(folders, max(batch, 1) * 4):
+        fields = " ".join(f"m{i}: object(expression: {json.dumps(f'{sha}:{folder}')}) "
+                          "{ ... on Tree { entries { name mode } } }" for i, (sha, folder) in enumerate(chunk))
+        try:
+            data = gh.graphql(f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) "
+                              f"{{ {fields} }} }}", owner=owner, name=name)
+        except GHError:
+            continue
+        nodes = (data or {}).get("repository") or {}
+        for i, pair in enumerate(chunk):
+            entries = (nodes.get(f"m{i}") or {}).get("entries") if isinstance(nodes.get(f"m{i}"), dict) else None
+            if isinstance(entries, list):
+                found[pair] = {str(e.get("name")): e.get("mode") for e in entries if isinstance(e, dict)}
+    for sha, path in wanted:
+        folder, _sep, leaf = path.rpartition("/")
+        mode = found.get((sha, folder), {}).get(leaf)
+        if isinstance(mode, int) and not isinstance(mode, bool):
+            out[(sha, path)] = f"{mode:06o}"
+    return out
+
+
 def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> dict[tuple[str, str], str | None]:
     """The text of each file at each commit (`wanted`: (commit, path) pairs), four times `batch` pairs
     per GraphQL query (`object(expression:) { ... on Blob { text isTruncated } }`); a text GraphQL cut

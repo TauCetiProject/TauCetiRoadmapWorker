@@ -75,6 +75,8 @@ FOLDER_README = f"{RECORDS}/README.md"          # the folder's README: no record
 KINDS = ("editorial", "strengthened")
 PLACEHOLDER = "editorial or strengthened"       # the kind of the entries the check suggests, which it refuses
 UNCLASSIFIED = "unclassified"
+BOTH = "both kinds"                 # a record that gives one transition two kinds (the check reads it unclassified)
+CLASSIFIED = "classified"           # the check reads a kind, which this reader cannot tell
 TIMEOUT = 300           # seconds a run; the check takes about 15 s on the full tree
 LISTING_RUNS = 40       # runs `listing` makes at most (the check lists ten transitions a roadmap a run)
 LISTING_NAME = "fprecords-listing.toml"         # the scratch record `listing` writes in the throwaway tree
@@ -102,9 +104,21 @@ SUMMARY = re.compile(r"^check_fingerprint_changes: (?P<sections>\d+) sections? o
                      r"files(?:; (?P<moved>\d+) items? that a goal moves to another line of (?:its|their) key)?\.$")
 EARLY_SUMMARY = re.compile(r"^check_fingerprint_changes: (?P<sections>\d+) sections change fingerprint against "
                            r"(?P<base>\S+); none is read as classified until the record files are fixed\.$")
-SUGGESTED = re.compile(r"^To record them, write a new file, such as (?P<path>\S+\.toml), with these entries, ")
+SUGGESTED = re.compile(r"^To record them, write a new file, such as (?P<path>\S+\.toml), with these entries, and "
+                       r"replace each kind with \"editorial\" if what must be proved is unchanged, or \"strengthened\" "
+                       r"if the section now requires more or lost a result it rested on:$")
 ALTERNATIVE = re.compile(r"^or, (?:for these \d+ sections of \S+ at once|as an entry for \S+):$")
-COVERS = "A [[roadmap]] entry covers exactly the sections it was computed for:"
+COVERS = ("A [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries "
+          "for some of them, run this again for the rest's.")
+# The forms the content repository gives what the check prints of a tree: a roadmap's README under the roadmap
+# folders, a roadmap id (`roadmap_ids.py`), a key in the slug alphabet (`gen_umbrella.make_slug`), a fingerprint
+# and a digest in hex. An output that prints another form came from a tree that can forge the check's lines.
+README_FORM = re.compile(r"(?:TauCetiRoadmap|Completed)(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+/README\.md")
+ROADMAP_FORM = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+KEY_FORM = re.compile(r"[A-Za-z][A-Za-z0-9]*\.[A-Za-z0-9_.-]+")
+FP_FORM = re.compile(r"[0-9a-f]{12}")
+DIGEST_FORM = re.compile(r"[0-9a-f]{64}")
+WATCHED = ("TauCetiRoadmap", "Completed", "goals")      # the folders whose paths the check prints or reads
 ELAPSED = re.compile(r"^\(\d+ s\)$")
 OWN_ERROR = re.compile(r"^error: (?P<text>.+)$")     # the check's own error on its error output (a goal that fails)
 SUMMARY_ANY = re.compile(r"^check_fingerprint_changes: ", re.M)
@@ -135,7 +149,12 @@ class Transition:
     remark: str = ""                    # “old title” → “new title”, when the id now names another section
     shared: tuple[int, ...] = ()        # the other lines of the README given the key too
     fp_rule: int = 0
-    state: str = UNCLASSIFIED           # as the check reads the merge: editorial, strengthened or unclassified
+    state: str = UNCLASSIFIED           # the kind the worker carries from the record (confirmed by the check), or none
+    said: str = ""                      # what the pull request's record says of it: a kind, BOTH (two kinds), ''
+    #                                     nothing
+    read: str = ""                      # what the check reads of that record as it stands: a kind, UNCLASSIFIED,
+    #                                     CLASSIFIED (some kind, not told), '' not known
+    tail: str = ""                      # what its line held after its reason that is no remark the check makes
 
     @property
     def roadmap(self) -> str:
@@ -211,7 +230,7 @@ def parse(output: str, errors: str, returncode: int) -> FingerprintCheck:
     blocks: list[list[str]] = []
     block: list[str] | None = None
     summary = False
-    for raw in output.splitlines():
+    for raw in output.split("\n"):              # (a line ends at a line feed alone: a name may hold another break)
         line = raw.rstrip()
         if block is not None:
             if line and not ENTRY_HEAD.match(line):
@@ -241,7 +260,7 @@ def parse(output: str, errors: str, returncode: int) -> FingerprintCheck:
             check.counts = {"sections": int(m["sections"])}
         elif m := SUGGESTED.match(line):
             check.suggested = m["path"]
-        elif not (ALTERNATIVE.match(line) or line.startswith(COVERS) or ELAPSED.match(line)):
+        elif not (ALTERNATIVE.match(line) or line == COVERS or ELAPSED.match(line)):
             check.unparsed.append(line)
     if block is not None:
         blocks.append(block)
@@ -249,6 +268,8 @@ def parse(output: str, errors: str, returncode: int) -> FingerprintCheck:
         read_entry(check, lines)
     if not summary:
         return failed(f"exited {returncode} without its summary line")
+    if odd := forms_problem(check):
+        return failed(f"printed {odd}, of a form the content repository does not give it: its output is not read")
     found = check.early or check.problems or any(check.counts.get(k) for k in ("unclassified", "problems", "moved"))
     if bool(found) != (returncode == 1):
         return failed(f"exited {returncode}, which its summary contradicts")
@@ -264,9 +285,41 @@ def transition_of(m: re.Match) -> Transition:
     rest, shared = m["rest"], ()
     if s := SHARED.search(rest):
         shared, rest = tuple(int(x) for x in s["lines"].split(", ")), rest[:s.start()]
-    remark = r["titles"] if (r := REASSIGNED.match(rest)) else rest
+    remark = r["titles"] if (r := REASSIGNED.match(rest)) else ""
     return Transition(m["key"], m["from"], m["to"], file=m["file"], line=int(m["line"]), reason=m["reason"],
-                      remark=remark.strip(), shared=shared)
+                      remark=remark.strip(), shared=shared, tail="" if r or not rest.strip() else rest)
+
+
+def forms_problem(check: FingerprintCheck) -> str:
+    """What of a run's lines is not of a form the content repository gives it ('' when all are): each
+    transition's README, key, fingerprints and remark, each roadmap id, the entries it suggests, which must
+    be exactly the transitions it lists of a roadmap with ten or fewer, and each roadmap's count."""
+    by_roadmap: dict[str, set] = {}
+    for t in check.transitions:
+        if not (README_FORM.fullmatch(t.file) and KEY_FORM.fullmatch(t.key) and FP_FORM.fullmatch(t.from_fp)
+                and FP_FORM.fullmatch(t.to_fp) and not t.tail):
+            return f"a transition {shown(t.file + ' ' + t.key)}"
+        by_roadmap.setdefault(t.roadmap, set()).add(t.transition)
+    for roadmap in (*check.hidden, *check.roadmaps):
+        if not ROADMAP_FORM.fullmatch(roadmap):
+            return f"a roadmap id {shown(roadmap)}"
+    for key, a, b in check.entries:
+        if not (KEY_FORM.fullmatch(key) and FP_FORM.fullmatch(a) and FP_FORM.fullmatch(b)):
+            return f"an entry {shown(key)}"
+    for roadmap, (digest, count) in check.roadmaps.items():
+        listed = len(by_roadmap.get(roadmap, ())) + check.hidden.get(roadmap, 0)
+        if not DIGEST_FORM.fullmatch(digest) or listed != count:
+            return f"the entry of roadmap {shown(roadmap)}"
+    if not check.early and set(check.roadmaps) != set(by_roadmap) | set(check.hidden):
+        return "suggestions for other roadmaps than it lists"
+    for roadmap, listed in by_roadmap.items():
+        printed = {e for e in check.entries if e[0].split(".", 1)[0] == roadmap}
+        wanted = listed if len(listed) <= 10 and roadmap not in check.hidden else set()
+        if printed != wanted:
+            return f"suggested entries of {shown(roadmap)} that are not the transitions it lists"
+    if {e[0].split(".", 1)[0] for e in check.entries} - set(by_roadmap):
+        return "suggested entries of a roadmap it lists nothing of"
+    return ""
 
 
 def read_entry(check: FingerprintCheck, lines: list[str]) -> None:
@@ -326,7 +379,7 @@ def inside(tree: Path, relative: str) -> Path:
     parts = PurePosixPath(relative).parts
     if (not parts or PurePosixPath(relative).is_absolute() or ".." in parts
             or PurePosixPath(relative).as_posix() != relative):
-        raise UnsafePath(f"{relative!r} is not a path inside the tree")
+        raise UnsafePath(f"{shown(relative)} is not a path inside the tree")
     path = Path(tree)
     for n, part in enumerate(parts, 1):
         path = path / part
@@ -336,11 +389,11 @@ def inside(tree: Path, relative: str) -> Path:
             return Path(tree, *parts)
         where = "/".join(parts[:n])
         if stat.S_ISLNK(mode):
-            raise UnsafePath(f"{where} is a symbolic link")
+            raise UnsafePath(f"{shown(where)} is a symbolic link")
         if n < len(parts) and not stat.S_ISDIR(mode):
-            raise UnsafePath(f"{where} is not a directory")
+            raise UnsafePath(f"{shown(where)} is not a directory")
         if n == len(parts) and not stat.S_ISREG(mode):
-            raise UnsafePath(f"{where} is not a regular file")
+            raise UnsafePath(f"{shown(where)} is not a regular file")
     return path
 
 
@@ -396,7 +449,8 @@ def tree_entries(root: Path, rev: str, *paths: str, recursive: bool = False) -> 
 
 
 def mode_name(mode: str) -> str:
-    return {"120000": "symbolic link", "160000": "submodule", "040000": "folder"}.get(mode, f"entry of mode {mode}")
+    return {"120000": "a symbolic link", "160000": "a submodule", "040000": "a folder"}.get(mode,
+                                                                                         f"an entry of mode {mode}")
 
 
 # --- the merge, in a throwaway tree with the trusted scripts --------------------------------------
@@ -414,14 +468,20 @@ def record_files(root: Path, rev: str) -> set[str]:
 #
 # The worker's checks of what a pull request changes outside its roadmap folders (the push gate, the
 # reviewer's listing, carried acceptance, a repair carried onto a moved head) take the pull request's own
-# record file as no such change. They ask these.
+# record file as no such change. They ask these. A name of the pull request's tree is data: only a regular
+# file under a name the check takes is a record here, and git's listings are read with `-z`.
+
+class ListingFailed(RuntimeError):
+    """git could not list what the record files are: none is taken for the pull request's own."""
+
 
 def record_path(path: str) -> bool:
-    """Whether `path` is at a record file's place: a `*.toml` directly under `RECORDS`. The folder's
-    README, a file in a subfolder and every other path are not. A name the check refuses is still at
-    that place: whether the file is a valid record is the check's to say, and the review's."""
+    """Whether `path` is at a record file's place under a name the content repository's check takes: a
+    `NAME.toml` directly under `RECORDS`, NAME of letters, digits, `.`, `_` and `-` (`FILE_NAME`, the
+    check's own rule). The folder's README, a file in a subfolder, a name the check refuses and every
+    other path are not: they stay changes outside the roadmaps, which the gate and the reviewer see."""
     folder, _sep, name = path.rpartition("/")
-    return folder == RECORDS and name.endswith(".toml")
+    return folder == RECORDS and bool(FILE_NAME.fullmatch(name))
 
 
 def is_record_path(path: str, base) -> bool:
@@ -435,28 +495,56 @@ def is_record_path(path: str, base) -> bool:
 
 
 def own_records_in(listing: str, base) -> set[str]:
-    """The pull request's own record files (`is_record_path`, `base` as there) among the paths of
-    `listing`, what `git diff --name-status -M` or `git log --format= --name-status -M` prints for
-    commits of the pull request. A path that a rename or a copy names, on either side, is none: a
-    listing of names gives a renamed file under its new name alone, so a record file the base has,
-    moved to another name, would leave unseen."""
-    out = set()
-    for line in listing.splitlines():
-        status, *paths = line.split("\t")
-        if len(paths) == 1 and status[:1] in ("A", "M", "D") and is_record_path(paths[0], base):
+    """The pull request's own record files (`is_record_path`, `base` as there) among the entries of
+    `listing`, what `git diff --raw -z` or `git log --format= --raw -z` prints for commits of the pull
+    request: `:<old mode> <new mode> <old id> <new id> <status>`, NUL, the path (two paths for a rename
+    or a copy), NUL. A path counts only when git lists it as a regular file (mode 100644 or 100755: the
+    new mode for an addition or an edit, the old one for a removal; a link, a submodule or a type change
+    never), added, edited or removed; a path a rename or a copy names, on either side, never: a listing
+    of names gives a renamed file under its new name alone, so a record file the base has, moved to
+    another name, would leave unseen."""
+    out, items, at = set(), listing.split("\0"), 0
+    while at < len(items):
+        meta, at = items[at].lstrip("\n"), at + 1
+        fields = meta[1:].split() if meta.startswith(":") else []
+        if len(fields) < 5:
+            continue
+        old, new, status = fields[0], fields[1], fields[4][:1]
+        width = 2 if status in ("R", "C") else 1
+        paths, at = items[at:at + width], at + width
+        mode = old if status == "D" else new
+        if width == 1 and len(paths) == 1 and status in ("A", "M", "D") and mode in REGULAR \
+                and is_record_path(paths[0], base):
             out.add(paths[0])
     return out
 
 
-def own_records(git, bases, *listing: str) -> set[str]:
-    """`own_records_in` of what `git(*listing)` prints, against the record files that `git` lists at
-    each of `bases`. `git(*args) -> str` runs git where the commits are and raises when git fails (a
-    listing of the base that failed must not read as an empty one); what it raises is the caller's,
-    which then takes no file for the pull request's own record."""
-    base: set[str] = set()
-    for rev in bases:
-        base |= set(git("ls-tree", "-r", "--name-only", rev, "--", f"{RECORDS}/").splitlines())
-    return own_records_in(git(*listing), base)
+def own_records(cwd: Path, bases, *listing: str) -> set[str]:
+    """`own_records_in` of what `git <listing>` prints in `cwd` (a listing with `--raw -z`), against the
+    record files git lists at each of `bases` (`record_files`). ListingFailed when git fails: a listing of
+    the base that failed must not read as an empty one, and the caller then takes no file for the pull
+    request's own record."""
+    try:
+        base: set[str] = set()
+        for rev in bases:
+            base |= record_files(Path(cwd), rev)
+        return own_records_in(_must_raw(Path(cwd), *listing), base)
+    except (sections.GitFailed, OSError, subprocess.SubprocessError) as exc:
+        raise ListingFailed(str(exc)[:200]) from exc
+
+
+def shown(text: str, limit: int = 120) -> str:
+    """`text`, a string of a pull request's tree (a name, a path, git's words about one), as the worker's own
+    words may quote it: in quotes, ASCII on one line (every other character, a line break, a backtick and
+    a byte that is not UTF-8 escaped), at most `limit` characters."""
+    quoted = ascii(str(text)).replace("`", "\\x60")
+    return quoted if len(quoted) <= limit + 2 else quoted[:limit + 1] + "..." + quoted[0]
+
+
+def own_name(path: str) -> str:
+    """An own record's path as the command prints it: as it is when the check takes it for a record's
+    name (`record_path`), else quoted (`shown`)."""
+    return path if record_path(path) else shown(path)
 
 
 def unlink_leaving(tree: Path) -> list[str]:
@@ -489,7 +577,9 @@ class MergedTree:
 
     `refused`: the records folder, or a record file of the pull request's own, is not a plain folder or
     a regular file, at the head or in the merge (a link, a submodule): nothing of it is read or written,
-    since a write there could land outside the tree, and what it should be is a person's decision."""
+    since a write there could land outside the tree, and what it should be is a person's decision. Also
+    refused: a merge with a path under the folders the check reads (`WATCHED`) that holds a character that
+    is not printable, since the check prints such paths in lines a line break in one could forge."""
 
     def __init__(self, root: Path, checker: str, *, merge: str = "", head: str = "", base: str = "",
                  work: Path | None = None, base_name: str = "main"):
@@ -501,6 +591,7 @@ class MergedTree:
         self.own: list[str] = []                    # the pull request's own record files
         self.main_records: set[str] = set()         # the record files the base has
         self.unlinked: list[str] = []               # links of the merge that left it, removed
+        self.deadline: float | None = None          # (`time.monotonic`) no run of the check goes past it
         self._tmp: tempfile.TemporaryDirectory | None = None
 
     @property
@@ -554,18 +645,23 @@ class MergedTree:
     def refusal(self, tree: Path, at_head: dict[str, str]) -> str:
         """Why the records folder or an own record file is not read or written (`refused`), or ''."""
         def said(path: str, what: str, wanted: str) -> str:
-            return (f"`{path}` is {what} in the pull request's tree, not {wanted}: nothing is read or written "
+            return (f"{shown(path)} is {what} in the pull request's tree, not {wanted}: nothing is read or written "
                     "through it, and what it should be is a person's decision")
+        for path in _must_raw(tree, "ls-files", "-z", "--", *WATCHED).split("\0"):
+            if path and not path.isprintable():
+                return (f"{shown(path)} holds a character that is not printable (a line break, a control character "
+                        "or a byte that is not UTF-8): the check prints such a path in its lines, which a name of "
+                        "that kind could forge, so nothing is checked, and a person renames it")
         folders = tree_entries(self.root, self.head, "goals", RECORDS)
         for path in ("goals", RECORDS):
             if path in folders and folders[path] != "040000":
-                return said(path, f"a {mode_name(folders[path])}", "a folder")
+                return said(path, mode_name(folders[path]), "a folder")
         for path in self.own:
             if at_head[path] not in REGULAR:
-                return said(path, f"a {mode_name(at_head[path])}", "a record file")
+                return said(path, mode_name(at_head[path]), "a record file")
             folder, _sep, name = path.rpartition("/")
             if folder != RECORDS or not FILE_NAME.fullmatch(name):
-                return (f"{path!r} is not a name the check takes for a record file ({RECORDS}/NAME.toml, NAME of "
+                return (f"{shown(path)} is not a name the check takes for a record file ({RECORDS}/NAME.toml, NAME of "
                         "letters, digits, `.`, `_` and `-`): nothing is read or written under it, and a person "
                         "renames it")
         for path in ("goals", RECORDS):
@@ -593,11 +689,16 @@ class MergedTree:
         safe to write, makes the run a failure: nothing is written."""
         if not self.ready:          # (a conflict, a refusal are the tree's to say: nothing ran)
             return FingerprintCheck(ran=bool(self.failure), failure=self.failure, unavailable=self.unavailable)
+        if self.deadline is not None:
+            left = self.deadline - time.monotonic()
+            if left < 1:
+                return FingerprintCheck(ran=True, base=self.base, failure="the time given to the check ran out")
+            timeout = int(min(timeout or TIMEOUT, left))
         saved: dict[str, bytes | None] = {}
         try:
             for path, text in (files or {}).items():
                 if not path.startswith(f"{RECORDS}/") or path == FOLDER_README:
-                    raise UnsafePath(f"{path!r} is not a record's place")
+                    raise UnsafePath(f"{shown(path)} is not a record's place")
                 saved[path] = read_inside(self.tree, path)
                 write_inside(self.tree, path, None if text is None else text.encode("utf-8"))
             return run(self.tree, self.base, timeout, tmpdir=self.work)
@@ -648,6 +749,7 @@ class Inspection:
     # the evidence a [[roadmap]] entry of it matches (`own_entries`)
     probed: dict[str, tuple[str, int]] = field(default_factory=dict)
     incomplete: list[str] = field(default_factory=list)    # why the check's output was not read in full
+    record_problems: list[str] = field(default_factory=list)   # the record's problems as it stands, stale ones aside
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -673,27 +775,27 @@ class Inspection:
                 "transitions": [t.to_dict() for t in self.transitions]}
 
 
-def listing(tree: MergedTree, clear: dict[str, None], first: FingerprintCheck
+def listing(tree: MergedTree, files: dict[str, str | None], first: FingerprintCheck
             ) -> tuple[dict[tuple, Transition], str, list[str]]:
-    """Every transition `first` (a run with the pull request's own record files set aside: `clear`)
-    leaves unclassified, by (key, from_fp, to_fp); '' or why they could not all be listed; why a run's
-    output was not read in full. The check lists ten a roadmap: while it hides some, it runs again with
-    those listed so far classified by a scratch record of the throwaway tree (`LISTING_NAME`, written
-    inside the tree as every record is, `MergedTree.run`), which lists the next ten. Nothing that scratch
-    record says is read as a classification. The transitions listed must number what the check counts,
-    in all and roadmap by roadmap."""
+    """Every transition `first` (a run with `files` in place of what the merge holds there: the pull
+    request's own record set aside, or a candidate record) leaves unclassified, by (key, from_fp, to_fp);
+    '' or why they could not all be listed; why a run's output was not read in full. The check lists ten
+    a roadmap: while it hides some, it runs again with those listed so far classified by a scratch record
+    of the throwaway tree (`LISTING_NAME`, written inside the tree as every record is, `MergedTree.run`),
+    which lists the next ten. Nothing that scratch record says is read as a classification. The
+    transitions listed must number what the check counts, in all and roadmap by roadmap."""
     found = {t.transition: t for t in first.transitions}
     hidden, runs, partial = dict(first.hidden), 1, []
     name = next(f"{RECORDS}/{n}{LISTING_NAME}" for n in ("", *range(2, 100))
-                if f"{RECORDS}/{n}{LISTING_NAME}" not in tree.main_records)
+                if f"{RECORDS}/{n}{LISTING_NAME}" not in {*tree.main_records, *files})
     rule = first.fp_rule
     while hidden:
         if runs >= LISTING_RUNS or not rule:
             return found, f"the check lists ten transitions a roadmap a run, and {runs} runs did not list them all", []
         scratch = [{"key": k, "from_fp": a, "to_fp": b, "fp_rule": rule, "kind": "editorial"} for k, a, b in found]
-        more = tree.run({**clear, name: render(scratch, [])})
+        more = tree.run({**files, name: render(scratch, [])})
         runs += 1
-        if not more.completed or more.early:
+        if not more.completed or more.early or more.problems:
             why = more.failure or more.error or "; ".join(more.problems[:2])
             return found, f"the check failed while it listed the transitions: {why}", []
         partial += more.incomplete
@@ -712,47 +814,170 @@ def listing(tree: MergedTree, clear: dict[str, None], first: FingerprintCheck
     return found, "", partial
 
 
-def section_entries_of(record: dict) -> list[dict]:
-    """The `[[section]]` entries of a record that the check reads (every one of a record it found no
-    problem in), each with its note when that is text; ValueError, KeyError or TypeError otherwise."""
-    entries = record.get("section") or []
-    if not isinstance(entries, list):
-        raise TypeError("`section` is not an array of tables")
-    return [{**{k: e[k] for k in ("key", "from_fp", "to_fp", "fp_rule", "kind")},
-             **({"note": e["note"]} if isinstance(e.get("note"), str) else {})} for e in entries]
+def record_forms(record: dict) -> str:
+    """What string of a record's entries is not of a form the check itself prints ('' when none is): a key,
+    fingerprints, a roadmap id or a digest. The check prints such strings of an entry back in its lines, so
+    one of another form (a line break in a key) could forge them."""
+    for e in record.get("section") or [] if isinstance(record.get("section"), list) else []:
+        if isinstance(e, dict):
+            for k, form in (("key", KEY_FORM), ("from_fp", FP_FORM), ("to_fp", FP_FORM)):
+                if isinstance(e.get(k), str) and not form.fullmatch(e[k]):
+                    return f"a [[section]] entry's {k} {shown(e[k])}"
+    for e in record.get("roadmap") or [] if isinstance(record.get("roadmap"), list) else []:
+        if isinstance(e, dict):
+            for k, form in (("roadmap", ROADMAP_FORM), ("digest", DIGEST_FORM)):
+                if isinstance(e.get(k), str) and not form.fullmatch(e[k]):
+                    return f"a [[roadmap]] entry's {k} {shown(e[k])}"
+    return ""
 
 
-def inspect(tree: MergedTree) -> Inspection:
+def record_says(record: dict, transitions: list[Transition], rule: int) -> dict[tuple, str]:
+    """What the record's entries say of each transition, as the check groups them: the one kind its
+    `[[section]]` entries give it, BOTH for two, else the one kind of its roadmap's `[[roadmap]]` entries
+    for one not named by a `[[section]]` entry; nothing ('') otherwise. Whether an entry matches is the
+    check's to say (`Transition.read`); this is the record's own words."""
+    named: dict[tuple, set] = {}
+    for e in record.get("section") or [] if isinstance(record.get("section"), list) else []:
+        if isinstance(e, dict) and _text(e.get("key"), e.get("from_fp"), e.get("to_fp")) \
+                and (not rule or e.get("fp_rule") == rule):
+            named.setdefault((e["key"], e["from_fp"], e["to_fp"]), set()).add(e.get("kind"))
+    bulk: dict[str, set] = {}
+    for e in record.get("roadmap") or [] if isinstance(record.get("roadmap"), list) else []:
+        if isinstance(e, dict) and _text(e.get("roadmap")):
+            bulk.setdefault(e["roadmap"], set()).add(e.get("kind"))
+    out = {}
+    for t in transitions:
+        kinds = named.get(t.transition) if t.transition in named else bulk.get(t.roadmap, set())
+        kinds = {k for k in kinds if isinstance(k, str)}
+        out[t.transition] = (BOTH if len(kinds) > 1 else next(iter(kinds)) if kinds and kinds <= set(KINDS)
+                             else "")
+    return out
+
+
+def record_note(record: dict, t: Transition) -> str:
+    """The `note` of the entry of `record` that speaks of `t` (`record_says`): of its one `[[section]]`
+    entry, else of its roadmap's one `[[roadmap]]` entry when no `[[section]]` entry names it; '' for none,
+    for several, or for a note that is not text."""
+    sections_ = [e for e in record.get("section") or [] if isinstance(e, dict)] \
+        if isinstance(record.get("section"), list) else []
+    named = [e for e in sections_ if (e.get("key"), e.get("from_fp"), e.get("to_fp")) == t.transition]
+    if not named:
+        named = [e for e in record.get("roadmap") or [] if isinstance(e, dict) and e.get("roadmap") == t.roadmap] \
+            if isinstance(record.get("roadmap"), list) else []
+    note = named[0].get("note") if len(named) == 1 else ""
+    return note if isinstance(note, str) else ""
+
+
+def as_read(check: FingerprintCheck, transitions: list[Transition], said: dict[tuple, str]) -> dict[tuple, str]:
+    """What the check, run with the record as it stands (`check`), reads of each transition: UNCLASSIFIED for
+    one it lists, or for every transition of a roadmap whose listed and hidden ones are all it has; for one it
+    does not list, of a roadmap it hides nothing of, the kind the record gives it (CLASSIFIED when the record
+    gives none or two); '' where it hides some and this one is not among those it lists."""
+    listed = {t.transition for t in check.transitions}
+    out = {}
+    for t in transitions:
+        mine = [x for x in transitions if x.roadmap == t.roadmap]
+        if t.transition in listed or check.early:
+            out[t.transition] = UNCLASSIFIED
+        elif sum(1 for x in mine if x.transition in listed) + check.hidden.get(t.roadmap, 0) >= len(mine):
+            out[t.transition] = UNCLASSIFIED
+        elif t.roadmap in check.hidden:
+            out[t.transition] = ""
+        else:
+            out[t.transition] = said.get(t.transition) if said.get(t.transition) in KINDS else CLASSIFIED
+    return out
+
+
+def candidate_text(own: "OwnEntries") -> str:
+    """The record the worker would carry from the own one: its entries `own_entries` keeps, as they are."""
+    sections_ = [{**{k: e[k] for k in ("key", "from_fp", "to_fp", "fp_rule", "kind")}, "note": e.get("note") or ""}
+                 for e in own.sections.values()]
+    bulk = [{**{k: e[k] for k in ("roadmap", "kind", "fp_rule", "sections", "digest")}, "note": e.get("note") or ""}
+            for e in own.roadmaps.values()]
+    return render(sections_, bulk)
+
+
+def covered(own: "OwnEntries", transitions: list[Transition]) -> dict[tuple, str]:
+    """The kind each transition gets from the entries `own` keeps: its `[[section]]` entry's, else its
+    roadmap's `[[roadmap]]` entry's."""
+    out = {}
+    for t in transitions:
+        if t.transition in own.sections:
+            out[t.transition] = own.sections[t.transition]["kind"]
+        elif t.roadmap in own.roadmaps and t.transition not in own.named:
+            out[t.transition] = own.roadmaps[t.roadmap]["kind"]
+    return out
+
+
+def confirm(tree: MergedTree, insp: Inspection, files: dict[str, str | None], kinds: dict[tuple, str],
+            first: FingerprintCheck | None = None) -> str:
+    """'' when the check, run with `files` in place (a candidate record), reads exactly `kinds`
+    (transition -> kind) and nothing else of the transitions `insp` lists: no problem, every transition
+    not in `kinds` listed as unclassified and every one in it not (the sets, from the check's own lines for
+    this run, every one listed: `listing`), and its counts those of main's records plus `kinds`. Else why
+    not. `first`: the run with `files` in place, when it was made already."""
+    first = first if first is not None else tree.run(files)
+    if not first.completed or first.early or first.problems or first.incomplete:
+        return ("the check, with that record in place, "
+                + (first.failure or first.error or "; ".join([*first.problems, *first.incomplete][:2])
+                   or "stops at problems with it"))
+    found, why, partial = listing(tree, files, first)
+    if why or partial:
+        return f"the check, with that record in place: {why or partial[0]}"
+    left, wanted = set(found), {t.transition for t in insp.transitions} - set(kinds)
+    if left != wanted:
+        odd = sorted(left ^ wanted)[:3]
+        return ("the check, with that record in place, reads other transitions as unclassified than the record "
+                "leaves: " + ", ".join(f"{k} {a} → {b}" for k, a, b in odd))
+    c = first.counts
+    said = (c.get("editorial", 0), c.get("strengthened", 0))
+    meant = tuple(sum(1 for v in kinds.values() if v == k) + made for k, made in zip(KINDS, insp.main_kinds))
+    if said != meant:
+        return f"the check, with that record in place, counts {said[0]} editorial and {said[1]} strengthened, not " \
+               f"{meant[0]} and {meant[1]}"
+    return ""
+
+
+def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
     """The merge in `tree` read: the check as it stands, then with the pull request's own record files
-    set aside and every transition listed (`listing`), each with the state the check gives it, read from
-    the own record file's entries for which the check's output gives positive evidence (`own_entries`),
-    and only when those states agree with the check's counts (else none is: `own_mismatch`)."""
+    set aside and every transition listed (`listing`). Each transition then has what the own record says of
+    it (`said`), what the check reads of that record as it stands (`read`), and the kind the worker carries
+    from it (`state`): only the entries the check's output gives evidence for (`own_entries`), and only when
+    the check, run with exactly that candidate record in place, confirms the exact sets (`confirm`; else
+    none: `own_mismatch`). `deadline` (a `time.monotonic` value): no run starts after it, and a run that
+    would end after it is cut there (a failure of the check)."""
     out = Inspection(head=tree.head, base=tree.base, merge=tree.merge, failure=tree.failure, conflict=tree.conflict,
                      unavailable=tree.unavailable, blocked=tree.refused, own=list(tree.own),
                      main_records=set(tree.main_records))
     if tree.unlinked:
         out.notes.append("links of the pull request's tree that leave it were removed before the check ran: "
-                         + ", ".join(tree.unlinked[:5]) + (" and more" if len(tree.unlinked) > 5 else ""))
+                         + ", ".join(shown(x) for x in tree.unlinked[:5])
+                         + (" and more" if len(tree.unlinked) > 5 else ""))
     if not tree.ready:
         return out
-    out.check = tree.run()
-    if out.check.error:
-        out.blocked = f"the check stops with an error of its own: {out.check.error}"
-        return out
-    if not out.check.completed:
-        out.failure, out.unavailable = out.check.failure, out.check.unavailable
-        return out
+    tree.deadline = deadline
     if len(out.own) == 1:
         out.own_text = tree.text(out.own[0])
         try:
             data = tomllib.loads(out.own_text)
             out.own_record = data if isinstance(data, dict) else {}
         except tomllib.TOMLDecodeError as exc:
-            out.own_problem = f"{out.own[0]} does not parse: {exc}"
-    clear = dict.fromkeys(out.own)
+            out.own_problem = f"{out.own[0]} does not parse: {shown(str(exc))}"
+        if odd := record_forms(out.own_record):
+            out.blocked = (f"the pull request's record holds {odd}, of a form the check never prints: nothing of the "
+                           "record is read, and a person mends it")
+            return out
+    out.check = tree.run()
+    if out.check.error:
+        out.blocked = f"the check stops with an error of its own: {shown(out.check.error, 200)}"
+        return out
+    if not out.check.completed:
+        out.failure, out.unavailable = out.check.failure, out.check.unavailable
+        return out
+    clear: dict[str, str | None] = dict.fromkeys(out.own)
     opened = tree.run(clear) if out.own else out.check
     if opened.error:
-        out.blocked = f"the check stops with an error of its own: {opened.error}"
+        out.blocked = f"the check stops with an error of its own: {shown(opened.error, 200)}"
         return out
     if not opened.completed:
         out.failure = opened.failure or "the check did not run with the record files of the pull request set aside"
@@ -772,44 +997,38 @@ def inspect(tree: MergedTree) -> Inspection:
     for t in found.values():
         t.fp_rule = opened.entries.get(t.transition) or opened.fp_rule
     out.transitions = sorted(found.values(), key=lambda t: (t.roadmap, t.file, t.line, t.transition))
-    if out.own_record.get("roadmap") and not out.check.early and not out.incomplete:
-        # (a [[roadmap]] entry matches when the check, with only the record's [[section]] entries in place,
-        # prints for its roadmap the digest and count the entry has: nothing less counts)
-        # (only entries of a listed transition: the others would print the record's own strings back)
-        try:
-            listed = {t.transition for t in out.transitions}
-            only = [e for e in section_entries_of(out.own_record) if (e["key"], e["from_fp"], e["to_fp"]) in listed]
-            probe = tree.run({out.own[0]: render(only, [])}) if only else opened
-        except (ValueError, KeyError, TypeError) as exc:
-            probe = FingerprintCheck(ran=True,
-                                     failure=f"the record's [[section]] entries could not be set alone: {exc}")
-        if probe.completed and not probe.early and not probe.incomplete:
-            out.probed = dict(probe.roadmaps)
-        else:
-            out.incomplete += probe.incomplete or [probe.failure or probe.error or "the check of the record's "
-                                                   "[[section]] entries alone stopped at problems"]
-    own = own_entries(out)
-    for t in out.transitions:
-        if out.check.early:
-            continue
-        if t.transition in own.sections:
-            t.state = own.sections[t.transition]["kind"]
-        elif t.roadmap in own.roadmaps and t.transition not in own.named:
-            t.state = own.roadmaps[t.roadmap]["kind"]
     if len(out.own) > 1:
-        out.notes.append("with several record files of its own the states are read from none of them")
-    elif not out.check.early:
-        c = out.check.counts
-        read = tuple(sum(1 for t in out.transitions if t.state == k) for k in (*KINDS, UNCLASSIFIED))
-        said = (c.get("editorial", 0) - out.main_kinds[0], c.get("strengthened", 0) - out.main_kinds[1],
-                c.get("unclassified", 0))
-        if read != said:
-            out.own_mismatch = (f"the record's entries read here give {read[0]} editorial, {read[1]} strengthened and "
-                                f"{read[2]} unclassified, the check {said[0]}, {said[1]} and {said[2]}: none of its "
-                                "kinds is carried")
-            for t in out.transitions:
-                t.state = UNCLASSIFIED
+        out.notes.append("with several record files of its own the kinds are read from none of them")
+        return out
+    said = record_says(out.own_record, out.transitions, out.fp_rule)
+    read = as_read(out.check, out.transitions, said) if out.own else {t.transition: UNCLASSIFIED
+                                                                       for t in out.transitions}
+    for t in out.transitions:
+        t.said, t.read = said.get(t.transition, ""), read.get(t.transition, "")
+    out.record_problems = [p for p in out.check.problems if not (STALE_SECTION.match(p) or STALE_ROADMAP.match(p))]
+    if not out.own:
+        return out
+    own = own_entries(out)
+    if out.own_record.get("roadmap") and not (out.check.early or out.record_problems or out.incomplete):
+        # (a [[roadmap]] entry matches when the check, with only the kept [[section]] entries in place, prints
+        # for its roadmap the digest and count the entry has)
+        probe = tree.run({out.own[0]: render(candidate_text_sections(own), [])}) if own.sections else opened
+        if probe.completed and not probe.early and not probe.incomplete and not probe.problems:
+            out.probed = dict(probe.roadmaps)
+        own = own_entries(out)
+    kinds = {} if out.incomplete else covered(own, out.transitions)     # (an output not read in full carries none)
+    if kinds:
+        why = confirm(tree, out, {out.own[0]: candidate_text(own)}, kinds)
+        if why:
+            out.own_mismatch = f"the record's kinds are not carried: {why}"
+            kinds = {}
+    for t in out.transitions:
+        t.state = kinds.get(t.transition, UNCLASSIFIED)
     return out
+
+
+def candidate_text_sections(own: "OwnEntries") -> list[dict]:
+    return [{k: e[k] for k in ("key", "from_fp", "to_fp", "fp_rule", "kind")} for e in own.sections.values()]
 
 
 @dataclass
@@ -838,14 +1057,17 @@ def _carried(out: OwnEntries, what: str, entry: dict) -> dict:
 
 
 def own_entries(insp: Inspection) -> OwnEntries:
-    """The own record file's entries whose kind the check's output gives positive evidence for. A
-    `[[section]]` entry: its (key, from_fp, to_fp) is a transition the check listed, under the rule it
-    printed, and every entry of the record for that transition has that one kind (entries with two
-    kinds classify nothing, as the check reads them). A `[[roadmap]]` entry: the check, run with only
-    the record's `[[section]]` entries in place, printed for its roadmap exactly its digest and count
-    (`Inspection.probed`), the output was read in full, and no entry of that digest gives another kind.
-    Nothing is carried when the states read so disagree with the check's counts (`own_mismatch`). Every
-    other entry is dropped, with why; a value that is not of its type is dropped, never read."""
+    """The own record file's entries the check's output gives evidence for, the candidate `inspect` then
+    has the check confirm. A `[[section]]` entry: its (key, from_fp, to_fp) is a transition the check
+    listed, under the rule it printed, and every entry of the record for that transition has that one kind
+    (entries with two kinds classify nothing, as the check reads them). A `[[roadmap]]` entry: the check,
+    run with only the kept `[[section]]` entries in place, printed for its roadmap exactly its digest and
+    count (`Inspection.probed`), no `[[section]]` entry of the record for a transition of that roadmap was
+    dropped (the set the entry classifies is then the one its digest was made for), the check reports no
+    problem with the record as it stands but entries that classify nothing, its output was read in full,
+    and no entry of that digest gives another kind. Nothing is carried when the check did not confirm the
+    candidate (`own_mismatch`). Every other entry is dropped, with why; a value that is not of its type is
+    dropped, never read."""
     out, record = OwnEntries(), insp.own_record
     listed = {table: entries if isinstance(entries := record.get(table), list) else []
               for table in ("section", "roadmap")}
@@ -861,7 +1083,8 @@ def own_entries(insp: Inspection) -> OwnEntries:
             continue
         triple, rule = (e.get("key"), e.get("from_fp"), e.get("to_fp")), e.get("fp_rule")
         if not _text(*triple):
-            out.dropped.append(f"a [[section]] entry whose key or fingerprints are not text ({e.get('key')!r})")
+            out.dropped.append(f"a [[section]] entry whose key or fingerprints are not text "
+                               f"({shown(repr(e.get('key')))})")
             continue
         what = f"[[section]] {triple[0]} {triple[1]} → {triple[2]}"
         if not _count(rule) or (insp.fp_rule and rule != insp.fp_rule):
@@ -869,6 +1092,7 @@ def own_entries(insp: Inspection) -> OwnEntries:
             continue
         out.named.add(triple)
         groups.setdefault(triple, []).append(e)
+    lost: set[str] = set()                  # roadmaps a [[section]] entry of which is not kept
     for triple, entries in groups.items():
         what = f"[[section]] {triple[0]} {triple[1]} → {triple[2]}"
         kinds = [e.get("kind") for e in entries]
@@ -881,14 +1105,16 @@ def own_entries(insp: Inspection) -> OwnEntries:
             out.dropped.append(f"{what}: classifies no transition of the merge that main's record files leave open")
         else:
             out.sections[triple] = _carried(out, what, entries[0])
+            continue
+        lost.add(str(triple[0]).split(".", 1)[0])
     bulk: dict[tuple, list[dict]] = {}
     for e in listed["roadmap"]:
         if not isinstance(e, dict):
             out.dropped.append("a [[roadmap]] entry that is not a table")
             continue
-        if not _text(e.get("roadmap"), e.get("digest")) or not _count(e.get("sections")):
-            out.dropped.append(f"a [[roadmap]] entry whose roadmap, digest or count is not of its type "
-                               f"({e.get('roadmap')!r})")
+        if not (_text(e.get("roadmap"), e.get("digest")) and _count(e.get("sections")) and _count(e.get("fp_rule"))):
+            out.dropped.append(f"a [[roadmap]] entry whose roadmap, digest, count or rule is not of its type "
+                               f"({shown(repr(e.get('roadmap')))})")
             continue
         bulk.setdefault((e["roadmap"], e["digest"]), []).append(e)
     for (roadmap, digest), entries in bulk.items():
@@ -898,12 +1124,16 @@ def own_entries(insp: Inspection) -> OwnEntries:
         elif len(set(kinds)) > 1:
             out.dropped.append(f"{what}: classified both editorial and strengthened in the record, which the check "
                                "reads as unclassified")
-        elif insp.check.early:
-            out.dropped.append(f"{what}: whether its digest still matches is not known (the check stopped at problems "
-                               "with the record files)")
+        elif insp.check.early or insp.record_problems:
+            out.dropped.append(f"{what}: not carried while the check reports problems with the record other than "
+                               "entries that classify nothing")
         elif insp.incomplete:
             out.dropped.append(f"{what}: not carried, the check's output was not read in full ({insp.incomplete[0]})")
-        elif roadmap not in roadmaps or insp.probed.get(roadmap) != (digest, entries[0]["sections"]):
+        elif roadmap in lost:
+            out.dropped.append(f"{what}: not carried, a [[section]] entry of the record for the same roadmap is "
+                               "not, so the set it would classify is not the one its digest was made for")
+        elif roadmap not in roadmaps or insp.probed.get(roadmap) != (digest, entries[0]["sections"]) \
+                or (insp.fp_rule and entries[0]["fp_rule"] != insp.fp_rule):
             out.dropped.append(f"{what}: its digest no longer matches the roadmap's transitions (the check printed "
                                "no such digest for them)")
         elif roadmap in out.roadmaps:
@@ -1124,7 +1354,8 @@ def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: 
         rec.refused = insp.failure or insp.conflict or insp.unavailable or insp.blocked or "the check did not complete"
         return rec
     if len(insp.own) > 1:
-        rec.refused = (f"the pull request has {len(insp.own)} record files of its own ({', '.join(insp.own)}): "
+        rec.refused = (f"the pull request has {len(insp.own)} record files of its own "
+                       f"({', '.join(own_name(p) for p in insp.own)}): "
                        "which one stands is a person's decision; nothing written")
         return rec
     if insp.incomplete or insp.own_mismatch:
@@ -1208,20 +1439,9 @@ def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: 
             return rec
         rec.remove = True
     rec.check = tree.run({**rest_of_own, **rec.files})
-    if not rec.check.completed:
-        rec.refused = f"the check of the merge with this record did not complete: {rec.check.failure}"
-    elif rec.check.early or rec.check.problems:
-        rec.refused = "the check reports problems with this record: " + "; ".join(rec.check.problems[:3])
-    elif rec.check.incomplete:
-        rec.refused = f"the check of the merge with this record was not read in full ({rec.check.incomplete[0]})"
-    else:
-        c = rec.check.counts
-        wanted = tuple(sum(1 for v in chosen.values() if v[0] == k) + made for k, made in zip(KINDS, insp.main_kinds))
-        said = (c.get("editorial", 0), c.get("strengthened", 0))
-        if said != wanted or c.get("unclassified", 0) != len(rec.remaining):
-            rec.refused = (f"the check reads {said[0]} editorial, {said[1]} strengthened and "
-                           f"{c.get('unclassified', 0)} unclassified with this record, not the {wanted[0]}, "
-                           f"{wanted[1]} and {len(rec.remaining)} it was built to give; nothing written")
+    why = confirm(tree, insp, {**rest_of_own, **rec.files}, {t: v[0] for t, v in chosen.items()}, first=rec.check)
+    if why:
+        rec.refused = f"{why}; nothing written"
     return rec
 
 
@@ -1264,9 +1484,10 @@ def report_lines(number: int, insp: Inspection) -> list[str]:
         return [f"{head}: {insp.blocked or insp.check.failure or 'the check did not run'}"]
     lines = [head, f"fingerprints: {counts_text(insp.check)}"]
     if len(insp.own) > 1:
-        lines.append(f"own record files: {', '.join(insp.own)} (several: the worker writes none of them)")
+        lines.append(f"own record files: {', '.join(own_name(p) for p in insp.own)} (several: the worker writes none "
+                     "of them)")
     elif insp.own:
-        lines.append(f"own record file: {insp.own[0]}")
+        lines.append(f"own record file: {own_name(insp.own[0])}")
     else:
         lines.append("own record file: none" + (f" (a new one: {insp.suggested})" if insp.suggested else ""))
     if insp.blocked:
@@ -1446,18 +1667,19 @@ def pull(ctx, number: int) -> dict:
     return data
 
 
-def open_tree(ctx, number: int, *, local: bool, pr: dict | None = None) -> tuple[dict, Path, MergedTree]:
+def open_tree(ctx, number: int, *, pr: dict | None = None) -> tuple[dict, Path, MergedTree]:
     """Pull request #number (`pr`: GitHub's object, read when not given) fetched, and the throwaway
     tree of its merge (not yet entered): GitHub's merge commit when it is the merge of the current head
-    into the base branch's current head (`current_merge`) and `local` is False, else the head merged into
-    the base branch as fetched now. Throwaway trees older than a day are removed first (`prune_trees`)."""
+    into the base branch's current head (`current_merge`), else the head merged into the base branch as
+    fetched now. Every form of the command reads its merge so: the listing a report prints is the one a
+    record is built from. Throwaway trees older than a day are removed first (`prune_trees`)."""
     pr = pr or pull(ctx, number)
     base_ref = str((pr.get("base") or {}).get("ref") or ctx.cfg.project.branch)
     with checkout_lock(ctx.cfg):
         prune_trees(ctx.cfg)
         root = content_checkout(ctx.cfg)
         head, merge, base = fetch_pull(root, number, base_ref)
-        merge = "" if local else current_merge(root, merge, head, base)
+        merge = current_merge(root, merge, head, base)
     tree = MergedTree(root, checker_ref(ctx.cfg), merge=merge, head=head, base=base, work=workdir(ctx.cfg) / "trees",
                       base_name=base_ref)
     return pr, root, tree
@@ -1467,11 +1689,11 @@ def report(ctx, number: int, as_json: bool = False, out=print) -> int:
     """`fingerprints --pr N`: exit 0 when nothing is unclassified and there is no problem, 1 otherwise
     (a conflict with the base, a problem of the pull request that keeps the check from reading it,
     included), 2 when the check, or this reader, could not do its part."""
-    _pr, _root, tree = open_tree(ctx, number, local=False)
+    _pr, _root, tree = open_tree(ctx, number)
     with tree:
         insp = inspect(tree)
     if as_json:
-        out(json.dumps({"pr": number, **insp.to_dict()}, indent=1, ensure_ascii=False))
+        out(json.dumps({"pr": number, **insp.to_dict()}, indent=1))
     else:
         for line in report_lines(number, insp):
             out(line)
@@ -1488,14 +1710,15 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
     for number in numbers:
         check = FingerprintCheck()
         try:
-            _pr, _root, tree = open_tree(ctx, number, local=False)
+            _pr, _root, tree = open_tree(ctx, number)
             with tree:
                 check = tree.run()
                 row = {"pr": number, "head": tree.head, "base": tree.base, "merge": tree.merge, "own": tree.own,
                        "counts": check.counts, "early": check.early, "problems": len(check.problems),
                        "conflict": tree.conflict, "refused": tree.refused or check.error,
                        "failure": check.failure or tree.failure, "unavailable": check.unavailable or tree.unavailable,
-                       "incomplete": check.incomplete, "classified": check.ok and not check.incomplete}
+                       "incomplete": check.incomplete, "classified": check.ok and not check.incomplete,
+                       "unlinked": len(tree.unlinked)}
         except Exception as exc:  # noqa: BLE001 - one pull request's failure is its own line
             row = {"pr": number, "failure": f"{type(exc).__name__}: {(str(exc).splitlines() or [''])[0][:200]}",
                    "classified": False}
@@ -1511,17 +1734,18 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
         else:
             how = f"GitHub's merge commit {row['merge'][:7]}" if row["merge"] else "merged here"
             out(f"#{number}: against {row['base'][:7]} ({how}): {counts_text(check)}; own record file: "
-                + (", ".join(row["own"]) or "none")
-                + (f"; not read in full: {row['incomplete'][0]}" if row["incomplete"] else ""))
+                + (", ".join(own_name(p) for p in row["own"]) or "none")
+                + (f"; not read in full: {row['incomplete'][0]}" if row["incomplete"] else "")
+                + (f"; {row['unlinked']} link(s) of its tree that leave it removed first" if row["unlinked"] else ""))
     if as_json:
-        out(json.dumps(rows, indent=1, ensure_ascii=False))
+        out(json.dumps(rows, indent=1))
     return worst
 
 
 def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds file", note: str = "",
            roadmap_entries: str = "", partial: bool = False, write: bool = False, out=print) -> int:
-    """`fingerprints --pr N --kinds FILE`: the record of the merge of the head with the base branch as
-    fetched now, built from the kinds file (`build`) and printed with its diff. With `write`: refused
+    """`fingerprints --pr N --kinds FILE`: the record of the merge the report reads (`open_tree`), built
+    from the kinds file (`build`) and printed with its diff. With `write`: refused
     unless the worker may push (`push_refusal`) and no review or gate round of the pull request is under
     way; a record the branch already holds is not pushed again; otherwise the record is committed in a
     worktree at the head that was read (`push_record`), the check is run again on the merge of that commit
@@ -1549,7 +1773,7 @@ def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds fi
         if busy:
             out(f"#{number}: skipped: " + "; ".join(busy) + " (run again once it is over)")
             return 1
-    _pr, root, tree = open_tree(ctx, number, local=True, pr=pr)
+    _pr, root, tree = open_tree(ctx, number, pr=pr)
     with tree:
         insp = inspect(tree)
         if not insp.completed:
@@ -1562,7 +1786,7 @@ def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds fi
                 out(line)
             return 2
         rec = build(tree, insp, kinds, note=note, roadmap_entries=roadmap_entries, partial=partial)
-    for line in record_lines(number, rec):
+    for line in [*(f"note: {n}" for n in insp.notes), *record_lines(number, rec)]:
         out(line)
     if rec.refused:
         return 1

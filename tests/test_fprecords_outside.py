@@ -7,6 +7,7 @@ base has stays outside everywhere. Then the review step that reads the record's 
 absent (`[prreview] fingerprint_report` off) and failed. Every repository name and login here is invented."""
 
 import dataclasses
+import re
 import shlex
 import shutil
 import subprocess
@@ -74,23 +75,33 @@ def commit(root: Path, files: dict, message: str) -> str:
 
 # --- the predicate ------------------------------------------------------------------------------------------
 
-def test_a_record_is_a_toml_directly_under_the_folder_that_the_base_lacks():
+def raw(status: str, *paths: str, old: str = "100644", new: str = "100644") -> str:
+    """One entry of `git diff --raw -z`."""
+    return f":{old} {new} {'0' * 40} {'1' * 40} {status}\0" + "".join(f"{p}\0" for p in paths)
+
+
+def test_a_record_is_a_regular_toml_directly_under_the_folder_under_a_name_the_check_takes_that_the_base_lacks():
     assert fprecords.record_path(OWN)
-    assert fprecords.record_path(f"{RECORDS}/not a name the check takes.toml")     # its validity is the check's
     for path in (fprecords.FOLDER_README, f"{RECORDS}/sub/Clocks.toml", f"{RECORDS}/Clocks.toml.orig",
-                 f"{RECORDS}.toml", "goals/Clocks.toml", "TauCetiRoadmap/Clocks/README.md", f"x/{OWN}", f"{RECORDS}/"):
+                 f"{RECORDS}.toml", "goals/Clocks.toml", "TauCetiRoadmap/Clocks/README.md", f"x/{OWN}", f"{RECORDS}/",
+                 f"{RECORDS}/not a name the check takes.toml", f"{RECORDS}/*.toml", f"{RECORDS}/-x.toml",
+                 f"{RECORDS}/.toml", f"{RECORDS}/a\nb.toml", f"{RECORDS}/x'.toml"):
         assert not fprecords.record_path(path), path
     base = {fprecords.FOLDER_README, LANDED}
     assert fprecords.is_record_path(OWN, base) and not fprecords.is_record_path(LANDED, base)
     assert not fprecords.is_record_path("lakefile.toml", base)
     edited, gone = f"{RECORDS}/Clocks-edited.toml", f"{RECORDS}/Clocks-gone.toml"
-    listing = "\n".join([
-        f"A\t{OWN}", f"M\t{edited}", f"D\t{gone}",              # the pull request's own: added, then edited or removed
-        f"M\t{LANDED}", f"D\t{LANDED}",                         # the base's: never
-        f"R100\t{LANDED}\t{RECORDS}/Renamed.toml",              # a rename or a copy names none, on either side
-        f"C080\t{OWN}\t{RECORDS}/Copy.toml", f"T\t{RECORDS}/Typed.toml",
-        f"A\t{RECORDS}/sub/Deep.toml", f"A\t{fprecords.FOLDER_README}", "A\tlakefile.toml", "", "\t"])
-    assert fprecords.own_records_in(listing, base) == {OWN, edited, gone}
+    listing = "".join([
+        raw("A", OWN, old="000000"), raw("M", edited), raw("D", gone, new="000000"),   # the pull request's own
+        raw("M", LANDED), raw("D", LANDED, new="000000"),                              # the base's: never
+        raw("R100", LANDED, f"{RECORDS}/Renamed.toml"),         # a rename or a copy names none, on either side
+        raw("C080", OWN, f"{RECORDS}/Copy.toml"), raw("T", f"{RECORDS}/Typed.toml", new="120000"),
+        raw("A", f"{RECORDS}/Link-1.toml", old="000000", new="120000"),                # a link: never
+        raw("A", f"{RECORDS}/Sub-1.toml", old="000000", new="160000"),                 # a submodule: never
+        raw("A", f"{RECORDS}/Exec-1.toml", old="000000", new="100755"),
+        raw("A", f"{RECORDS}/sub/Deep.toml", old="000000"), raw("A", fprecords.FOLDER_README, old="000000"),
+        raw("A", "lakefile.toml", old="000000")])
+    assert fprecords.own_records_in(listing, base) == {OWN, edited, gone, f"{RECORDS}/Exec-1.toml"}
 
 
 # --- the push gate ------------------------------------------------------------------------------------------
@@ -122,9 +133,11 @@ def outside(root: Path) -> list[str]:
 
 
 @needs_git
-@pytest.mark.parametrize("name", [OWN, f"{RECORDS}/not a name the check takes.toml"])
-def test_the_gate_takes_the_pull_requests_own_record_as_no_change_outside_the_folder(tmp_path, name):
-    assert outside(gate_repo(tmp_path, {name: RECORD_TEXT})) == []
+def test_the_gate_takes_the_pull_requests_own_record_as_no_change_outside_the_folder(tmp_path):
+    assert outside(gate_repo(tmp_path, {OWN: RECORD_TEXT})) == []
+    # a name the check would not take stays outside, where the gate and the reviewer see it
+    name = f"{RECORDS}/not a name the check takes.toml"
+    assert outside(gate_repo(tmp_path / "odd", {name: RECORD_TEXT})) == [name]
 
 
 @needs_git
@@ -133,7 +146,7 @@ def test_the_gate_takes_the_pull_requests_own_record_as_no_change_outside_the_fo
     ({OWN: RECORD_TEXT, "lakefile.toml": "x\n"}, None, ["lakefile.toml"]),
     ({LANDED: LANDED_TEXT + "# edited\n"}, None, [LANDED]),                 # a record file the base has, edited
     ({LANDED: None}, None, [LANDED]),                                       # ... removed
-    ({LANDED: None, f"{RECORDS}/Renamed.toml": LANDED_TEXT}, None, [f"{RECORDS}/Renamed.toml"]),   # ... renamed
+    ({LANDED: None, f"{RECORDS}/Renamed.toml": LANDED_TEXT}, None, [LANDED, f"{RECORDS}/Renamed.toml"]),  # renamed
     ({f"{RECORDS}/sub/Clocks.toml": RECORD_TEXT}, None, [f"{RECORDS}/sub/Clocks.toml"]),          # not directly there
     ({fprecords.FOLDER_README: "# Fingerprint changes\n\nmore\n"}, None, [fprecords.FOLDER_README]),
     ({OWN: RECORD_TEXT}, {OWN: "# main took the name since\n"}, [OWN]),    # the base has it now
@@ -167,18 +180,18 @@ def test_the_lanes_read_the_own_record_of_a_span_against_the_base_and_take_none_
 
     def own(*listing, tip=edited):
         return lane_base.own_record_files(root, "main", tip, *listing)
-    assert own("diff", "--name-status", "-M", "main...HEAD") == {OWN}
-    assert own("diff", "--name-status", "-M", added, edited) == {OWN}             # edited after it was added
-    assert own("log", "--format=", "--name-status", "-M", "--no-merges", f"{added}..{edited}", "--not", "main") == {OWN}
+    assert own("diff", "--raw", "-z", "-M", "main...HEAD") == {OWN}
+    assert own("diff", "--raw", "-z", "-M", added, edited) == {OWN}             # edited after it was added
+    assert own("log", "--format=", "--raw", "-z", "-M", "--no-merges", f"{added}..{edited}", "--not", "main") == {OWN}
     # main lands a record of its own and the branch merges main: that file is the base's, not the pull request's
     git(root, "checkout", "-q", "main")
     commit(root, {f"{RECORDS}/Other-33333333.toml": RECORD_TEXT}, "another pull request lands")
     git(root, "checkout", "-q", "roadmap/clocks")
     git(root, "merge", "-q", "--no-edit", "main")
     merged = git(root, "rev-parse", "HEAD").strip()
-    assert own("diff", "--name-status", "-M", edited, merged, tip=merged) == set()
-    assert own("diff", "--name-status", "-M", "no-such-commit", merged, tip=merged) == set()
-    assert lane_base.own_record_files(root, "no-such-branch", merged, "diff", "--name-status", "main...HEAD") == set()
+    assert own("diff", "--raw", "-z", "-M", edited, merged, tip=merged) == set()
+    assert own("diff", "--raw", "-z", "-M", "no-such-commit", merged, tip=merged) == set()
+    assert lane_base.own_record_files(root, "no-such-branch", merged, "diff", "--raw", "-z", "main...HEAD") == set()
 
 
 # --- the reviewer's outside check -----------------------------------------------------------------------------
@@ -217,15 +230,18 @@ def test_the_reviewers_outside_check_leaves_the_own_record_out_and_the_brief_nam
     ctx = pool_ctx(rh)
     _lane, ws, values = prepared(rh, job, ctx)
     assert ws.extra["records"] == [FOO_RECORD]
-    assert values["OUTSIDE_CHECK"].endswith(f"':!TauCetiRoadmap/Foo' ':!{FOO_RECORD}'")
+    assert values["OUTSIDE_CHECK"].endswith(f"':(exclude,literal)TauCetiRoadmap/Foo' ':(exclude,literal){FOO_RECORD}'")
     shown = listed(values)
     assert "lakefile.toml" in shown and "fingerprint-changes" not in shown     # the other path is still listed
     files = " ".join(values["FILES"].split())
-    assert (f"The pull request also adds `{FOO_RECORD}`, the pull request's fingerprint-change record (the kind of "
-            "each change it makes to the fingerprint of a unit its base has): it is its own, not a change outside the "
-            "folder, and the outside check below leaves it out. You never write or edit it.") in files
+    names = ws.scratch / lane_prreview.OWN_RECORDS
+    assert ("The pull request also adds a file under `goals/fingerprint-changes/`, its fingerprint-change record "
+            "(the kind of each change it makes to the fingerprint of a unit its base has), named in "
+            f"`{names}` (data): it is its own, not a change outside the folder, and the outside check below leaves "
+            "it out. You never write or edit it.") in files and FOO_RECORD not in files      # its name is data
+    assert f'- "{FOO_RECORD}"' in names.read_text()
     text = prompts.render("prreview", values)
-    assert "the pull request's fingerprint-change record" in text and f"':!{FOO_RECORD}'" in text
+    assert "fingerprint-change record" in text and f"':(exclude,literal){FOO_RECORD}'" in text
 
 
 @needs_git
@@ -236,7 +252,8 @@ def test_a_record_file_the_base_has_is_listed_as_any_other_change(hub, monkeypat
     ctx = pool_ctx(rh)
     _lane, ws, values = prepared(rh, job, ctx)
     assert ws.extra["records"] == [] and "fingerprint-change record" not in values["FILES"]
-    assert values["OUTSIDE_CHECK"].endswith("-- . ':!TauCetiRoadmap/Foo'") and FOO_RECORD in listed(values)
+    assert values["OUTSIDE_CHECK"].endswith("-- . ':(exclude,literal)TauCetiRoadmap/Foo'")
+    assert FOO_RECORD in listed(values)
 
 
 @needs_git
@@ -263,28 +280,39 @@ def test_the_red_teams_outside_check_leaves_the_own_record_out_and_its_policy_na
                    extra={"pr": 5, "head": "c" * 40, "folder": root / "TauCetiRoadmap" / "Clocks"})
     ctx = SimpleNamespace(cfg=cfg, agent="claude")
     values = lane_redteam.RedTeamLane().values(job, ctx, ws)
-    assert values["OUTSIDE_CHECK"].endswith(f"':!TauCetiRoadmap/Clocks' ':!{OWN}'")
-    assert values["OUTSIDE_RECORD"] == f", and its fingerprint-change record `{OWN}`, which that command leaves out"
+    assert values["OUTSIDE_CHECK"].endswith(f"':(exclude,literal)TauCetiRoadmap/Clocks' ':(exclude,literal){OWN}'")
+    assert values["OUTSIDE_RECORD"] == (", and its fingerprint-change record (one file under "
+                                        "`goals/fingerprint-changes/`), which that command leaves out")
     shown = listed(values)
     assert "lakefile.toml" in shown and "fingerprint-changes" not in shown
     text = prompts.render("redteam", {**{k: f"<{k}>" for k in prompts.placeholders("redteam")}, **values})
-    assert (f"shows what the pull request\n   changes), and its fingerprint-change record `{OWN}`, which that command "
-            "leaves out; no pull-request numbers") in text
+    assert ("shows what the pull request\n   changes), and its fingerprint-change record (one file under "
+            "`goals/fingerprint-changes/`), which that command leaves out; no pull-request numbers") in text
     # Without a record of its own, the policy reads as it did.
     plain = gate_repo(tmp_path / "plain", {"lakefile.toml": "x\n"})
     git(plain, "update-ref", "refs/remotes/origin/main", "main")
     values = lane_redteam.RedTeamLane().values(job, ctx, dataclasses.replace(ws, workdir=plain))
-    assert values["OUTSIDE_RECORD"] == "" and values["OUTSIDE_CHECK"].endswith("-- . ':!TauCetiRoadmap/Clocks'")
+    assert values["OUTSIDE_RECORD"] == "" and values["OUTSIDE_CHECK"].endswith(
+        "-- . ':(exclude,literal)TauCetiRoadmap/Clocks'")
 
 
 # --- carried acceptance and the review plan -----------------------------------------------------------------
 
 class CompareGH:
+    """GitHub's comparison of two commits, and the modes of the files it lists (`prbatch.entry_modes`): a file
+    with a `mode` field has that one, every other a regular file's."""
+
     def __init__(self, files):
         self.files = files
 
     def api(self, path, paginate=False):
-        return {"files": self.files}
+        return {"files": [{k: v for k, v in f.items() if k != "mode"} for f in self.files]}
+
+    def graphql(self, query, **variables):
+        asked = re.findall(r'(m\d+): object\(expression: "([0-9a-f]+):([^"]*)"\)', query)
+        return {"repository": {alias: {"entries": [
+            {"name": f["filename"].rpartition("/")[2], "mode": f.get("mode", 0o100644)} for f in self.files
+            if f["filename"].rpartition("/")[0] == folder]} for alias, _sha, folder in asked}}
 
 
 README_CHANGE = {"filename": "TauCetiRoadmap/Foo/README.md", "status": "modified", "additions": 2, "deletions": 1}
@@ -498,11 +526,12 @@ def test_the_review_gets_the_folders_kinds_and_a_step_that_reads_them(tmp_path, 
     assert f"The pull request's record file: `{OWN_ALPHA}`." in text and "## `TauCetiRoadmap/Alpha/`" in text
     rows = [line for line in text.splitlines() if line.startswith("- `")]
     assert rows == [
-        f"- `Alpha.1` editorial: fp `{cs[0]['from']}` → `{cs[0]['to']}`, README line 1 (own text); "
-        'note: "a citation renumbered"',
-        f"- `Alpha.2` strengthened: fp `{cs[1]['from']}` → `{cs[1]['to']}`, README line 2 (own text)",
-        f"- `Alpha.3` unclassified: fp `{cs[2]['from']}` → `{cs[2]['to']}`, README line 3 (own text); the id now names "
-        "another section, “Old” → “New”"]                                          # Beta's is not this folder's
+        f"- `Alpha.1`: the record says editorial; the check reads editorial: fp `{cs[0]['from']}` → `{cs[0]['to']}`, "
+        'README line 1 (own text); note: "a citation renumbered"',
+        f"- `Alpha.2`: the record says strengthened; the check reads strengthened: fp `{cs[1]['from']}` → "
+        f"`{cs[1]['to']}`, README line 2 (own text)",
+        f"- `Alpha.3`: the record says nothing; the check reads unclassified: fp `{cs[2]['from']}` → `{cs[2]['to']}`, "
+        'README line 3 (own text); the id now names another section: "“Old” → “New”"']     # Beta's is not this folder's
     # The brief: step 6 ends with it, step 7 follows.
     brief = brief_with(step)
     assert (f"   not raised at all.\n   Then the fingerprint changes: `{report}` (data) is the worker's fingerprint "
@@ -525,25 +554,25 @@ def test_the_step_says_when_the_report_could_not_be_made_and_the_review_goes_on(
     root, _main, head = content(tmp_path)
     fake(changes("Alpha", 1), crash=True)
     step, ws = step_of(tmp_path, root, head)
-    assert step.startswith("\n   Then the fingerprint changes: the worker's fingerprint report could not be made (the "
-                           "check could not be computed: ")
-    assert "RuntimeError: boom" in step and "`## Not verifiable`" in step and "you never write or edit it." in step
+    assert step == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["failure"])
+    assert "boom" not in step and "`## Not verifiable`" in step and "you never write or edit it." in step
     assert not (ws.job_dir / lane_prreview.FINGERPRINT_RECORD).exists()       # a failed check is made again
     brief = brief_with(step)
     assert "not raised at all.\n   Then the fingerprint changes: the worker's fingerprint report could not be made" in brief
     # A trusted branch without the check, and a merge that conflicts: said, and kept for the job.
     plain, _m, plain_head = content(tmp_path / "plain", main_script=False)
     unavailable, ws = step_of(tmp_path / "plain", plain, plain_head)
-    assert f"({fprecords.unavailable_text('origin/main')})" in " ".join(unavailable.split())
+    assert unavailable == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["unavailable"])
     assert (ws.job_dir / lane_prreview.FINGERPRINT_RECORD).exists()
     runs = len(fake.calls())
     commit(root, {"TauCetiRoadmap/Alpha/README.md": "# Alpha\n\nAlpha, revised on main.\n"}, "main revises Alpha too")
     conflict, ws = step_of(tmp_path / "conflict", root, head)
-    assert "(cannot be computed until the conflict with main is resolved)" in " ".join(conflict.split())
+    assert conflict == lane_prreview.FINGERPRINT_MISSING.format(why=lane_prreview.FINGERPRINT_WHY["conflict"])
     assert len(fake.calls()) == runs and (ws.job_dir / lane_prreview.FINGERPRINT_RECORD).exists()
     # Whatever goes wrong in it, the step is the one line.
-    monkeypatch.setattr(fprecords, "inspect", lambda tree: (_ for _ in ()).throw(KeyError("odd")))
-    assert "(the check could not be run: 'odd')" in step_of(tmp_path / "again", root, head)[0]
+    monkeypatch.setattr(fprecords, "inspect", lambda tree, deadline=None: (_ for _ in ()).throw(KeyError("odd")))
+    assert step_of(tmp_path / "again", root, head)[0] == lane_prreview.FINGERPRINT_MISSING.format(
+        why=lane_prreview.FINGERPRINT_WHY["error"])
 
 
 @needs_git

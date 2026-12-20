@@ -1257,28 +1257,34 @@ into it, under a lock), fetches the pull request's head and GitHub's merge commi
 blobless checkout holds every file), and runs main's copy of the script, never the one the pull request
 carries, in a throwaway clone that holds the merge with main's scripts directory, as the PR-review lane
 runs the section check: GitHub's merge commit when its parents are the base branch's head as just fetched
-and the pull request's head, else the head merged into the base branch there (which `--kinds` always
-uses). A link of the pull request's tree that leaves it is removed from the throwaway clone before the
-script reads it, and said in the report. A records folder, or a record file of the pull request's own,
-that is a link or anything but a folder or a regular file, and an own record whose name the check would
-not take (`NAME.toml`, NAME of letters, digits, `.`, `_` and `-`, directly in the folder), are reported
-as what they are, and nothing is read or written through them, whichever form of the command runs. The
-exit status is 0 when nothing is unclassified and there is no problem; 1 for a change unclassified, a
-problem with the record files, a merge that conflicts ("cannot be computed until the conflict with main
-is resolved"), or a problem of the pull request that keeps the check from reading it (the refusals above,
-a record file main has that the pull request edits, an error the script itself reports, such as a goal
-that does not resolve); 2 when the check or the command failed (a crash, a run that outlives five
-minutes, an output whose transitions cannot all be listed): that is never a finding. Throwaway trees
+and the pull request's head, else the head merged into the base branch there. Every form of the command
+reads the same merge, so the changes `--pr N` lists are the ones `--kinds` builds the record from. A link
+of the pull request's tree that leaves it is removed from the throwaway clone before the script reads it,
+and said in each form's output. A records folder, or a record file of the pull request's own, that is a
+link or anything but a folder or a regular file, an own record whose name the check would not take
+(`NAME.toml`, NAME of letters, digits, `.`, `_` and `-`, directly in the folder), and a path under
+`TauCetiRoadmap/`, `Completed/` or `goals/` that holds a character that is not printable (a line break, a
+control character, a byte that is not UTF-8: the script prints such paths in its lines, and one such name
+could forge a line) are reported as what they are, their names quoted with escapes, and nothing is read
+or written through them, whichever form of the command runs; the script does not run on such a merge. The
+script's output is read only when every path, key and roadmap id in it has the form the content
+repository gives one. The exit status is 0 when nothing is unclassified and there is no problem; 1 for a
+change unclassified, a problem with the record files, a merge that conflicts ("cannot be computed until
+the conflict with main is resolved"), or a problem of the pull request that keeps the check from reading
+it (the refusals above, a record file main has that the pull request edits, an error the script itself
+reports, such as a goal that does not resolve); 2 when the check or the command failed (a crash, a run
+that outlives five minutes, an output whose transitions cannot all be listed or that holds a line of a
+form the content repository does not give): that is never a finding. Throwaway trees
 an earlier run left in `<state>/fingerprints/trees/` are removed after a day. The script lists ten
 unclassified changes a roadmap and counts the rest, and gives the classified ones only as counts, so the
 command runs it again with the pull request's own record file set aside, then with the changes listed
 so far classified in a scratch record of the throwaway tree, until every change is listed and their
 number is the one the script counts (a pull request that changes 318 units of 16 roadmaps takes six
 runs, about a minute and a quarter); nothing that scratch record says is read as a classification, and
-no fingerprint or digest is computed by the worker. The report names each roadmap's changes with their
-state (editorial, strengthened or unclassified, as the pull request's own record file gives it where the
-script's output bears it out, below), that file, its entries that classify nothing any more, every problem
-the check prints, and what of the script's output it could not read.
+no fingerprint or digest is computed by the worker. The report names each roadmap's changes with the state
+the worker carries from the pull request's own record file (editorial, strengthened or unclassified: a
+kind only where the script itself reads it, below), that file, its entries that classify nothing any more,
+every problem the check prints, and what of the script's output it could not read.
 
 The kinds file is TOML that a person, or an agent asked to classify the changes, writes:
 
@@ -1299,79 +1305,111 @@ roadmap = "Beta"
 kind = "strengthened"
 ```
 
-An unknown key, a kind other than the two words (the check's placeholder included), a `fp_rule` other
-than the script's, or an entry that names no change of the pull request is an error naming its line
-(exit 2). The record is rebuilt from the changes the check reports now: a kind the file supplies wins (for
-the change, then for its key, then for its roadmap). A kind the pull request's own record gives is carried
-only where the script's output bears it out: a `[[section]]` entry whose key and fingerprints name a change
-the script lists, when every entry of the record for that change has that one kind (two kinds for one
-change classify nothing, as the script reads them); a `[[roadmap]]` entry when the script, run with only
-the record's `[[section]]` entries in place, prints for that roadmap exactly the entry's digest and count.
-When the script's output was not read in full (a line this reader does not know, a count that does not
-cross-check), or the states read from the record do not add up to the script's counts, nothing is carried
+An unknown key, a kind other than the two words (the check's placeholder included), a `fp_rule` other than
+the script's, or an entry that names no change of the pull request is an error naming its line (exit 2).
+The record is rebuilt from the changes the check reports now: a kind the file supplies wins (for the
+change, then for its key, then for its roadmap). So a `[[roadmap]]` entry gives its kind to every change
+of that roadmap, and a `[[section]]` entry with a key alone to every change of that key, that the check
+reports when the command runs, a change pushed after the report was read included: run without `--yes`
+first and read the record, or name each change by its fingerprints. A kind the pull request's own record
+gives is carried only where the script itself bears it out. A `[[section]]` entry counts when its key and
+fingerprints name a change the script lists and every entry of the record for that change has that one
+kind (two kinds for one change classify nothing, as the script reads them). A `[[roadmap]]` entry counts
+only when the script, run with the record as it stands, reports no problem with the record files other
+than entries that classify nothing, no `[[section]]` entry of the record for that roadmap is left out, and
+the script, run with only the `[[section]]` entries kept in place, prints for that roadmap exactly the
+entry's digest and count (the digest of the very set the entry would classify). Then the script runs with
+exactly the record the worker would carry in place, and the kinds are carried only when it reports no
+problem, every change it leaves unclassified is one that record does not classify and every other one it
+does (sets of changes, from the script's own lines for that run, every change listed), and its counts are
+main's records' plus that record's kinds; otherwise none is. A record that holds a key, a fingerprint, a
+roadmap id or a digest of a form the script never prints is not read at all. When the script's output was
+not read in full (a line this reader does not know, a count that does not cross-check), nothing is carried
 from the record and nothing is written. A note that is not text is dropped, its kind carried; every entry
-that is not carried is listed with why. The record is written as `[[section]]` entries sorted by key, each
-bound to its own section's change and to nothing else. With `--roadmap-entries [NAMES]` (bare: every
-roadmap) a roadmap whose changes that no `[[section]]` entry names all have one kind gets one
-`[[roadmap]]` entry instead, with the digest the check prints for exactly those changes; such an entry
-stops matching as soon as main moves in that roadmap or the pull request alters one more of its
-sections, which is why it is not the default. The file is the pull request's own: the one its head adds
-under `goals/fingerprint-changes/`, rewritten in place, else a new one under the name the check suggests
-(and removed when nothing is left for it to classify). A pull request with several such files is left to
-a person, and a record file main has is never touched. A change nobody classified stays unclassified: the
-record is then written only with `--partial`, and the output lists what remains; once written, the check
-of the merge with the record in place must read exactly the kinds written. Without `--yes` (or with
-`--dry-run`) nothing is written outside the command's own throwaway clones: the command prints the record,
-its diff against the present file, and what the check says of the merge with it in place. With `--yes` it
-writes the record inside a worktree of its checkout at the head it read (never through a link), stages that
-one path as a literal path, commits it (`Record the fingerprint changes`), refuses a commit that changes
-anything else, runs the check again on the merge of that commit with the base, and pushes only when that
-reports no problem and nothing unclassified (or `--partial`), with a lease on the head it read: a branch
-that moved is "run the command again", never a force, and a record the branch already holds is not pushed
-again. It pushes only where the fix jobs push (the pull request's author is the operator, or both are in
-`[roadmap] pool`), and, as `layout` does, never to a pull request a human approved, one in the merge queue,
-or one a review or gate round is reading.
+that is not carried is listed with why. The record is written as `[[section]]` entries in the order of the
+roadmaps and of the units' lines in their READMEs, each bound to its own section's change and to nothing
+else. With `--roadmap-entries [NAMES]` (bare: every roadmap) a roadmap whose changes that no `[[section]]`
+entry names all have one kind gets one `[[roadmap]]` entry instead, with the digest the check prints for
+exactly those changes; such an entry stops matching as soon as main moves in that roadmap or the pull
+request alters one more of its sections, which is why it is not the default. The file is the pull
+request's own: the one its head adds under `goals/fingerprint-changes/`, rewritten in place, else a new
+one under the name the check suggests (and removed when nothing is left for it to classify). A pull
+request with several such files is left to a person, and a record file main has is never touched. A change
+nobody classified stays unclassified: the record is then written only with `--partial`, and the output
+lists what remains. The record is printed as one to write only when the script, run on the merge with it
+in place, reads exactly the kinds it gives and nothing else, in the same sense as above. Without `--yes`
+(or with `--dry-run`) nothing is written to GitHub or to the pull request's branch, and nothing outside
+the command's own checkout (which it fetches into and checks commits out in, as above) and its throwaway
+clones: the command prints the record, its diff against the present file, and what the check says of the
+merge with it in place. With `--yes` it writes the record inside a worktree of its checkout at the head it
+read (never through a link), stages that one path as a literal path, commits it (`Record the fingerprint
+changes`), refuses a commit that changes anything else, runs the check again on the merge of that commit
+with the base, and pushes only when that reports no problem and nothing unclassified (or `--partial`),
+with a lease on the head it read: a branch that moved is "run the command again", never a force, and a
+record the branch already holds is not pushed again. It pushes only where the fix jobs push (the pull
+request's author is the operator, or both are in `[roadmap] pool`), and, as `layout` does, never to a pull
+request a human approved, one in the merge queue, or one a review or gate round is reading.
 
 The classification is a judgement about the mathematics, and the pull request's reviewer reads it with
 the change: the worker never chooses a kind, never writes the check's placeholder (`kind = "editorial or
 strengthened"`), and never marks a change `editorial` to make the check pass.
 
-The pull request's own record file is no change outside its roadmap folders: a `*.toml` directly under
-`goals/fingerprint-changes/` that the pull request adds, one that neither the branch it merges into nor
-its merge base with it has (`fprecords.is_record_path`), whatever its name (whether it is a valid record
-is the check's to say, and the review's). The push gate does not count it under `outside-folder`, so no
-`[gates] outside_folder_allow` entry is needed for it; the review's brief names it as the pull request's
-fingerprint-change record and its outside check leaves it out, as does the red team's policy step; a
-commit that touches only it leaves the roadmap folders byte for byte as they were reviewed, so an AI
-acceptance stays (`[prreview] carry_unchanged`); a reply that records small repairs (`carry_accept`)
+The pull request's own record file is no change outside its roadmap folders: a regular file (git mode
+100644 or 100755: not a link, not a submodule) directly under `goals/fingerprint-changes/`, under a name
+the check takes (`NAME.toml`, NAME of letters, digits, `.`, `_` and `-`), that the pull request adds, one
+that neither the branch it merges into nor its merge base with it has (`fprecords.is_record_path`,
+`own_records_in`, read from git's NUL-separated `--raw` listing). The push gate does not count it under
+`outside-folder`, so no `[gates] outside_folder_allow` entry is needed for it; the review's brief says
+that the pull request adds such a file, names it only in a data file of the job's scratch folder
+(`own-records.md`), and its outside check leaves it out, as does the red team's policy step (each such
+exclusion a literal pathspec, the whole command quoted for a shell); a commit that touches only it
+leaves the roadmap folders byte for byte as they were reviewed, so an AI acceptance stays (`[prreview]
+carry_unchanged`); a reply that records small repairs (`carry_accept`)
 carries across a push that also adds it, and its lines do not count; the record of a review's small
 repairs (`carry_minor`) does not take it for a change outside the folders; a folder changed in its
 section tags alone beside it is still not reviewed (`tags_only`); and a review's repair is made, and
 carried, over a head that gained it while the review or the repair ran. Everything else stays outside,
 as before: a record file the base has, edited, removed or renamed (the content repository's check fails
-on it, and a reviewer must see it), the folder's README, a file in a subfolder, and any other path beside
-the record, in the same commit or not. Where the worker reads GitHub's listing of the files between two
-heads instead of git (carried acceptance, the tags-only rule), a record file counts as the pull request's
-own only when the listing gives it as added: one an earlier head already had and a later commit edits
-counts outside there, since the listing cannot say whether the base has it; that costs a review, never an
-acceptance a change outside earned.
+on it, and a reviewer must see it), the folder's README, a file in a subfolder, a link or a submodule at a
+record's place, a file under a name the check would not take, the path a rename removes (every listing of
+the worker names both paths of a rename), and any other path beside the record, in the same commit or
+not. Where the worker reads GitHub's listing of the files between two heads instead of git (carried
+acceptance, the tags-only rule), a record file counts as the pull request's own only when the listing
+gives it as added and GitHub's tree gives it as a regular file (`prbatch.entry_modes`): one an earlier
+head already had and a later commit edits counts outside there, since the listing cannot say whether the
+base has it, and a comparison that lists 300 files (the most GitHub lists) carries nothing; that costs a
+review, never an acceptance a change outside earned. The kinds are read by a reviewer only when the record
+is there while a review runs (below): a record added or rewritten afterwards, in a push that changes no
+roadmap folder, keeps the acceptance by the rules above, and a repair or fix agent may add, edit or remove
+it too; such a record is read by the content repository's check alone until a later review of the
+folder.
 
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
-the check once, the project branch's copy, on the merge of the head it reviews with the pull request's
-base (one to several runs of about 15 s; the result is kept in the job folder for that head and base, so a
-second attempt runs nothing), and hands the reviewer `scratch/fingerprints.md`: the check's counts, the
-pull request's record file, and each unit of the folder under review whose fingerprint the pull request
-changes, with the kind the record gives it (`editorial`, `strengthened` or unclassified) and the entry's
-`note`. Step 6 of the brief then has the reviewer read each unit the record calls `editorial` at the merge
-base and at the head: when the new text requires more, changes a hypothesis or a conclusion, loses a
-result the unit rested on, or the id now names another section, the kind is a finding (P2: the completion
-recorded for the unit would carry over to a statement nobody proved); `strengthened` for a pure rewording
-is a small correction, and so is a unit left unclassified, whose repair names `tauceti-roadmap
-fingerprints --pr N --kinds FILE`. The reviewer never writes or edits the record. When the check cannot
-be made (the project branch has no script, the merge conflicts with the base, a run crashes or outlives
-five minutes), the step is one line that says why and asks the reviewer to say so under `## Not
-verifiable` and not to guess; the review goes on, and a check that failed is tried again by the next
-attempt. With the setting off no check runs and step 6 reads as it did without it.
+the check, the project branch's copy, on the merge of the head it reviews with the pull request's base
+(first letting the lanes' blobless checkout fetch every file that merge reads; one to several runs of about
+15 s, which take twenty minutes at most in all; the result is kept in the job folder for that head and
+base, so a second attempt runs nothing), and hands the reviewer `scratch/fingerprints.md`: the check's
+counts, the pull request's record file, and each unit of the folder under review whose fingerprint the
+pull request changes, with what the record says of it (`editorial`, `strengthened`, both kinds, or
+nothing), what the check reads of that record (`editorial`, `strengthened`, unclassified, "classified"
+where its output does not tell the kind, or "not known here" where it lists only ten of a roadmap), said
+plainly where the two differ, and the entry's `note` (cut at 600 characters); then why the worker's own
+reading of the record falls short, where it does, and the problems the check reports. Names, titles and
+notes in it are the pull request's text, quoted as data. Step 6 of the brief then has the reviewer read
+each unit the record calls `editorial` as the branch it merges into has it and at the head: when the new
+text requires more, changes a hypothesis or a conclusion, loses a result the unit rested on, or the id now
+names another section, the kind is a finding (P2: the completion recorded for the unit would carry over to
+a statement nobody proved); `strengthened` for a pure rewording is a small correction, and so is a unit
+left unclassified, or one the check does not read as the record says, whose repair names `tauceti-roadmap
+fingerprints --pr N --kinds FILE`. The reviewer never writes or edits the record. When the check cannot be
+made (the project branch has no script, the merge conflicts with the base, the pull request's tree keeps
+the check from reading it, a run crashes or the time runs out, the worker could not run it), the step is
+one line that says which in the worker's own words, with no text of the pull request, and asks the
+reviewer to say so under `## Not verifiable` and not to guess; the review goes on, and a check that failed
+is tried again by the next attempt. With the setting off no check runs, there is no report, and step 6
+reads as it did without it; that is all the setting switches off. The pull request's own record is no
+change outside its folders whatever it says, for the push gate, the brief's sentence and outside check,
+the red team's policy step and the carried acceptances above, none of which reads the kinds.
 
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
@@ -1922,7 +1960,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `repair_index` | `true` | such a repair of a nested roadmap may also edit the family's `README.md`, when the pull request itself changes that file, for findings about what the index says of the roadmap reviewed |
 | `statement_hygiene` | `true` | the push gate's statement-hygiene scan of Suggested.lean (count `statement-hygiene`; every push gate and `tauceti-roadmap gate` run it): `Nonempty`/`∃` isomorphism headlines, choice in data, `letI`/`haveI` in signatures, `[Fintype k]` beside `[Field k]`, `ULift`, instance removals, `HEq`/`cast`/`eqToHom` conclusions (P3), duplicate statements (P2); each hit names its line, severity and repair, and a review reports it as a finding |
 | `repair_merges_base` | `true` | a repair of a pool author's pull request (`repair_pool`) first merges the base branch into the pull request's branch when the branch's Lake pins (manifest, toolchain, lakefile) are behind it and the branch changed none of them itself; a merge that conflicts is not made |
-| `fingerprint_report` | `true` | each review job runs the content repository's fingerprint check once on the merge of its head with the base and gives the reviewer the changes of the folder's units with the kinds the pull request's record gives them, and a step of the brief that checks each `editorial` against the text ("The review reads the kinds", above); a check that cannot be made is one line of the brief, never a failure of the review; `false`: no check and no step |
+| `fingerprint_report` | `true` | each review job runs the content repository's fingerprint check on the merge of its head with the base and gives the reviewer the changes of the folder's units with what the pull request's record says of each and what the check reads of it, and a step of the brief that checks each `editorial` against the text ("The review reads the kinds", above); a check that cannot be made is one line of the brief, never a failure of the review; `false`: no check, no report and no step, and nothing else changes (the pull request's own record is no change outside its folders either way) |
 
 The review runs on the review models: `[agents.lanes.prreview]` pins them, and without that table the
 lane uses `[agents.lanes.review]`'s. For example

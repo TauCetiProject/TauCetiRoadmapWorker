@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import additions, depgraph, sections, sectiontags
+from . import additions, depgraph, gitops, sections, sectiontags
 from .board import NAME_RE
 
 
@@ -1497,8 +1497,7 @@ def own_records(root: Path, base: str, mb: str) -> set[str]:
     from . import fprecords         # here: fprecords imports relayout, the intake and the lanes, which import this
     try:
         since = _git(root, "merge-base", base, "HEAD").strip()
-        return fprecords.own_records(lambda *args: _git(root, *args), (base, since), "diff", "--name-status", "-M",
-                                     mb, "HEAD")
+        return fprecords.own_records(root, (base, since), "diff", "--raw", "-z", "-M", mb, "HEAD")
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return set()
 
@@ -1649,7 +1648,8 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
         r.add("dirty", [line for line in _git(root, "status", "--short").splitlines() if line.strip()])
         if base:
             mb = _git(root, "merge-base", base, "HEAD").strip()
-            changed = [p for p in _git(root, "diff", "--name-only", mb, "HEAD").splitlines() if p.strip()]
+            # (both paths of a rename: a file moved into the folder from elsewhere left that place)
+            changed = gitops.names(root, "diff", "--name-only", "--no-renames", mb, "HEAD")
             outside = outside_folder(changed, folder, opts.outside_folder_allow)
             if outside:                 # the pull request's own fingerprint-change record is none of them
                 record = own_records(root, opts.sections_base or base, mb)

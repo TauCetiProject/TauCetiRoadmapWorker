@@ -652,17 +652,17 @@ def fetch_pr_base(ctx: Context, ws: Workspace) -> str:
 
 def own_record_files(wt: Path, base: str, tip: str, *listing: str) -> set[str]:
     """The pull request's own fingerprint-change record files (`fprecords.own_records`) among the paths
-    that `git <listing>` (`--name-status -M`) prints in the worktree `wt`: files under
-    `goals/fingerprint-changes/` that neither `base`, the branch the pull request merges into, nor its
-    merge base with `tip` has. Empty when git cannot say: every such file then counts as a change
-    outside the roadmaps, as any other path does."""
+    that `git <listing>` (`--raw -z -M`) prints in the worktree `wt`: regular files under a name the check
+    takes directly in `goals/fingerprint-changes/` that neither `base`, the branch the pull request merges
+    into, nor its merge base with `tip` has. Empty when git cannot say: every such file then counts as a
+    change outside the roadmaps, as any other path does."""
     from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
     try:
         mb = gitops.git(wt, "merge-base", base, tip).strip()
         if not mb:
             return set()
-        return fprecords.own_records(lambda *args: gitops.git(wt, *args), (base, mb), *listing)
-    except (gitops.GitError, OSError, subprocess.SubprocessError):
+        return fprecords.own_records(wt, (base, mb), *listing)
+    except (gitops.GitError, RuntimeError, OSError, subprocess.SubprocessError):
         return set()
 
 

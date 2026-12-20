@@ -1,0 +1,501 @@
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:143: AutomorphismsOfTheAffinePlane.2.1: fp 7d56265c72ac → 6263198663e6 (own text)
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:413: AutomorphismsOfTheAffinePlane.4.2: fp 8db491321e07 → cdd7c62b310e (own text)
+UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:445: AutomorphismsOfTheAffinePlane.4.3: fp 1616c00de2f5 → 29f6ec3ef6c2 (own text)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:262: ClassicalSerreModularity.Layer: fp 6a1c88c652df → 6dd0bb8a6cbf (own text)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:266: ClassicalSerreModularity.I.0: fp 4de64515354f → 6a41fa90bf1d (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:302: ClassicalSerreModularity.I.1: fp 083b857328cb → b8e9923b88b0 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:352: ClassicalSerreModularity.I.2: fp 60f64ea382e1 → c9cef8146c05 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:421: ClassicalSerreModularity.Potentially: fp 3df3bb8576e5 → f908d85052e0 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/ClassicalSerreModularity/README.md:431: ClassicalSerreModularity.I.3: fp 9c7bdbc3acb2 → ff7fd178c906 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:74: DegreeTheory.Layer0: fp 9a41283b3913 → 1fae260449dd (own text)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:76: DegreeTheory.0.1: fp 241b6aeb3554 → 8d3ac7f4523f (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:99: DegreeTheory.0.2: fp f72c4b7cb8f7 → ab7f1fb108a3 (layer introduction or Dependencies, own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:135: DegreeTheory.0.3: fp 38a82897ff70 → ec0cb6abae90 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:150: DegreeTheory.0.4: fp b92a57d144c8 → 981507dba18b (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:175: DegreeTheory.Layer1: fp 13abb1c2736c → 3f26411572c8 (own text)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:177: DegreeTheory.1.1: fp cbd630caf6c1 → 9ef78d031b7d (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:200: DegreeTheory.1.2: fp 33984525a076 → 9bca6d15b2e7 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:221: DegreeTheory.1.3: fp 8a540cd83511 → ff965aec96cd (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:232: DegreeTheory.0: fp ea3f313acbef → 3e3a8c2f9c56 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/DistinctDistances/README.md:57: DistinctDistances.1.1: fp feb3d4e2410e → 3e64ac76d9db (own text)
+UNCLASSIFIED: TauCetiRoadmap/DistinctDistances/README.md:180: DistinctDistances.2.2: fp 0236da4adedb → 24929e937e1e (own text)
+UNCLASSIFIED: TauCetiRoadmap/DistinctDistances/README.md:224: DistinctDistances.2.3: fp dae94e792a22 → 2e6ab4e3a773 (own text)
+UNCLASSIFIED: TauCetiRoadmap/DistinctDistances/README.md:290: DistinctDistances.3.1: fp d5e5334cc54b → c5aa95e53dc8 (own text)
+UNCLASSIFIED: TauCetiRoadmap/DistinctDistances/README.md:517: DistinctDistances.4.2: fp 745b2fb31e9a → 6a9015004ce0 (own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/FatouComponentsOfRationalMaps/README.md:114: FatouComponentsOfRationalMaps.0.1: fp 59c39cbd18ae → 3b8086c70569 (own text)
+UNCLASSIFIED: TauCetiRoadmap/FatouComponentsOfRationalMaps/README.md:841: FatouComponentsOfRationalMaps.5.1: fp f39e8d791b89 → 91e2369e9fc4 (own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:77: Forcing.Layer0: fp 5e629a73c7aa → 7f54b3823134 (own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:81: Forcing.0.1: fp b79f1fdcf6e2 → a046c0a8635c (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:88: Forcing.0.2: fp e9ee88710895 → 58b024245e53 (layer introduction or Dependencies, own text); the id now names another section, “Define family-relative genericity” → “Genericity and the Rasiowa–Sikorski theorem”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:94: Forcing.0.3: fp b887a6c0faa1 → 9f3a3a4fa7c1 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:100: Forcing.0.4: fp 0a7ec16a7ccb → fbb20ce9f5c9 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:107: Forcing.0.5: fp 167982859fb7 → 4b13c868bfc9 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:114: Forcing.0.6: fp 85aa990db2c7 → f2d47b60e5de (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:124: Forcing.Layer1: fp c987e1ec3c33 → 44e7e36b3a41 (own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:128: Forcing.1.1: fp 9dbc9f4d3400 → e9ceb26d8816 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:134: Forcing.1.2: fp 5dab7d52d28f → 450eaf153ef9 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:140: Forcing.1.3: fp 6f0c77c8fbb2 → a792a7dadc5f (layer introduction or Dependencies, own text); the id now names another section, “For inhabited coordinate values, prove that the requirement to define a given coordinate is” → “Totality and surjectivity of generic unions”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:146: Forcing.1.4: fp 7c29bb17b40a → 231e288b0090 (layer introduction or Dependencies, own text); the id now names another section, “For binary values, define the requirement to disagree with a specified total function at some” → “Total functions avoiding a countable family”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:183: Forcing.2.3: fp 04ed861e5235 → 869f4e90d684 (layer introduction or Dependencies, own text); the id now names another section, “Prove `p ≤* q ↔ i(p) ≤ i(q)`” → “The separative order in the completion”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:219: Forcing.3.2: fp cdfd09be4d54 → 7f205b04773e (layer introduction or Dependencies, own text); the id now names another section, “Interpret the language of set theory, with no function symbols and one binary membership symbol,” → “Boolean values of formulas”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:240: Forcing.3.4: fp 7508a43f8582 → 15ec15c0652e (layer introduction or Dependencies, own text); the id now names another section, “Prove mixing along disjoint coefficient families and partitions of unity” → “Mixing and the maximum principle”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:252: Forcing.3.6: fp 3f7566b9eeb6 → 3e7fccdd08c1 (layer introduction or Dependencies, own text); the id now names another section, “For a full Boolean-valued model of set theory and an ultrafilter, form the ordinary quotient by” → “Ultrafilter quotients and Łoś's theorem”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:287: Forcing.4.3: fp d3e727ecccc0 → fd156a3306d9 (layer introduction or Dependencies, own text); the id now names another section, “Construct raw poset names and valuation” → “Poset names and the ground-name domain”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:303: Forcing.4.5: fp 41e72ca067c6 → d660056f9fab (layer introduction or Dependencies, own text); the id now names another section, “Construct an effective syntactic translation sending each fixed formula `φ` to a formula” → “Definability of forcing in the ground”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:319: Forcing.4.7: fp 5388cfd2e42a → 714b32cb9cc7 (layer introduction or Dependencies, own text); the id now names another section, “Prove that an externally countable ground admits a generic filter through each condition” → “Generic filters over a countable ground”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:333: Forcing.5.1: fp 337c469bafd8 → faf7038aa644 (layer introduction or Dependencies, own text); the id now names another section, “Prove ground inclusion, membership of the generic filter in the extension, transitivity, and” → “Basic properties and minimality of the extension”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:339: Forcing.5.2: fp a515cc592876 → ba66956e6406 (layer introduction or Dependencies, own text); the id now names another section, “Construct names for the empty set, pairs, unions, and an inductive set” → “Empty Set, Pairing, Union, and Infinity”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:360: Forcing.5.6: fp dd8b00ada7cd → 7deaec886967 (layer introduction or Dependencies, own text); the id now names another section, “Prove Foundation from the well-founded/transitive interpretation” → “Foundation, Choice, and preservation of ZFC”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:381: Forcing.6.1: fp d0778fa9d479 → f1b9e0499fb7 (layer introduction or Dependencies, own text); the id now names another section, “Translate a poset name to a Boolean name by replacing each condition label with its image in the” → “Translating names between posets and Boolean algebras”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:392: Forcing.6.2: fp f6835d6af4e2 → 22aaee52bb8a (layer introduction or Dependencies, own text); the id now names another section, “Prove atomic and formula comparison for matching name domains” → “Forcing and Boolean truth values”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:456: Forcing.6.6: fp 43e655745fa8 → 4a2c89eae90b (layer introduction or Dependencies, own text); the id now names another section, “For a ground-generic filter `G`, form the quotient of the translated ground-name domain `D` by” → “The Boolean quotient and the material extension”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:490: Forcing.7.2: fp cb0955f2413e → cbf5714e0f46 (layer introduction or Dependencies, own text); the id now names another section, “For regular infinite cardinals, define the corresponding chain conditions using the ground's” → “Chain conditions and preservation of cardinals and cofinalities”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:519: Forcing.7.5: fp 3fdaeff38f20 → 66ea38174258 (layer introduction or Dependencies, own text); the id now names another section, “Lift order automorphisms recursively to names and prove forcing equivariance by induction” → “Automorphisms and weak homogeneity”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:526: Forcing.7.6: fp 7dfd0b2dca45 → 0e753605e856 (layer introduction or Dependencies, own text); the id now names another section, “Expose the reusable intermediate arguments” → “Value covers, resolution of tests, and equivariance”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:645: Forcing.9.1: fp 994632efcbe4 → f10b99d936f4 (layer introduction or Dependencies, own text); the id now names another section, “Develop products of forcing preorders and the coordinate projections” → “Products and product genericity”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:652: Forcing.9.2: fp da0835c41b14 → 6dddd4a15a44 (layer introduction or Dependencies, own text); the id now names another section, “Define a projection from `P` to `Q` by its order and lifting properties, and prove the induced” → “Projections and complete embeddings”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:658: Forcing.9.3: fp 527b2b1e932b → bb5956ee6be2 (layer introduction or Dependencies, own text); the id now names another section, “For a ground name `Q̇` for a forcing notion that the first forcing forces to have a weakest” → “Two-step iterations”
+UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:665: Forcing.9.4: fp c4e5c8b33680 → 78f8c24be818 (layer introduction or Dependencies, own text); the id now names another section, “Prove the extension identity `M[G * H] = M[G][H]` in the chosen material representation, with the” → “The two-step extension as an iterated extension”
+UNCLASSIFIED: TauCetiRoadmap/LinesOnSurfacesInThreeSpace/README.md:253: LinesOnSurfacesInThreeSpace.2.2: fp 5b9180ecfb5f → 205f5617f9c8 (own text)
+UNCLASSIFIED: TauCetiRoadmap/LinesOnSurfacesInThreeSpace/README.md:375: LinesOnSurfacesInThreeSpace.3.1: fp 2fac53e55e46 → eed9f1ae46f1 (own text)
+UNCLASSIFIED: TauCetiRoadmap/LinesOnSurfacesInThreeSpace/README.md:601: LinesOnSurfacesInThreeSpace.4.3: fp bc681c5cd3c4 → d40b54c78e44 (own text)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:103: LocallyNilpotentDerivationsAndExponentialMaps.Layer1: fp 8bb0afe79028 → 2dbbddc4ef64 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:105: LocallyNilpotentDerivationsAndExponentialMaps.1.1: fp 3b0e57a81a68 → b48e5562b6c6 (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:136: LocallyNilpotentDerivationsAndExponentialMaps.1.2: fp 0e2389506b88 → d9f1fee3b5e2 (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:159: LocallyNilpotentDerivationsAndExponentialMaps.1.3: fp 0119e56175b0 → 9a4bfec04938 (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:181: LocallyNilpotentDerivationsAndExponentialMaps.1.4: fp c5fc8d8d34bf → ef6faba9c12a (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:214: LocallyNilpotentDerivationsAndExponentialMaps.1.5: fp 117aad45c1d9 → 09aac2fc9e37 (opening material, layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:246: LocallyNilpotentDerivationsAndExponentialMaps.Layer2: fp 1531137f814b → bf80dd3559de (opening material)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:250: LocallyNilpotentDerivationsAndExponentialMaps.2.1: fp 9760d9e0c00f → 455c1fa85c88 (opening material, own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:279: LocallyNilpotentDerivationsAndExponentialMaps.2.2: fp ba9b694f2c84 → d0938cd0cffe (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/LocallyNilpotentDerivationsAndExponentialMaps/README.md:312: LocallyNilpotentDerivationsAndExponentialMaps.2.3: fp 12e2852bdbd2 → fa5580d55898 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:99: MeasurableCardinalsAndUltrapowers.1.1: fp 5a8e140cea9b → 9542d5f084fd (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:196: MeasurableCardinalsAndUltrapowers.1.4: fp 94606d8a1e08 → b5d11e5e6da9 (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:247: MeasurableCardinalsAndUltrapowers.2.1: fp e04f528237ee → 224d8710bf71 (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:283: MeasurableCardinalsAndUltrapowers.2.2: fp 1ccad9c8a3d0 → 4d565d19a0f1 (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:511: MeasurableCardinalsAndUltrapowers.4.1: fp d5543b9ed038 → b78137d13f0d (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:539: MeasurableCardinalsAndUltrapowers.4.2: fp 5b33b867bd44 → 23ed7f41195c (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:578: MeasurableCardinalsAndUltrapowers.4.3: fp 861829185ea3 → 2b4c5feb6d5f (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:629: MeasurableCardinalsAndUltrapowers.5.1: fp 091a4b4bc812 → bc660b9de430 (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:646: MeasurableCardinalsAndUltrapowers.5.2: fp 451c8e3e8124 → ef19be67b64c (own text)
+UNCLASSIFIED: TauCetiRoadmap/MeasurableCardinalsAndUltrapowers/README.md:794: MeasurableCardinalsAndUltrapowers.6.3: fp a027e1eadccc → 0fe27bd7b3aa (own text)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:43: OrdinaryAutomorphicFormsAndModularityLifting.Layer1: fp ebfbde352140 → 0a27697f28bb (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:45: OrdinaryAutomorphicFormsAndModularityLifting.1.1: fp a963a8fcd884 → 4f1e4ffa0c36 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:67: OrdinaryAutomorphicFormsAndModularityLifting.1.2: fp 4e0078ff4fc5 → 092a61863db1 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:87: OrdinaryAutomorphicFormsAndModularityLifting.1.3: fp a54199d0684a → 294fe5875379 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:91: OrdinaryAutomorphicFormsAndModularityLifting.1.4: fp cf599017bd53 → 34a136645814 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:127: OrdinaryAutomorphicFormsAndModularityLifting.1.5: fp b543de04318a → 91a8178eb304 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:159: OrdinaryAutomorphicFormsAndModularityLifting.1.6: fp 0334dbf7d03f → ff0354026798 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:192: OrdinaryAutomorphicFormsAndModularityLifting.Layer2: fp 1ebf766c3864 → 86cd9a4c7657 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:194: OrdinaryAutomorphicFormsAndModularityLifting.2.1: fp c220ff8be847 → dbbb43cb34a9 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/OrdinaryAutomorphicFormsAndModularityLifting/README.md:229: OrdinaryAutomorphicFormsAndModularityLifting.2.9: fp 6cda208cf5c5 → bd0023b85c57 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:100: PlanarQuasiconformalMaps.Layer1: fp bb6c1782ba51 → c265b475ea1c (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:102: PlanarQuasiconformalMaps.1.1: fp 10565e2e6bed → 0640d1223907 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:153: PlanarQuasiconformalMaps.1.2: fp 15b0772f9554 → 44f0b2d8b608 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:205: PlanarQuasiconformalMaps.1.3: fp cd47fe800e7d → 5962aa6efcb2 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:275: PlanarQuasiconformalMaps.Layer2: fp 21add25e9009 → f20b7d0cd60f (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:277: PlanarQuasiconformalMaps.2.1: fp 3e97273d1313 → f9c6d8128fc3 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:322: PlanarQuasiconformalMaps.2.2: fp e07bf0d1af27 → 93781b67a1a9 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:355: PlanarQuasiconformalMaps.2.3: fp bd501e757c1f → caadbd503805 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:385: PlanarQuasiconformalMaps.2.4: fp 64227b9fd6a2 → ce5e5a715888 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/PlanarQuasiconformalMaps/README.md:418: PlanarQuasiconformalMaps.2.5: fp c19821a32286 → aa0f0582672e (opening material)
+UNCLASSIFIED: TauCetiRoadmap/PolynomialPartitioningAndIncidences/README.md:277: PolynomialPartitioningAndIncidences.2.4: fp 3c8f740a2efa → 0ded6e8c753e (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiconformalDeformationsOfRationalMaps/README.md:433: QuasiconformalDeformationsOfRationalMaps.4.1: fp 3316e00c7324 → 77055fbd17e7 (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiconformalDeformationsOfRationalMaps/README.md:997: QuasiconformalDeformationsOfRationalMaps.0.1: fp f8774aea3d11 → ff8f4546715e (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:159: QuasiregularMaps.Layer1: fp 8ddbd60e7d62 → df06fe18710b (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:164: QuasiregularMaps.1.1: fp ed3bda263060 → ea0c53def262 (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:207: QuasiregularMaps.1.2: fp 6b3a126053a1 → e7eb6686d8de (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:253: QuasiregularMaps.1.3: fp 8089e0e28031 → dd95d13bb96b (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:259: QuasiregularMaps.2.25: fp c76fcafe7b46 → 6bcb960879bb (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:282: QuasiregularMaps.1.4: fp 5d3698871faa → b62b4a2ee7cf (layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:310: QuasiregularMaps.1.5: fp de7159c92910 → 3465279f2b35 (layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:347: QuasiregularMaps.2.1: fp 2384e1b0c191 → 5a573c657f5e (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:380: QuasiregularMaps.2.2: fp 7c061957f30f → 322254c8a3dc (own text)
+UNCLASSIFIED: TauCetiRoadmap/QuasiregularMaps/README.md:407: QuasiregularMaps.2.3: fp f06c6357699f → f4f502ec7a59 (own text)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:62: ThompsonGroupF.Layer1: fp 3c6e40705abe → d01d99e7b95e (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:64: ThompsonGroupF.1.1: fp d5ff481212e6 → cb0e17276881 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:86: ThompsonGroupF.1.2: fp ef6806df14ca → 5ed77073067a (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:110: ThompsonGroupF.Layer2: fp 52665faa425e → 313dcc8f1364 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:112: ThompsonGroupF.2.1: fp 415238958e42 → 36a4226a8c15 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:130: ThompsonGroupF.2.2: fp b9a09838ca9e → 3ac4269568d9 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:151: ThompsonGroupF.2.3: fp d2ca7d7e80a6 → efd46afc8e2a (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:176: ThompsonGroupF.Layer3: fp 123f01eb2c8e → ba463aeab33a (opening material)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:178: ThompsonGroupF.3.1: fp 23342ea91150 → fd2b2f229963 (opening material, own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/ThompsonGroupF/README.md:204: ThompsonGroupF.3.2: fp 43295739f043 → 582dfc6eb0be (opening material, own text, Lean signatures)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:90: TransitiveModelsAndAbsoluteness.Layer0: fp afbc6cde877d → 7a25457b2dd8 (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:92: TransitiveModelsAndAbsoluteness.0.1: fp 4ab1e61fb689 → 2bed7d2789a0 (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:126: TransitiveModelsAndAbsoluteness.0.2: fp cef89fe84726 → e615a5ba4543 (opening material, layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:165: TransitiveModelsAndAbsoluteness.0.3: fp a91e66512c1d → ad1f5cbecd10 (opening material, layer introduction or Dependencies)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:191: TransitiveModelsAndAbsoluteness.0.4: fp eea3f5e271c9 → 525ecf29e4b4 (opening material, layer introduction or Dependencies, own text)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:226: TransitiveModelsAndAbsoluteness.Layer1: fp 22d1e78a080a → 9da42ac85e74 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:228: TransitiveModelsAndAbsoluteness.1.1: fp fa9a14425b4a → 626387ef0824 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:272: TransitiveModelsAndAbsoluteness.1.2: fp a77e8ba6aeff → bb93c22bdf84 (opening material)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:309: TransitiveModelsAndAbsoluteness.1.3: fp a494fcacd22d → 2533cf12324a (opening material, own text)
+UNCLASSIFIED: TauCetiRoadmap/TransitiveModelsAndAbsoluteness/README.md:352: TransitiveModelsAndAbsoluteness.1.4: fp 8a387ea4c4c9 → e44e8a7be222 (opening material)
+UNCLASSIFIED: … and 31 more sections of DegreeTheory
+UNCLASSIFIED: … and 30 more sections of Forcing
+UNCLASSIFIED: … and 16 more sections of LocallyNilpotentDerivationsAndExponentialMaps
+UNCLASSIFIED: … and 46 more sections of OrdinaryAutomorphicFormsAndModularityLifting
+UNCLASSIFIED: … and 23 more sections of PlanarQuasiconformalMaps
+UNCLASSIFIED: … and 10 more sections of QuasiregularMaps
+UNCLASSIFIED: … and 9 more sections of ThompsonGroupF
+UNCLASSIFIED: … and 19 more sections of TransitiveModelsAndAbsoluteness
+
+To record them, write a new file, such as goals/fingerprint-changes/AutomorphismsOfTheAffinePlane-818476b6.toml, with these entries, and replace each kind with "editorial" if what must be proved is unchanged, or "strengthened" if the section now requires more or lost a result it rested on:
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.2.1"
+from_fp = "7d56265c72ac"
+to_fp = "6263198663e6"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.4.2"
+from_fp = "8db491321e07"
+to_fp = "cdd7c62b310e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "AutomorphismsOfTheAffinePlane.4.3"
+from_fp = "1616c00de2f5"
+to_fp = "29f6ec3ef6c2"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 3 sections of AutomorphismsOfTheAffinePlane at once:
+
+[[roadmap]]
+roadmap = "AutomorphismsOfTheAffinePlane"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 3
+digest = "1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1"
+
+[[section]]
+key = "ClassicalSerreModularity.I.0"
+from_fp = "4de64515354f"
+to_fp = "6a41fa90bf1d"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "ClassicalSerreModularity.I.1"
+from_fp = "083b857328cb"
+to_fp = "b8e9923b88b0"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "ClassicalSerreModularity.I.2"
+from_fp = "60f64ea382e1"
+to_fp = "c9cef8146c05"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "ClassicalSerreModularity.I.3"
+from_fp = "9c7bdbc3acb2"
+to_fp = "ff7fd178c906"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "ClassicalSerreModularity.Layer"
+from_fp = "6a1c88c652df"
+to_fp = "6dd0bb8a6cbf"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "ClassicalSerreModularity.Potentially"
+from_fp = "3df3bb8576e5"
+to_fp = "f908d85052e0"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 6 sections of ClassicalSerreModularity at once:
+
+[[roadmap]]
+roadmap = "ClassicalSerreModularity"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 6
+digest = "145e8a71bc23385ca043a0e011c5da0a3b3d66e44c082ef2d6b72ed2442a85f3"
+
+[[roadmap]]
+roadmap = "DegreeTheory"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 41
+digest = "de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6"
+
+[[section]]
+key = "DistinctDistances.1.1"
+from_fp = "feb3d4e2410e"
+to_fp = "3e64ac76d9db"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "DistinctDistances.2.2"
+from_fp = "0236da4adedb"
+to_fp = "24929e937e1e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "DistinctDistances.2.3"
+from_fp = "dae94e792a22"
+to_fp = "2e6ab4e3a773"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "DistinctDistances.3.1"
+from_fp = "d5e5334cc54b"
+to_fp = "c5aa95e53dc8"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "DistinctDistances.4.2"
+from_fp = "745b2fb31e9a"
+to_fp = "6a9015004ce0"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 5 sections of DistinctDistances at once:
+
+[[roadmap]]
+roadmap = "DistinctDistances"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 5
+digest = "7ae553685496acc648ce12917a832a59ad7a40da707a511f2f24e3597f4b8731"
+
+[[section]]
+key = "FatouComponentsOfRationalMaps.0.1"
+from_fp = "59c39cbd18ae"
+to_fp = "3b8086c70569"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "FatouComponentsOfRationalMaps.5.1"
+from_fp = "f39e8d791b89"
+to_fp = "91e2369e9fc4"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 2 sections of FatouComponentsOfRationalMaps at once:
+
+[[roadmap]]
+roadmap = "FatouComponentsOfRationalMaps"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 2
+digest = "f058b76c5183d112598b1650aa0b92a74ef2330c6835a442b9254ba818aeffbc"
+
+[[roadmap]]
+roadmap = "Forcing"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 62
+digest = "cd2ffe027652be2d3b0d6e656a8497db02acd05a7d6a9a97569a6eed75083001"
+
+[[section]]
+key = "LinesOnSurfacesInThreeSpace.2.2"
+from_fp = "5b9180ecfb5f"
+to_fp = "205f5617f9c8"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "LinesOnSurfacesInThreeSpace.3.1"
+from_fp = "2fac53e55e46"
+to_fp = "eed9f1ae46f1"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "LinesOnSurfacesInThreeSpace.4.3"
+from_fp = "bc681c5cd3c4"
+to_fp = "d40b54c78e44"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 3 sections of LinesOnSurfacesInThreeSpace at once:
+
+[[roadmap]]
+roadmap = "LinesOnSurfacesInThreeSpace"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 3
+digest = "b999d17682c99c7edb9ab080a4ba41d6f1658aae77746ae26ade76839a96b5c0"
+
+[[roadmap]]
+roadmap = "LocallyNilpotentDerivationsAndExponentialMaps"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 26
+digest = "935f587f6dc551bf2b43a1e9c4093ab6a313133f607e1757fa77ecacabb356b0"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.1.1"
+from_fp = "5a8e140cea9b"
+to_fp = "9542d5f084fd"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.1.4"
+from_fp = "94606d8a1e08"
+to_fp = "b5d11e5e6da9"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.2.1"
+from_fp = "e04f528237ee"
+to_fp = "224d8710bf71"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.2.2"
+from_fp = "1ccad9c8a3d0"
+to_fp = "4d565d19a0f1"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.4.1"
+from_fp = "d5543b9ed038"
+to_fp = "b78137d13f0d"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.4.2"
+from_fp = "5b33b867bd44"
+to_fp = "23ed7f41195c"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.4.3"
+from_fp = "861829185ea3"
+to_fp = "2b4c5feb6d5f"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.5.1"
+from_fp = "091a4b4bc812"
+to_fp = "bc660b9de430"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.5.2"
+from_fp = "451c8e3e8124"
+to_fp = "ef19be67b64c"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "MeasurableCardinalsAndUltrapowers.6.3"
+from_fp = "a027e1eadccc"
+to_fp = "0fe27bd7b3aa"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 10 sections of MeasurableCardinalsAndUltrapowers at once:
+
+[[roadmap]]
+roadmap = "MeasurableCardinalsAndUltrapowers"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 10
+digest = "95c5d8aa12d659ffd872992793cc584adc59efe9e4f80cc907ca616a36c974fb"
+
+[[roadmap]]
+roadmap = "OrdinaryAutomorphicFormsAndModularityLifting"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 56
+digest = "44cad04b6bd43594f8a99de22c7f77503808d7acee8327878538b2c6c2ee38f8"
+
+[[roadmap]]
+roadmap = "PlanarQuasiconformalMaps"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 33
+digest = "36c0b4b89b2fc9423ff0165ad388306effa8d9ff991075913c5642221d3606ef"
+
+[[section]]
+key = "PolynomialPartitioningAndIncidences.2.4"
+from_fp = "3c8f740a2efa"
+to_fp = "0ded6e8c753e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, as an entry for PolynomialPartitioningAndIncidences:
+
+[[roadmap]]
+roadmap = "PolynomialPartitioningAndIncidences"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 1
+digest = "8d864c26ad8fae231c294a76c7db37ea53fa8307cce2cff1b9baabadb453531f"
+
+[[section]]
+key = "QuasiconformalDeformationsOfRationalMaps.4.1"
+from_fp = "3316e00c7324"
+to_fp = "77055fbd17e7"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+[[section]]
+key = "QuasiconformalDeformationsOfRationalMaps.0.1"
+from_fp = "f8774aea3d11"
+to_fp = "ff8f4546715e"
+fp_rule = 1
+kind = "editorial or strengthened"
+
+or, for these 2 sections of QuasiconformalDeformationsOfRationalMaps at once:
+
+[[roadmap]]
+roadmap = "QuasiconformalDeformationsOfRationalMaps"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 2
+digest = "46300e2dd7a99c7e435f63e1f562b6b3232706063bda019fa1e8ac3800765562"
+
+[[roadmap]]
+roadmap = "QuasiregularMaps"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 20
+digest = "427dd431a2b9d40b950ab548cfa058edd5fb72262ed68d837f3766cfec0df372"
+
+[[roadmap]]
+roadmap = "ThompsonGroupF"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 19
+digest = "1e8705707d48945058da817159800c96d6211fddb25f538fa21be00214e5d033"
+
+[[roadmap]]
+roadmap = "TransitiveModelsAndAbsoluteness"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 29
+digest = "9fd1051fb477baf8508d7db994f66b78e8a79eada4b3a260af39bb593ea98e65"
+
+A [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries for some of them, run this again for the rest's.
+
+check_fingerprint_changes: 318 sections of 16 roadmaps change fingerprint against HEAD^1: 0 editorial, 0 strengthened, 318 unclassified; 0 problems with the record files.
+(10 s)

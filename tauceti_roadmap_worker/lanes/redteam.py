@@ -16,6 +16,7 @@ job's report, so the fix lane reads one report per pass as before.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from .. import additions, board, gates, gitops, prompts, prreviews, sectiontags
@@ -259,18 +260,22 @@ class RedTeamLane(Lane):
                       "locators the sample did not cover) as well as mathematical defects.")
         record = ""
         if self.board_pr(job):
-            outside = f"git -C {ws.workdir} diff --stat origin/main...HEAD"
+            outside = f"git -C {shlex.quote(str(ws.workdir))} diff --stat origin/main...HEAD"
         else:
             # The pull request's own fingerprint-change record is no change outside the folder: the command
-            # leaves it out and the policy names it.
+            # leaves it out (each word quoted for a shell, each exclusion a literal pathspec) and the policy says
+            # so without its names, which are the pull request's.
             base = f"origin/{ctx.cfg.project.branch}"
-            records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--name-status", "-M",
+            records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--raw", "-z", "-M",
                                               f"{base}...HEAD"))
-            outside = (f"git -C {ws.workdir} diff --stat {base}...HEAD -- . "
-                       f"':!{ctx.cfg.roadmap.active_dir}/{job.name}'" + "".join(f" ':!{p}'" for p in records))
+            outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat {shlex.quote(f'{base}...HEAD')} -- . "
+                       + " ".join(shlex.quote(spec) for spec in (
+                           f":(exclude,literal){ctx.cfg.roadmap.active_dir}/{job.name}",
+                           *(f":(exclude,literal){p}" for p in records))))
             if records:
-                record = (", and its fingerprint-change record" + ("s " if len(records) > 1 else " ")
-                          + " and ".join(f"`{p}`" for p in records) + ", which that command leaves out")
+                record = (", and its fingerprint-change record (" + ("one file" if len(records) == 1 else
+                                                                     f"{len(records)} files")
+                          + " under `goals/fingerprint-changes/`), which that command leaves out")
         return {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "PASS": f"{j.pass_} ({ctx.agent})",
                 "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "OUTSIDE_RECORD": record,
                 "FOLDER": str(ws.extra.get("folder", ""))}

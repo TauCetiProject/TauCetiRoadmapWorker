@@ -38,104 +38,34 @@ OWN = f"{RECORDS}/Alpha-11111111.toml"
 
 # --- the check's output -------------------------------------------------------------------------------
 
-# Lines of a real run (a pull request that changes 318 units of 16 roadmaps), cut down.
-REAL = """\
-UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:143: AutomorphismsOfTheAffinePlane.2.1: fp 7d56265c72ac → 6263198663e6 (own text)
-UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:413: AutomorphismsOfTheAffinePlane.4.2: fp 8db491321e07 → cdd7c62b310e (own text)
-UNCLASSIFIED: TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md:445: AutomorphismsOfTheAffinePlane.4.3: fp 1616c00de2f5 → 29f6ec3ef6c2 (own text)
-UNCLASSIFIED: TauCetiRoadmap/DegreeTheory/README.md:99: DegreeTheory.0.2: fp f72c4b7cb8f7 → ab7f1fb108a3 (layer introduction or Dependencies, own text, Lean signatures)
-UNCLASSIFIED: TauCetiRoadmap/Forcing/README.md:88: Forcing.0.2: fp e9ee88710895 → 58b024245e53 (layer introduction or Dependencies, own text); the id now names another section, “Define family-relative genericity” → “Genericity and the Rasiowa–Sikorski theorem”
-UNCLASSIFIED: … and 31 more sections of DegreeTheory
-UNCLASSIFIED: … and 30 more sections of Forcing
-
-To record them, write a new file, such as goals/fingerprint-changes/AutomorphismsOfTheAffinePlane-818476b6.toml, with these entries, and replace each kind with "editorial" if what must be proved is unchanged, or "strengthened" if the section now requires more or lost a result it rested on:
-
-[[section]]
-key = "AutomorphismsOfTheAffinePlane.2.1"
-from_fp = "7d56265c72ac"
-to_fp = "6263198663e6"
-fp_rule = 1
-kind = "editorial or strengthened"
-
-[[section]]
-key = "AutomorphismsOfTheAffinePlane.4.2"
-from_fp = "8db491321e07"
-to_fp = "cdd7c62b310e"
-fp_rule = 1
-kind = "editorial or strengthened"
-
-[[section]]
-key = "AutomorphismsOfTheAffinePlane.4.3"
-from_fp = "1616c00de2f5"
-to_fp = "29f6ec3ef6c2"
-fp_rule = 1
-kind = "editorial or strengthened"
-
-or, for these 3 sections of AutomorphismsOfTheAffinePlane at once:
-
-[[roadmap]]
-roadmap = "AutomorphismsOfTheAffinePlane"
-kind = "editorial or strengthened"
-fp_rule = 1
-sections = 3
-digest = "1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1"
-
-[[roadmap]]
-roadmap = "DegreeTheory"
-kind = "editorial or strengthened"
-fp_rule = 1
-sections = 41
-digest = "de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6"
-
-[[section]]
-key = "PolynomialPartitioningAndIncidences.2.4"
-from_fp = "3c8f740a2efa"
-to_fp = "0ded6e8c753e"
-fp_rule = 1
-kind = "editorial or strengthened"
-
-or, as an entry for PolynomialPartitioningAndIncidences:
-
-[[roadmap]]
-roadmap = "PolynomialPartitioningAndIncidences"
-kind = "editorial or strengthened"
-fp_rule = 1
-sections = 1
-digest = "8d864c26ad8fae231c294a76c7db37ea53fa8307cce2cff1b9baabadb453531f"
-
-
-A [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries for some of them, run this again for the rest's.
-
-check_fingerprint_changes: 318 sections of 16 roadmaps change fingerprint against HEAD^1: 0 editorial, 0 strengthened, 318 unclassified; 0 problems with the record files.
-(10 s)
-"""
+# A real run, whole (a pull request that changes 318 units of 16 roadmaps; main 764637c, `--base HEAD^1`).
+REAL = (Path(__file__).parent / "fixtures" / "fingerprints" / "check-7280.out").read_text(encoding="utf-8")
 
 
 def test_the_checks_real_output_is_read_line_by_line():
     check = fprecords.parse(REAL, "", 1)
-    assert check.completed and check.unparsed == [] and not check.early and not check.ok
-    first, degree, forcing = check.transitions[0], check.transitions[3], check.transitions[4]
+    assert check.completed and check.unparsed == [] and check.mismatches == [] and not check.early and not check.ok
+    first = check.transitions[0]
     assert (first.file, first.line, first.key, first.roadmap, first.from_fp, first.to_fp, first.reason) == (
         "TauCetiRoadmap/AutomorphismsOfTheAffinePlane/README.md", 143, "AutomorphismsOfTheAffinePlane.2.1",
         "AutomorphismsOfTheAffinePlane", "7d56265c72ac", "6263198663e6", "own text")
-    assert first.remark == "" and first.shared == () and first.state == fprecords.UNCLASSIFIED
+    assert first.remark == "" and first.shared == () and first.state == fprecords.UNCLASSIFIED and first.tail == ""
+    degree = next(t for t in check.transitions if t.key == "DegreeTheory.0.2")
+    forcing = next(t for t in check.transitions if t.key == "Forcing.0.2")
     assert degree.reason == "layer introduction or Dependencies, own text, Lean signatures"
     assert forcing.remark == "“Define family-relative genericity” → “Genericity and the Rasiowa–Sikorski theorem”"
-    assert check.hidden == {"DegreeTheory": 31, "Forcing": 30}
+    assert len(check.transitions) == 134 and sum(check.hidden.values()) == 184
+    assert check.hidden["DegreeTheory"] == 31 and check.hidden["Forcing"] == 30
     assert check.suggested == "goals/fingerprint-changes/AutomorphismsOfTheAffinePlane-818476b6.toml"
-    assert check.roadmaps == {
-        "AutomorphismsOfTheAffinePlane": ("1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1", 3),
-        "DegreeTheory": ("de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6", 41),
-        "PolynomialPartitioningAndIncidences": ("8d864c26ad8fae231c294a76c7db37ea53fa8307cce2cff1b9baabadb453531f", 1)}
-    assert check.entries == {("AutomorphismsOfTheAffinePlane.2.1", "7d56265c72ac", "6263198663e6"): 1,
-                             ("AutomorphismsOfTheAffinePlane.4.2", "8db491321e07", "cdd7c62b310e"): 1,
-                             ("AutomorphismsOfTheAffinePlane.4.3", "1616c00de2f5", "29f6ec3ef6c2"): 1,
-                             ("PolynomialPartitioningAndIncidences.2.4", "3c8f740a2efa", "0ded6e8c753e"): 1}
+    assert len(check.roadmaps) == 16 and check.roadmaps["AutomorphismsOfTheAffinePlane"] == (
+        "1b149d031f2710989d43e97604873711038c6fa0639baab6744693e3024692e1", 3)
+    assert check.roadmaps["DegreeTheory"] == ("de1906d3c745abb1264a29e6c1408788d3ecc831b4a13745f1e2a089b46506f6", 41)
+    assert check.entries[("PolynomialPartitioningAndIncidences.2.4", "3c8f740a2efa", "0ded6e8c753e")] == 1
     assert check.fp_rule == 1 and check.problems == [] and check.stale == []
     assert check.counts == {"sections": 318, "roadmaps": 16, "editorial": 0, "strengthened": 0, "unclassified": 318,
                             "problems": 0, "moved": 0}
     # A line this reader does not know is kept aside, never read as anything.
-    assert fprecords.parse(REAL + "SOMETHING NEW: x\n", "", 1).unparsed == ["SOMETHING NEW: x"]
+    assert fprecords.parse(REAL.replace("\n(10 s)", "\nSOMETHING NEW: x\n(10 s)"), "", 1).unparsed == ["SOMETHING NEW: x"]
 
 
 DIGEST = "c" * 64
@@ -151,6 +81,13 @@ ERROR: goals/fingerprint-changes/Mine.toml: the [[roadmap]] entry for Gamma says
 ERROR: goals/alpha.toml: `Alpha.A` is TauCetiRoadmap/Alpha/README.md:40 here; at abc it was line 12, a line with the same key that the change does not carry to this one
 
 To record them, write a new file, such as goals/fingerprint-changes/Alpha-1234abcd.toml, with these entries, and replace each kind with "editorial" if what must be proved is unchanged, or "strengthened" if the section now requires more or lost a result it rested on:
+
+[[roadmap]]
+roadmap = "Alpha"
+kind = "editorial or strengthened"
+fp_rule = 1
+sections = 3
+digest = "{DIGEST}"
 
 [[section]]
 key = "Beta.Layer2"
@@ -188,7 +125,16 @@ def test_every_line_the_check_prints_is_read():
                            (f"{RECORDS}/Mine.toml", "roadmap", "Beta", DIGEST)]
     assert check.counts == {"sections": 5, "roadmaps": 2, "editorial": 1, "strengthened": 0, "unclassified": 4,
                             "problems": 4, "moved": 1}
-    assert check.roadmaps == {"Beta": (DIGEST, 1)} and check.suggested == f"{RECORDS}/Alpha-1234abcd.toml"
+    assert check.roadmaps == {"Alpha": (DIGEST, 3), "Beta": (DIGEST, 1)}
+    assert check.suggested == f"{RECORDS}/Alpha-1234abcd.toml"
+    # A line of a form the content repository never prints (a README's path with a line break in it, a key out of
+    # the slug alphabet), or suggested entries that are not the transitions listed, refuse the whole output.
+    for forged in (SHAPES.replace("TauCetiRoadmap/Beta/README.md:7", "TauCetiRoadmap/W:7"),
+                   SHAPES.replace("Beta.Layer2: fp", "Beta.Lay er2: fp"),
+                   SHAPES.replace('key = "Beta.Layer2"', 'key = "Beta.Layer3"'),
+                   SHAPES.replace("sections = 3", "sections = 2"),
+                   SHAPES.replace("(own text); line 40", "(own text)/README.md:1: x; line 40")):
+        assert "of a form the content repository does not give it" in fprecords.parse(forged, "", 1).failure
     # The singular forms, and a run that finds nothing (exit 0).
     one = ("check_fingerprint_changes: 1 section of 1 roadmap change fingerprint against abc: 1 editorial, 0 strengthened, "
            "0 unclassified; 0 problems with the record files.\n(2 s)\n")
@@ -971,7 +917,7 @@ def test_f2_an_own_record_that_is_a_link_is_neither_read_nor_written(tmp_path, f
     head = recommit(root, lambda r: (r / RECORDS).mkdir(exist_ok=True) or os.symlink(victim, r / OWN))
     ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
     fake(changes("Alpha", 2))
-    said = (f"`{OWN}` is a symbolic link in the pull request's tree, not a record file: nothing is read or written "
+    said = (f"'{OWN}' is a symbolic link in the pull request's tree, not a record file: nothing is read or written "
             "through it, and what it should be is a person's decision")
     for run in (lambda out: fprecords.report(ctx, 7, out=out), lambda out: fprecords.record(ctx, 7, KINDS, out=out),
                 lambda out: fprecords.record(ctx, 7, KINDS, write=True, out=out)):
@@ -989,7 +935,7 @@ def test_f2_a_link_of_any_kind_as_own_record_is_refused_not_raised(tmp_path, fak
     head = recommit(root, lambda r: (r / RECORDS).mkdir(exist_ok=True) or os.symlink(to, r / OWN))
     fake(changes("Alpha", 2))
     insp = inspected(tmp_path, root, main, head)
-    assert insp.blocked.startswith(f"`{OWN}` is a symbolic link in the pull request's tree") and fake.calls() == []
+    assert insp.blocked.startswith(f"'{OWN}' is a symbolic link in the pull request's tree") and fake.calls() == []
 
 
 def test_f2_a_records_folder_that_is_a_link_gets_no_scratch_or_record_written_through_it(tmp_path, fake, monkeypatch):
@@ -1010,7 +956,7 @@ def test_f2_a_records_folder_that_is_a_link_gets_no_scratch_or_record_written_th
                 lambda out: fprecords.record(ctx, 7, kinds, write=True, out=out)):
         lines = []
         assert run(lines.append) == 1 and lines[0].endswith(
-            f"`{RECORDS}` is a symbolic link in the pull request's tree, not a folder: nothing is read or written "
+            f"'{RECORDS}' is a symbolic link in the pull request's tree, not a folder: nothing is read or written "
             "through it, and what it should be is a person's decision")
         assert list(outside.iterdir()) == []
     assert fake.calls() == [] and git(fork, "rev-parse", "refs/heads/fix-records") == head
@@ -1033,7 +979,7 @@ def test_f2_links_that_leave_the_tree_are_removed_before_the_check_reads_it(tmp_
     assert fake.calls()[0]["look"] == {"TauCetiRoadmap/Beta/Host.md": [False, False],
                                        "TauCetiRoadmap/Beta/Same.md": [True, True]}
     assert insp.notes == ["links of the pull request's tree that leave it were removed before the check ran: "
-                          "TauCetiRoadmap/Beta/Host.md"]
+                          "'TauCetiRoadmap/Beta/Host.md'"]
 
 
 def test_f2_paths_are_written_and_read_only_inside_the_tree(tmp_path):
@@ -1131,8 +1077,9 @@ def test_f4_a_roadmap_entry_counts_only_on_the_digest_the_check_prints(tmp_path,
     assert fprecords.report(ctx, 7, out=lines.append) == 1 and "Beta: 3 transitions (3 unclassified)" in lines
     lines.clear()
     assert fprecords.record(ctx, 7, "", write=True, out=lines.append) == 1
-    assert "dropped: [[roadmap]] Beta: its digest no longer matches the roadmap's transitions (the check printed no such " \
-           "digest for them)" in lines
+    # (the reworded line is read as another problem of the record: no [[roadmap]] entry is carried then)
+    assert "dropped: [[roadmap]] Beta: not carried while the check reports problems with the record other than " \
+           "entries that classify nothing" in lines
     assert git(fork, "rev-parse", "refs/heads/fix-records") == head
 
 
@@ -1155,18 +1102,22 @@ def test_f4_output_not_read_in_full_carries_no_roadmap_entry_and_writes_nothing(
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Beta.1"\nkind = "editorial"\n'))
-    assert insp.own_mismatch.startswith("the record's entries read here give 2 editorial") and rec.text == ""
+    assert insp.own_mismatch == ("the record's kinds are not carried: the check, with that record in place, counts 3 "
+                                 "editorial and 0 strengthened, not 2 and 0") and rec.text == ""
     assert {t.state for t in insp.transitions} == {"unclassified"} and "nothing is written" in rec.refused
 
 
 @pytest.mark.parametrize("name", ["Alphé-1.toml", 'q"uote.toml', "tab\there.toml", "new\nline.toml"])
 def test_f5_names_git_would_quote_are_read_as_git_stores_them(tmp_path, fake, name):
-    """F5: `ls-tree` without `-z` quoted these names, and reading the quoted name raised out of `inspect`."""
+    """F5: `ls-tree` without `-z` quoted these names, and reading the quoted name raised out of `inspect`. (A name
+    with a character that is not printable is refused before that, as any such path of the folders the check reads.)"""
     root, main, head = content(tmp_path, own={f"{RECORDS}/{name}": entry(change("Alpha.1", 1), "editorial")})
     fake(changes("Alpha", 1))
     assert fprecords.record_files(root, head) >= {f"{RECORDS}/{name}"}
     insp = inspected(tmp_path, root, main, head)
-    assert insp.own == [f"{RECORDS}/{name}"] and "is not a name the check takes for a record file" in insp.blocked
+    why = "is not a name the check takes for a record file" if name.isprintable() else \
+        "holds a character that is not printable"
+    assert insp.own == [f"{RECORDS}/{name}"] and why in insp.blocked
 
 
 def test_f6_values_of_the_wrong_type_are_dropped_and_failures_are_status_2(tmp_path, fake, monkeypatch, capsys):
@@ -1294,7 +1245,7 @@ def test_f11_a_problem_of_the_pull_request_is_status_1_and_said_as_its_own(tmp_p
     lines.clear()
     assert fprecords.report(ctx, 7, out=lines.append) == 1
     assert lines == [f"#7: head {head[:7]} into base {main[:7]} (merged here): the check stops with an error of its own: "
-                     "root Alpha: TauCetiRoadmap/Alpha/README.md defines no section or layer '9'"]
+                     "\"root Alpha: TauCetiRoadmap/Alpha/README.md defines no section or layer '9'\""]
     assert fprecords.parse("", "error: x\n", 1).error == "x"
 
 
