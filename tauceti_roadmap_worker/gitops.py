@@ -82,19 +82,6 @@ def fetch_pr_head(dest: Path, number: int) -> str:
     return git(dest, "rev-parse", "--verify", "FETCH_HEAD^2").strip()
 
 
-def fetch_pr_merge(dest: Path, number: int) -> str:
-    """Fetch GitHub's test merge of pull request #number (refs/pull/N/merge: the head merged into the
-    base branch, the base its first parent, the head its second) from `origin` into the repository at
-    `dest` and return its commit; '' when GitHub has none (a pull request that conflicts with its base)."""
-    try:
-        git(dest, "fetch", "-q", "origin", f"pull/{number}/merge")
-    except GitError as exc:
-        if f"couldn't find remote ref pull/{number}/merge" not in str(exc):
-            raise
-        return ""
-    return git(dest, "rev-parse", "--verify", "FETCH_HEAD").strip()
-
-
 def checkout_pr(repo: str, dest: Path, number: int) -> str:
     """A read-only checkout of pull request #number at its head (`fetch_pr_head`)."""
     if not (dest / ".git").exists():

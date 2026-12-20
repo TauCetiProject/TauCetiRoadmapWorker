@@ -429,3 +429,38 @@ def test_with_the_check_turned_off_no_brief_offers_it_or_says_the_worker_ran_it(
         assert "the check is unavailable in this checkout or turned off" in text
     review = " ".join(prompts.template("prreview").split())
     assert "the section check when this brief gives its command" in review
+
+
+# --- a head that makes the scripts directory, or a directory above it, a link ----------------------------
+
+def linked(tmp_path, monkeypatch, where):
+    """`proposed`, whose head then replaces `where` (`.github` or the scripts directory) by a link to a
+    directory outside the checkout that holds a `scripts` of its own."""
+    wt, sentinel = proposed(tmp_path, monkeypatch)
+    outside = tmp_path / "elsewhere"
+    (outside / "scripts" / "sub").mkdir(parents=True)
+    (outside / "scripts" / "deploy.sh").write_text("#!/bin/sh\n")
+    (outside / "scripts" / "sub" / "notes.txt").write_text("notes\n")
+    (outside / "keep.txt").write_text("kept\n")
+    git(wt, "rm", "-r", "-q", "--", where)
+    target = outside if where == ".github" else outside / "scripts"
+    (wt / where).parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, wt / where)
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", f"{where} is a link")
+    return wt, sentinel, outside
+
+
+@pytest.mark.parametrize("where", [".github", ".github/scripts"])
+def test_a_head_that_links_the_scripts_directory_elsewhere_has_nothing_removed_or_run_there(tmp_path, fake,
+                                                                                            monkeypatch, where):
+    """2026-12-20 review: the trusted copy replaced `.github/scripts` after removing it with `shutil.rmtree`,
+    which follows a link in a directory above its target: a head tracking `.github` as a link to a
+    directory elsewhere had that directory's `scripts` deleted."""
+    wt, sentinel, outside = linked(tmp_path, monkeypatch, where)
+    check = sections.check_tree(wt, "Toy", "TauCetiRoadmap/Toy/README.md", "origin/main", checker="origin/main")
+    assert sorted(p.name for p in outside.rglob("*")) == ["deploy.sh", "keep.txt", "notes.txt", "scripts", "sub"]
+    assert check.ran and check.ok and not sentinel.exists()      # main's checker ran, on the head's READMEs
+    [call] = fake.calls()
+    assert call["later"].endswith("One more line.\n")
+    assert git(wt, "status", "--short", "--ignored") == ""       # and the head's worktree is as it was

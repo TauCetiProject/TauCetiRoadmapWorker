@@ -24,10 +24,15 @@ README = "goals/fingerprint-changes/README.md"
 files = sorted(p.relative_to(root).as_posix() for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
 with open(spec["log"], "a") as log:
     log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "records": [f for f in files if f != README],
-                          "texts": {f: (root / f).read_text() for f in files if f != README}}) + "\n")
+                          "texts": {f: (root / f).read_text() for f in files if f != README},
+                          "look": {p: [os.path.lexists(root / p), os.path.islink(root / p)]
+                                   for p in spec.get("look", [])}}) + "\n")
 time.sleep(spec.get("sleep", 0))
 if spec.get("crash"):
     raise RuntimeError("boom")
+if spec.get("own_error"):         # the real check's GoalError: one line on its error output, status 1
+    print(f"error: {spec['own_error']}", file=sys.stderr)
+    sys.exit(1)
 if "raw" in spec:
     sys.stdout.write(spec["raw"])
     sys.exit(spec.get("code", 0))
@@ -150,7 +155,10 @@ if unclassified:
               f'digest = "{digest(cs)}"')
     print("\nA [[roadmap]] entry covers exactly the sections it was computed for: after adding [[section]] entries for "
           "some of them, run this again for the rest's.")
-e, s = (sum(1 for c in changes if kinds[triple(c)] == k) for k in ("editorial", "strengthened"))
+e, s = (sum(1 for c in changes if kinds[triple(c)] == k) + (spec.get("shift", {}).get(k, 0) if added else 0)
+        for k in ("editorial", "strengthened"))
+if spec.get("extra"):             # a line of a wording this reader does not know
+    print(spec["extra"])
 n, r = len(changes), len({rid(c) for c in changes})
 print(f"\ncheck_fingerprint_changes: {n} section{'' if n == 1 else 's'} of {r} roadmap{'' if r == 1 else 's'} change "
       f"fingerprint against {base}: {e} editorial, {s} strengthened, {len(unclassified)} unclassified; "

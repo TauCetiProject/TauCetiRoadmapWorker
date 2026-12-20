@@ -169,6 +169,20 @@ def check_tree(root: Path, name: str, readme: str, base: str = "", checker: str 
 SCRIPTS = SCRIPT.rsplit("/", 1)[0]       # the content repository's scripts directory
 
 
+def unlink_above(tree: Path, relative: str) -> None:
+    """Remove the first symbolic link among the components of `relative` below `tree`, the last one
+    included, without following it. A tree under check chooses what its paths are: one that tracks
+    `.github` as a link to a directory elsewhere would have a removal of `.github/scripts` delete that
+    directory's `scripts`, and a write there land outside the tree. With the link gone, what the path
+    names is the tree's own, or nothing."""
+    path = Path(tree)
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            path.unlink()
+            return
+
+
 def shared_clone(root: Path, commit: str, into: Path) -> Path:
     """A throwaway clone of `root` at `into` sharing its objects, checked out at `commit`. Raises GitFailed."""
     _must(into.parent, "clone", "-q", "--shared", "--no-checkout", str(Path(root).resolve()), str(into))
@@ -179,7 +193,9 @@ def shared_clone(root: Path, commit: str, into: Path) -> Path:
 def replace_scripts(tree: Path, trusted: str) -> None:
     """The scripts directory of the checkout `tree` replaced whole by the one at `trusted` (a commit
     `tree` can read), so that neither an entry script nor a module it imports, nor a module that would
-    shadow one, comes from the tree's own. Raises GitFailed."""
+    shadow one, comes from the tree's own; a link among the directory's components is removed first,
+    never followed (`unlink_above`). Raises GitFailed."""
+    unlink_above(tree, SCRIPTS)
     shutil.rmtree(tree / SCRIPTS, ignore_errors=True)
     _must(tree, "checkout", "-q", trusted, "--", SCRIPTS)
 

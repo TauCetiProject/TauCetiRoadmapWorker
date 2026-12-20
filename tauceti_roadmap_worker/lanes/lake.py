@@ -127,7 +127,11 @@ def wire_packages(checkout: Path, state: Path | None, content: Path | None = Non
     own build: nothing of the checkout's own is removed); a worktree of `content` shares those only
     when both have the same pin. Otherwise the operator's packages when they were built for the pin,
     else `<state>/lake/<pin>/packages`. A link left for another pin is replaced; without `state`
-    and the operator's packages there is nothing to link (None)."""
+    and the operator's packages there is nothing to link (None). A checkout whose `.lake` is itself a
+    link (a tree can track one, to a directory elsewhere) loses that link first, never followed: what
+    is read, removed and linked below is then inside the checkout."""
+    if (checkout / ".lake").is_symlink():
+        (checkout / ".lake").unlink()
     link = checkout / ".lake" / "packages"
     own = (content if content is not None else checkout) / ".lake" / "packages"
     if own.is_dir() and not own.is_symlink() and (content is None or content == checkout

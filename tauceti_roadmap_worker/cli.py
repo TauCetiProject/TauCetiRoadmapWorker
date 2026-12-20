@@ -798,6 +798,10 @@ def fingerprints_cmd(args) -> int:
     except (gitops.GitError, GHError) as exc:
         print(f"fingerprints: {(str(exc).splitlines() or [type(exc).__name__])[0][:300]}", file=sys.stderr)
         return 2
+    except Exception as exc:  # noqa: BLE001 - a failure of the command is status 2, never a finding's 1
+        print(f"fingerprints: the command failed: {type(exc).__name__}: "
+              f"{(str(exc).splitlines() or [''])[0][:300]}", file=sys.stderr)
+        return 2
 
 
 # --- merge-order, sources, board ------------------------------------------------------------------
@@ -1637,8 +1641,9 @@ def parser() -> argparse.ArgumentParser:
     fp.add_argument("--prs", default="", metavar="N,M,...", help="several pull requests: one line of counts each")
     fp.add_argument("--json", action="store_true")
     fp.add_argument("--kinds", default="", metavar="FILE",
-                    help="TOML of [[section]] key/kind/note and [[roadmap]] roadmap/kind/note entries, a person's or a "
-                         "classifying agent's: the record built from it, the kinds of the present record carried, "
+                    help="TOML of [[section]] key/kind/note (optionally from_fp/to_fp/fp_rule: one change of the key) "
+                         "and [[roadmap]] roadmap/kind/note entries, a person's or a classifying agent's: the record "
+                         "built from it, the kinds of the present record carried where the check bears them out, "
                          "printed with its diff (written only with --yes)")
     fp.add_argument("--note", default="", help="with --kinds: the note of a supplied kind whose entry has none")
     fp.add_argument("--roadmap-entries", nargs="?", const="*", default="", metavar="NAMES",

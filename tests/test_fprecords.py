@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import tomllib
@@ -215,7 +216,7 @@ CLEAN = ("check_fingerprint_changes: 0 sections of 0 roadmaps change fingerprint
 @pytest.mark.parametrize("output,errors,code,why", [
     ("", "Traceback (most recent call last):\n  ...\nKeyError: 'x'\n", 1, "exited 1: KeyError: 'x'"),     # a crash
     (CLEAN, "", 2, "exited 2"),                                                      # an exit status it never gives
-    ("", "error: --changed abc: fatal: bad revision\n", 1, "without its summary line"),   # its own error, no summary
+    ("", "something went wrong\n", 1, "without its summary line"),                  # no summary, no error of its own
     (CLEAN, "", 1, "which its summary contradicts"),                                 # exit 1 for a clean run
     (REAL, "", 0, "which its summary contradicts"),                                  # exit 0 with 318 unclassified
     ("", "", -9, "exited -9"),                                                       # killed
@@ -483,7 +484,8 @@ def test_a_roadmap_entry_of_the_own_record_carries_while_its_digest_still_matche
         rec = fprecords.build(tree, insp, partial=True)
     assert {t.state for t in insp.transitions} == {fprecords.UNCLASSIFIED}
     assert rec.refused == "no transition is classified; nothing written"
-    assert rec.dropped == ["[[roadmap]] Beta: its digest no longer matches the roadmap's transitions"]
+    assert rec.dropped == ["[[roadmap]] Beta: its digest no longer matches the roadmap's transitions (the check "
+                           "printed no such digest for them)"]
 
 
 def test_a_roadmap_entry_only_when_asked_and_when_what_it_covers_has_one_kind(tmp_path, fake):
@@ -612,7 +614,8 @@ x = 1
     assert errors == [
         "kinds.toml, line 19: unknown key `extra`: a kinds file holds [[section]] and [[roadmap]] entries only",
         "kinds.toml, line 1: unknown key `note`: a kinds file holds [[section]] and [[roadmap]] entries only",
-        "kinds.toml, line 10: unknown key `weight` in [[section]] (it takes key, kind and note)",
+        "kinds.toml, line 10: unknown key `weight` in [[section]] (it takes fp_rule, from_fp, key, kind, to_fp and "
+        "note)",
         "kinds.toml, line 9: kind 'maybe' is neither \"editorial\" nor \"strengthened\"",
         "kinds.toml, line 15: `Alpha.1` is named twice (also on line 3)",
         "kinds.toml, line 12: [[roadmap]] needs `roadmap`, a roadmap id"]
@@ -719,8 +722,10 @@ def test_the_sweep_says_one_line_a_pull_request(tmp_path, fake, monkeypatch):
     fake(changes("Alpha", 2))
     lines = []
     assert fprecords.sweep(ctx, [7, 8], out=lines.append) == 2           # #8 cannot be read
-    assert lines == ["#7: 2 transitions of 1 roadmaps: 0 editorial, 0 strengthened, 2 unclassified; 0 problem(s) with "
-                     "the record files; own record file: none", f"#8: not checked: GET repos/{REPO}/pulls/8: HTTP 404"]
+    merge = git(tmp_path / "origin.git", "rev-parse", "refs/pull/7/merge")
+    assert lines == [f"#7: against {main[:7]} (GitHub's merge commit {merge[:7]}): 2 transitions of 1 roadmaps: "
+                     "0 editorial, 0 strengthened, 2 unclassified; 0 problem(s) with the record files; own record file: "
+                     "none", f"#8: not checked: GHError: GET repos/{REPO}/pulls/8: HTTP 404"]
     lines.clear()
     assert fprecords.sweep(ctx, [7], as_json=True, out=lines.append) == 1
     [row] = json.loads(lines[0])
@@ -904,3 +909,449 @@ def test_a_carried_record_across_a_push_that_also_adds_the_record_carries(tmp_pa
         else:
             assert out[0] == "#905: ai-found-no-errors removed (head moved)"
             assert created(board) == [("PRREVIEW-Foo~2", "Foo")]
+
+
+# --- the review of 2026-12-20: what a pull request's tree can steer, and kinds nobody gave ------------------
+#
+# Each test below reproduces one finding of that review (F1 to F14) and fails on the code it reviewed.
+
+def recommit(root, change_tree, message="the pull request's tree"):
+    """`change_tree(root)` on the branch `pr`, committed; the new head (main checked out again)."""
+    git(root, "checkout", "-q", "pr")
+    change_tree(root)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", message)
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    return head
+
+
+def elsewhere(tmp_path):
+    """A directory outside every tree, holding a `scripts` folder and a file, as an operator's project might."""
+    outside = tmp_path / "operators-project"
+    (outside / "scripts" / "sub").mkdir(parents=True)
+    (outside / "scripts" / "deploy.sh").write_text("#!/bin/sh\n")
+    (outside / "scripts" / "sub" / "notes.txt").write_text("notes\n")
+    (outside / "keep.txt").write_text("kept\n")
+    return outside
+
+
+def contents(directory):
+    return sorted(p.relative_to(directory).as_posix() for p in directory.rglob("*"))
+
+
+@pytest.mark.parametrize("merge", [True, False])
+def test_f1_a_head_that_links_github_elsewhere_has_nothing_removed_there(tmp_path, fake, monkeypatch, merge):
+    """F1: the scripts directory of the throwaway tree was removed with `shutil.rmtree`, which follows a link above
+    it: `.github` a link to a directory elsewhere had that directory's `scripts` deleted, by the plain report (GitHub's
+    merge commit) and the sweep (a merge made here), whoever the pull request's author."""
+    outside = elsewhere(tmp_path)
+    before = contents(outside)
+    root, main, head = content(tmp_path)
+
+    def link(r):
+        shutil.rmtree(r / ".github")
+        os.symlink(outside, r / ".github")
+    head = recommit(root, link)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head, author="mallory-example", merge=merge)
+    fake(changes("Alpha", 2))
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1 and contents(outside) == before
+    assert lines[1].startswith("fingerprints: 2 transitions") and fake.calls()          # main's check ran
+    assert fprecords.sweep(ctx, [7], out=lines.append) == 1 and contents(outside) == before
+
+
+def test_f2_an_own_record_that_is_a_link_is_neither_read_nor_written(tmp_path, fake, monkeypatch):
+    """F2(a): the own record a link to a file elsewhere: the preview printed that file's text as the diff's lines, and
+    `--yes` wrote the record into it. Now every entry point says what it found and touches nothing."""
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("PRECIOUS\n")
+    root, main, head = content(tmp_path)
+    head = recommit(root, lambda r: (r / RECORDS).mkdir(exist_ok=True) or os.symlink(victim, r / OWN))
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(changes("Alpha", 2))
+    said = (f"`{OWN}` is a symbolic link in the pull request's tree, not a record file: nothing is read or written "
+            "through it, and what it should be is a person's decision")
+    for run in (lambda out: fprecords.report(ctx, 7, out=out), lambda out: fprecords.record(ctx, 7, KINDS, out=out),
+                lambda out: fprecords.record(ctx, 7, KINDS, write=True, out=out)):
+        lines = []
+        assert run(lines.append) == 1 and lines == [f"#7: head {head[:7]} into base {main[:7]} (merged here): {said}"]
+    assert victim.read_text() == "PRECIOUS\n" and git(fork, "rev-parse", "refs/heads/fix-records") == head
+    assert not any("PRECIOUS" in json.dumps(c) for c in fake.calls())
+
+
+@pytest.mark.parametrize("target", ["dangling", "directory", "inside"])
+def test_f2_a_link_of_any_kind_as_own_record_is_refused_not_raised(tmp_path, fake, target):
+    """F2(c): a dangling link or a link to a directory raised out of `inspect`; a link to a file of the tree was read."""
+    root, main, head = content(tmp_path)
+    to = {"dangling": "/nonexistent/x", "directory": "/", "inside": "../../TauCetiRoadmap/Beta/README.md"}[target]
+    head = recommit(root, lambda r: (r / RECORDS).mkdir(exist_ok=True) or os.symlink(to, r / OWN))
+    fake(changes("Alpha", 2))
+    insp = inspected(tmp_path, root, main, head)
+    assert insp.blocked.startswith(f"`{OWN}` is a symbolic link in the pull request's tree") and fake.calls() == []
+
+
+def test_f2_a_records_folder_that_is_a_link_gets_no_scratch_or_record_written_through_it(tmp_path, fake, monkeypatch):
+    """F2(b): the records folder a link to a directory elsewhere: the plain report wrote the listing's scratch record
+    there during its runs, and `--yes` left the record there."""
+    outside = tmp_path / "outside-empty"
+    outside.mkdir()
+    root, main, head = content(tmp_path, landed="elsewhere/Landed.toml")
+
+    def link(r):
+        shutil.rmtree(r / RECORDS)
+        os.symlink(outside, r / RECORDS)
+    head = recommit(root, link)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(changes("Alpha", 12))                               # more than ten: the listing writes its scratch record
+    kinds = '[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'
+    for run in (lambda out: fprecords.report(ctx, 7, out=out), lambda out: fprecords.record(ctx, 7, kinds, out=out),
+                lambda out: fprecords.record(ctx, 7, kinds, write=True, out=out)):
+        lines = []
+        assert run(lines.append) == 1 and lines[0].endswith(
+            f"`{RECORDS}` is a symbolic link in the pull request's tree, not a folder: nothing is read or written "
+            "through it, and what it should be is a person's decision")
+        assert list(outside.iterdir()) == []
+    assert fake.calls() == [] and git(fork, "rev-parse", "refs/heads/fix-records") == head
+
+
+def test_f2_links_that_leave_the_tree_are_removed_before_the_check_reads_it(tmp_path, fake):
+    """F2, by class: the check reads the tree's files where they stand; a README the pull request made a link to a
+    file of the host would be read, and parts of it printed. Such links are removed first, and said; a link inside the
+    tree stays."""
+    secret = tmp_path / "host-file.md"
+    secret.write_text("# host\n")
+
+    def links(r):
+        os.symlink(secret, r / "TauCetiRoadmap" / "Beta" / "Host.md")
+        os.symlink("README.md", r / "TauCetiRoadmap" / "Beta" / "Same.md")
+    root, main, head = content(tmp_path)
+    head = recommit(root, links)
+    fake(changes("Alpha", 1), look=["TauCetiRoadmap/Beta/Host.md", "TauCetiRoadmap/Beta/Same.md"])
+    insp = inspected(tmp_path, root, main, head)
+    assert fake.calls()[0]["look"] == {"TauCetiRoadmap/Beta/Host.md": [False, False],
+                                       "TauCetiRoadmap/Beta/Same.md": [True, True]}
+    assert insp.notes == ["links of the pull request's tree that leave it were removed before the check ran: "
+                          "TauCetiRoadmap/Beta/Host.md"]
+
+
+def test_f2_paths_are_written_and_read_only_inside_the_tree(tmp_path):
+    tree, outside = tmp_path / "tree", tmp_path / "outside"
+    (tree / "goals").mkdir(parents=True)
+    outside.mkdir()
+    os.symlink(outside, tree / "goals" / "fingerprint-changes")
+    for bad in (f"{RECORDS}/A.toml", "../x", "/etc/x", "goals/./x"):
+        with pytest.raises(fprecords.UnsafePath):
+            fprecords.write_inside(tree, bad, b"x")
+    assert list(outside.iterdir()) == []
+    (tree / "goals" / "fingerprint-changes").unlink()
+    fprecords.write_inside(tree, f"{RECORDS}/A.toml", b"[[section]]\n")
+    assert fprecords.read_inside(tree, f"{RECORDS}/A.toml") == b"[[section]]\n"
+    os.symlink(outside / "victim", tree / RECORDS / "B.toml")
+    with pytest.raises(fprecords.UnsafePath, match="is a symbolic link"):
+        fprecords.read_inside(tree, f"{RECORDS}/B.toml")
+    assert fprecords.read_inside(tree, f"{RECORDS}/C.toml") is None
+
+
+@pytest.mark.parametrize("name", ["*", "*.toml", "-dash.toml", "a b.toml", "sub/A.toml"])
+def test_f3_an_own_record_whose_name_the_check_refuses_is_never_given_to_git(tmp_path, fake, monkeypatch, name):
+    """F3: an own record literally named `*` was removed with `git rm -- <name>`, a glob: the commit also removed the
+    folder's README (and, with one on main, main's record), and was pushed when the README was all main had."""
+    root, main, head = content(tmp_path, own={f"{RECORDS}/{name}": entry(change("Alpha.1", 1), "editorial")},
+                               landed="elsewhere/Landed.toml")
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake([])
+    lines = []
+    assert fprecords.record(ctx, 7, "", write=True, out=lines.append) == 1
+    assert lines[0].endswith(f"{f'{RECORDS}/{name}'!r} is not a name the check takes for a record file "
+                             f"({RECORDS}/NAME.toml, NAME of letters, digits, `.`, `_` and `-`): nothing is read or "
+                             "written under it, and a person renames it")
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+
+
+def test_f3_a_commit_that_changes_more_than_the_record_is_not_pushed(tmp_path, fake, monkeypatch):
+    """F3, the guard: whatever else goes wrong, the pushed commit changes the record's one path and nothing else."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(changes("Alpha", 2))
+    write = fprecords.write_inside
+
+    def and_more(tree, relative, data):
+        write(tree, relative, data)
+        if Path(tree).parent.parent.name == "worktrees":         # (in the worktree of the push alone)
+            git(tree, "rm", "-q", "--", fprecords.FOLDER_README)
+    monkeypatch.setattr(fprecords, "write_inside", and_more)
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 1
+    assert lines[-1].startswith("#7: not pushed: the commit changes [") and fprecords.FOLDER_README in lines[-1]
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+
+
+def test_f4_conflicting_entries_of_one_transition_classify_nothing(tmp_path, fake, monkeypatch):
+    """F4(a): two entries of the own record for one transition, `strengthened` then `editorial`, which the check reads as
+    unclassified (and a problem): the worker read `editorial`, carried it, and pushed it."""
+    cs = changes("Alpha", 2)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "strengthened") + entry(cs[0], "editorial")})
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(cs)
+    insp = inspected(tmp_path, root, main, head)
+    assert {t.key: t.state for t in insp.transitions} == {"Alpha.1": "unclassified", "Alpha.2": "unclassified"}
+    lines = []
+    assert fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.2"\nkind = "strengthened"\n', write=True,
+                            out=lines.append) == 1
+    assert (f"dropped: [[section]] Alpha.1 {cs[0]['from']} → {cs[0]['to']}: classified both editorial and strengthened "
+            "in the record, which the check reads as unclassified") in lines
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+    beta = changes("Beta", 2)
+    both = "".join(f'[[roadmap]]\nroadmap = "Beta"\nkind = "{k}"\nfp_rule = 1\nsections = 2\ndigest = "{digest_of(beta)}"\n\n'
+                   for k in ("strengthened", "editorial"))
+    root, main, head = content(tmp_path / "bulk", own={OWN: both})
+    fake(beta)
+    insp = inspected(tmp_path / "bulk", root, main, head)
+    assert {t.state for t in insp.transitions} == {"unclassified"} and not fprecords.own_entries(insp).roadmaps
+
+
+STALE = "an entry this change adds classifies nothing in it:"
+
+
+def test_f4_a_roadmap_entry_counts_only_on_the_digest_the_check_prints(tmp_path, fake, monkeypatch):
+    """F4(b): a `[[roadmap]]` entry counted as matching when the check printed no "classifies nothing" line for it; with
+    that sentence reworded, an entry made for two sections of Beta classified the third, and the record pushed it."""
+    beta = changes("Beta", 3)
+    own = {OWN: f'[[roadmap]]\nroadmap = "Beta"\nkind = "editorial"\nfp_rule = 1\nsections = 2\n'
+                f'digest = "{digest_of(beta[:2])}"\nnote = "two typos"\n'}
+    root, main, head = content(tmp_path, own=own)
+    write(root, fprecords.SCRIPT, FAKE.read_text().replace(STALE, "an entry that this change adds classifies nothing:"))
+    git(root, "commit", "-q", "-am", "main rewords a message of the check")
+    main = git(root, "rev-parse", "HEAD")
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(beta)
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1 and "Beta: 3 transitions (3 unclassified)" in lines
+    lines.clear()
+    assert fprecords.record(ctx, 7, "", write=True, out=lines.append) == 1
+    assert "dropped: [[roadmap]] Beta: its digest no longer matches the roadmap's transitions (the check printed no such " \
+           "digest for them)" in lines
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == head
+
+
+def test_f4_output_not_read_in_full_carries_no_roadmap_entry_and_writes_nothing(tmp_path, fake):
+    """F4, the hand-back's claim made true: a line this reader does not know, or a count that does not cross-check,
+    carries nothing from a `[[roadmap]]` entry and lets nothing be written."""
+    beta = changes("Beta", 2)
+    own = {OWN: f'[[roadmap]]\nroadmap = "Beta"\nkind = "editorial"\nfp_rule = 1\nsections = 2\n'
+                f'digest = "{digest_of(beta)}"\n'}
+    root, main, head = content(tmp_path, own=own)
+    fake(beta, extra="NOTICE: the summary below is reworded")
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Beta"\nkind = "editorial"\n'))
+    assert insp.incomplete[0] == "the check printed lines this reader does not know: NOTICE: the summary below is reworded"
+    assert {t.state for t in insp.transitions} == {"unclassified"} and rec.text == ""
+    assert rec.refused.startswith("the check's output was not read in full or did not cross-check (the check printed "
+                                  "lines this reader does not know")
+    fake(beta, shift={"editorial": 1})                    # the check counts one editorial more than its entries give
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Beta.1"\nkind = "editorial"\n'))
+    assert insp.own_mismatch.startswith("the record's entries read here give 2 editorial") and rec.text == ""
+    assert {t.state for t in insp.transitions} == {"unclassified"} and "nothing is written" in rec.refused
+
+
+@pytest.mark.parametrize("name", ["Alphé-1.toml", 'q"uote.toml', "tab\there.toml", "new\nline.toml"])
+def test_f5_names_git_would_quote_are_read_as_git_stores_them(tmp_path, fake, name):
+    """F5: `ls-tree` without `-z` quoted these names, and reading the quoted name raised out of `inspect`."""
+    root, main, head = content(tmp_path, own={f"{RECORDS}/{name}": entry(change("Alpha.1", 1), "editorial")})
+    fake(changes("Alpha", 1))
+    assert fprecords.record_files(root, head) >= {f"{RECORDS}/{name}"}
+    insp = inspected(tmp_path, root, main, head)
+    assert insp.own == [f"{RECORDS}/{name}"] and "is not a name the check takes for a record file" in insp.blocked
+
+
+def test_f6_values_of_the_wrong_type_are_dropped_and_failures_are_status_2(tmp_path, fake, monkeypatch, capsys):
+    """F6: `key = ["a"]`, `roadmap = {a = 1}` raised `TypeError` out of `own_entries`; any other exception ended the
+    command with a traceback and status 1, and stopped the sweep at that pull request."""
+    t = fprecords.Transition("Alpha.1", "a" * 12, "b" * 12)
+    insp = fprecords.Inspection(transitions=[t], fp_rule=1, own_record={
+        "section": [{"key": ["a"], "from_fp": "a", "to_fp": "b", "fp_rule": 1, "kind": "editorial"}, "not a table"],
+        "roadmap": [{"roadmap": {"a": 1}, "kind": "editorial", "fp_rule": 1, "sections": 1, "digest": "x"},
+                    {"roadmap": "Alpha", "kind": "editorial", "fp_rule": 1, "sections": True, "digest": "x"}]})
+    own = fprecords.own_entries(insp)
+    assert not own.sections and not own.roadmaps and len(own.dropped) == 4
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 1))
+    monkeypatch.setattr(cli, "_bot_context", lambda args, cfg, dry: ctx)
+    real = fprecords.open_tree
+
+    def odd(ctx, number, **kw):
+        if number == 7:
+            raise ValueError("an odd value")
+        return real(ctx, 7, **kw)
+    monkeypatch.setattr(fprecords, "open_tree", odd)
+    assert cli.main(["--conf", EXAMPLE, "fingerprints", "--pr", "7"]) == 2
+    assert capsys.readouterr().err == "fingerprints: the command failed: ValueError: an odd value\n"
+    lines = []
+    assert fprecords.sweep(ctx, [7, 8], out=lines.append) == 2
+    assert lines[0] == "#7: not checked: ValueError: an odd value" and lines[1].startswith("#8: against ")
+
+
+def test_f7_a_record_the_branch_already_holds_is_not_pushed_again(tmp_path, fake, monkeypatch):
+    """F7: the same `--kinds --yes` run twice: the second wrote the same text, committed nothing, and failed with exit 2."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(changes("Alpha", 2))
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=[].append) == 0
+    new = git(fork, "rev-parse", "refs/heads/fix-records")
+    origin = tmp_path / "origin.git"
+    git(origin, "fetch", "-q", str(fork), "refs/heads/fix-records")
+    git(origin, "update-ref", "refs/pull/7/head", new)
+    ctx.gh.pulls[7]["head"]["sha"] = ctx.gh.status[7]["headRefOid"] = new
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, write=True, out=lines.append) == 0
+    path = f"{RECORDS}/Alpha-{digest_of(changes('Alpha', 2))[:8]}.toml"
+    assert lines[-1] == f"#7: nothing to push: {path} on the branch already reads so"
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == new
+
+
+def test_f8_kinds_work_on_a_blobless_checkout_when_both_sides_changed_a_file(tmp_path, fake, monkeypatch):
+    """F8: the command's checkout is a blobless partial clone; a merge reads the merge base's copy of every file both
+    sides changed, which no checkout had fetched: `--kinds` failed with "unable to read blob object" on every run."""
+    lines40 = [f"line {i}\n" for i in range(1, 41)]
+    root = tmp_path / "content"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\n" + "".join(lines40))
+    write(root, fprecords.FOLDER_README, "# Fingerprint changes\n")
+    write(root, fprecords.SCRIPT, FAKE.read_text())
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "main")
+    first = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "-b", "pr")
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\n" + "".join(["line 1, the pull request's\n", *lines40[1:]]))
+    git(root, "commit", "-q", "-am", "the top")
+    head = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-q", "main")
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\n" + "".join([*lines40[:-1], "line 40, main's\n"]))
+    git(root, "commit", "-q", "-am", "the bottom")
+    main = git(root, "rev-parse", "HEAD")
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    git(tmp_path / "origin.git", "config", "uploadpack.allowfilter", "true")
+    git(tmp_path / "origin.git", "config", "uploadpack.allowanysha1inwant", "true")
+    origin, fork = tmp_path / "origin.git", tmp_path / "fork.git"
+    monkeypatch.setattr(gitops, "url", lambda repo: "file://" + str({REPO: origin, FORK: fork}[repo]))
+    fake(changes("Alpha", 2))
+    lines = []
+    assert fprecords.record(ctx, 7, KINDS, out=lines.append) == 0
+    assert lines[0] == f"#7: record {RECORDS}/Alpha-{digest_of(changes('Alpha', 2))[:8]}.toml: 2 [[section]] entries"
+    state = tmp_path / "state" / "fingerprints" / "content"
+    assert git(state, "config", "--get", "remote.origin.promisor") == "true" and first != main
+
+
+def test_f9_githubs_merge_commit_of_an_older_main_is_not_used(tmp_path, fake, monkeypatch):
+    """F9: GitHub's merge commit was used whatever its first parent: with main moved since, the report read the older
+    main and missed the conflict `--kinds` then found."""
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    write(root, "TauCetiRoadmap/Alpha/README.md", "# Alpha\n\nAlpha, revised on main.\n")
+    git(root, "commit", "-q", "-am", "main revises Alpha too")
+    moved = git(root, "rev-parse", "HEAD")
+    git(tmp_path / "origin.git", "fetch", "-q", str(root), "+refs/heads/main:refs/heads/main")
+    fake(changes("Alpha", 2))
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1
+    assert lines == [f"#7: head {head[:7]} into base {moved[:7]} (merged here): cannot be computed until the conflict "
+                     "with main is resolved"]
+
+
+def test_f10_a_run_reads_its_own_named_refs_never_fetch_head(tmp_path, fake, monkeypatch):
+    """F10: the head and the merge were read from FETCH_HEAD, which a second run in the same checkout moves."""
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    real = gitops.git
+
+    def meddling(cwd, *args, **kw):
+        out = real(cwd, *args, **kw)
+        if args[:1] == ("fetch",):          # another run's fetch lands in FETCH_HEAD meanwhile
+            (Path(cwd) / ".git" / "FETCH_HEAD").write_text(f"{main}\t\tanother run\n")
+        return out
+    monkeypatch.setattr(gitops, "git", meddling)
+    checkout = fprecords.content_checkout(ctx.cfg)
+    got_head, merge, base = fprecords.fetch_pull(checkout, 7, "main")
+    assert (got_head, base) == (head, main) and git(checkout, "rev-parse", f"{merge}^2") == head
+    assert git(checkout, "rev-parse", "refs/fprecords/7/head") == head
+
+
+def test_f11_a_problem_of_the_pull_request_is_status_1_and_said_as_its_own(tmp_path, fake, monkeypatch):
+    """F11: a pull request that edits a record file main has was status 2 in the report (1 in the sweep), and the
+    check's own `error:` (a goal of the pull request that does not resolve) was called a failure of the check itself."""
+    root, main, head = content(tmp_path, head_files={LANDED: LANDED_TEXT + "# edited\n"})
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
+    fake(changes("Alpha", 1))
+    lines = []
+    assert fprecords.report(ctx, 7, out=lines.append) == 1 and fprecords.sweep(ctx, [7], out=lines.append) == 1
+    fake(changes("Alpha", 1), own_error="root Alpha: TauCetiRoadmap/Alpha/README.md defines no section or layer '9'")
+    lines.clear()
+    assert fprecords.report(ctx, 7, out=lines.append) == 1
+    assert lines == [f"#7: head {head[:7]} into base {main[:7]} (merged here): the check stops with an error of its own: "
+                     "root Alpha: TauCetiRoadmap/Alpha/README.md defines no section or layer '9'"]
+    assert fprecords.parse("", "error: x\n", 1).error == "x"
+
+
+def test_f12_a_kinds_entry_may_name_one_transition_of_a_key(tmp_path, fake):
+    """F12: a key can have two transitions, and a kinds file could name the key only; the check's own suggested entries
+    (with `from_fp`, `to_fp`, `fp_rule`) were unknown keys."""
+    a, b = change("Alpha.A", 12), {**change("Alpha.A", 40), "from": "1" * 12, "to": "2" * 12}
+    root, main, head = content(tmp_path)
+    fake([a, b])
+    kinds = kinds_of(f'[[section]]\nkey = "Alpha.A"\nfrom_fp = "{b["from"]}"\nto_fp = "{b["to"]}"\nfp_rule = 1\n'
+                     'kind = "strengthened"\n\n[[section]]\nkey = "Alpha.A"\nkind = "editorial"\n')
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        assert fprecords.kinds_errors(kinds, insp.transitions) == []
+        rec = fprecords.build(tree, insp, kinds)
+    assert [(e["from_fp"], e["kind"]) for e in tomllib.loads(rec.text)["section"]] == [
+        (b["from"], "strengthened"), (a["from"], "editorial")] and rec.check.ok
+    pasted = (f'[[section]]\nkey = "Alpha.A"\nfrom_fp = "{a["from"]}"\nto_fp = "{a["to"]}"\nfp_rule = 1\n'
+              f'kind = "{fprecords.PLACEHOLDER}"\n')
+    assert fprecords.read_kinds(pasted)[1] == ["the kinds file, line 6: kind 'editorial or strengthened' is neither "
+                                               "\"editorial\" nor \"strengthened\""]
+    wrong = kinds_of(f'[[section]]\nkey = "Alpha.A"\nfrom_fp = "{a["from"]}"\nto_fp = "{"3" * 12}"\nkind = "editorial"\n'
+                     f'\n[[section]]\nkey = "Alpha.A"\nfrom_fp = "{a["from"]}"\nto_fp = "{a["to"]}"\nfp_rule = 2\n'
+                     'kind = "editorial"\n')
+    assert fprecords.kinds_errors(wrong, insp.transitions) == [
+        f"the kinds file, line 1: `Alpha.A {a['from']} {'3' * 12}` is not a transition of this pull request (or a record "
+        "file main has classifies it)", "the kinds file, line 11: fp_rule 2 is not the check's rule (1) for `Alpha.A`"]
+
+
+def test_f13_throwaway_trees_older_than_a_day_are_pruned(tmp_path, monkeypatch):
+    """F13: `trees/` was never pruned: a run killed in the middle left its tree there for good."""
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    cfg = example_config()
+    trees = fprecords.workdir(cfg) / "trees"
+    (trees / "fingerprint-check-old" / "content").mkdir(parents=True)
+    (trees / "fingerprint-check-new").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_text("kept")
+    os.symlink(outside, trees / "a-link")
+    day = time.time() - fprecords.TREES_AGE - 60
+    for name in ("fingerprint-check-old", "a-link"):
+        os.utime(trees / name, (day, day), follow_symlinks=False)
+    assert fprecords.prune_trees(cfg) == ["a-link", "fingerprint-check-old"]
+    assert sorted(p.name for p in trees.iterdir()) == ["fingerprint-check-new"] and (outside / "kept").exists()
+
+
+def test_f14_a_note_that_is_not_text_is_dropped_and_the_kind_carried(tmp_path, fake):
+    """F14: a carried `note = 5` was written as it was, and the check then refused the record."""
+    cs = changes("Alpha", 1)
+    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial").replace('kind = "editorial"\n',
+                                                                                      'kind = "editorial"\nnote = 5\n')})
+    fake(cs)
+    with merged(tmp_path, root, main, head) as tree:
+        insp = fprecords.inspect(tree)
+        rec = fprecords.build(tree, insp)
+    assert tomllib.loads(rec.text)["section"] == [{"key": "Alpha.1", "from_fp": cs[0]["from"], "to_fp": cs[0]["to"],
+                                                    "fp_rule": 1, "kind": "editorial"}]
+    assert rec.dropped == [f"[[section]] Alpha.1 {cs[0]['from']} → {cs[0]['to']}: its note is not text: the kind is "
+                           "carried, the note is not"] and not rec.refused and rec.check.ok
