@@ -553,6 +553,13 @@ class PRReview:
     # conclusion, no duplicate statement. Each hit names its severity and repair, and a review reports
     # it as a finding; every push gate runs it, as it runs the other Lean scans.
     statement_hygiene: bool = True
+    # The worker's fingerprint report in every review: the content repository's fingerprint check, the
+    # project branch's copy (`fprecords`), run once per review job on the merge of the head with the pull
+    # request's base, and a step of the brief that reads, for each unit of the folder whose fingerprint the
+    # pull request changes, the kind its record file under `goals/fingerprint-changes/` gives it (an
+    # `editorial` the text does not bear out is a finding). One to several runs of about 15 s; a check that
+    # cannot be made is one line of the brief, never a failure of the review. Off: no report and no step.
+    fingerprint_report: bool = True
 
 
 @dataclass
