@@ -46,7 +46,7 @@ import tomllib
 from . import board, claims, depgraph, explorer, prompts, prreviews, sources
 from .board import Job, Outcome
 from .config import STAMP, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
-from .gh import GHError, check_fence
+from .gh import GHError, check_fence, not_found
 from .lanes.base import scope_decision_values
 
 NEEDS_REVIEW = "needs-review"
@@ -262,7 +262,7 @@ def declared_gaps(ctx, name: str, head: str) -> set[str] | None:
     try:
         text = ctx.gh.raw_file(repo(ctx), f"{board.package_dir(ctx.cfg.board.packages_dir, name)}/design/plan.json", head)
     except GHError as exc:
-        return set() if "404" in str(exc) else None
+        return set() if not_found(exc) else None
     try:
         return plan_slugs(json.loads(text))
     except ValueError:
