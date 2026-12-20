@@ -748,6 +748,8 @@ class Inspection:
     # roadmap -> (digest, sections) the check printed with only the own record's [[section]] entries in place:
     # the evidence a [[roadmap]] entry of it matches (`own_entries`)
     probed: dict[str, tuple[str, int]] = field(default_factory=dict)
+    # roadmap -> (digest, sections) the check printed with the own record files set aside: each roadmap's whole set
+    whole: dict[str, tuple[str, int]] = field(default_factory=dict)
     incomplete: list[str] = field(default_factory=list)    # why the check's output was not read in full
     record_problems: list[str] = field(default_factory=list)   # the record's problems as it stands, stale ones aside
     notes: list[str] = field(default_factory=list)
@@ -992,6 +994,7 @@ def inspect(tree: MergedTree, deadline: float | None = None) -> Inspection:
         return out
     out.incomplete = list(dict.fromkeys(out.check.incomplete + opened.incomplete + partial))
     out.main_kinds = (opened.counts.get("editorial", 0), opened.counts.get("strengthened", 0))
+    out.whole = dict(opened.roadmaps)
     out.by_main = sum(out.main_kinds)
     out.suggested, out.fp_rule = opened.suggested, opened.fp_rule
     for t in found.values():
@@ -1147,27 +1150,35 @@ def own_entries(insp: Inspection) -> OwnEntries:
 
 @dataclass
 class Kinds:
-    """A kinds file: `[[section]] key = "Name.2.2"` and `[[roadmap]] roadmap = "Name"`, each with `kind`
-    (editorial or strengthened) and optionally `note`. A `[[section]]` entry may also give `from_fp` and
-    `to_fp` (both; and `fp_rule`, the check's rule), which bind it to that one transition of its key, as
-    the entries the check suggests are bound: a key can have two transitions. A `[[roadmap]]` entry gives
-    the kind of every transition of the roadmap that no `[[section]]` entry of the file names. Each entry
-    is kept with its line: name -> (kind, note, line)."""
-    sections: dict[str, tuple[str, str, int]] = field(default_factory=dict)
-    roadmaps: dict[str, tuple[str, str, int]] = field(default_factory=dict)
+    """A kinds file. Each entry names the exact change its author saw, as the content repository's own
+    entries do: `[[section]]` with `key`, `from_fp` and `to_fp` as the report prints them (and optionally
+    `fp_rule`, the check's rule), `kind` (editorial or strengthened) and optionally `note`, classifying that
+    one transition; `[[roadmap]]` with `roadmap`, `sections` and `digest` as the check prints them for the
+    set of that roadmap's transitions that no `[[section]]` entry of the file names, `kind` and optionally
+    `note`, classifying that set only while the check, with the file's `[[section]]` entries in place,
+    prints exactly that digest and count (`bulk_errors`). Each entry is kept with its line: name -> (kind,
+    note, line). `head`, optional: the pull request's head the report was read at (`head = "<sha>"`, at
+    least seven hex digits), checked when given (`pin_refusal`)."""
+    head: str = ""
+    head_line: int = 0
+    name: str = "the kinds file"        # how its errors name it
     transitions: dict[tuple, tuple[str, str, int]] = field(default_factory=dict)    # (key, from_fp, to_fp) -> ...
+    roadmaps: dict[str, tuple[str, str, int]] = field(default_factory=dict)        # roadmap -> (kind, note, line)
+    bulk: dict[str, tuple[int, str]] = field(default_factory=dict)                 # roadmap -> (sections, digest)
     rules: dict[tuple, tuple[object, int]] = field(default_factory=dict)            # ... -> (its fp_rule, line)
 
     def named(self, t: Transition) -> bool:
         """Whether a `[[section]]` entry of the file names the transition `t`."""
-        return t.transition in self.transitions or t.key in self.sections
+        return t.transition in self.transitions
 
     def given(self, t: Transition) -> tuple[str, str, int] | None:
-        """The (kind, note, line) the file gives `t`: its own transition's entry, else its key's, else its
-        roadmap's; None."""
-        return self.transitions.get(t.transition) or self.sections.get(t.key) or self.roadmaps.get(t.roadmap)
+        """The (kind, note, line) the file gives `t`: its own transition's entry, else, when no `[[section]]`
+        entry names it, its roadmap's; None."""
+        return self.transitions.get(t.transition) or (None if self.named(t) else self.roadmaps.get(t.roadmap))
 
 
+HEAD_PIN = re.compile(r"[0-9a-f]{7,40}")          # a kinds file's `head`: a commit, by its full sha or a prefix
+REASON_FORM = re.compile(r"[A-Za-z][A-Za-z ,]*")  # the words the check gives for what of a unit changed
 HEADER = re.compile(r"^\s*\[\[\s*(section|roadmap)\s*\]\]")
 TABLE_LINE = re.compile(r"""^\s*\[\[?\s*("[^"]*"|'[^']*'|[A-Za-z0-9_-]+)""")
 KEY_LINE = re.compile(r"""^\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*=""")
@@ -1195,17 +1206,26 @@ def line_index(text: str) -> dict[tuple, int]:
 
 def read_kinds(text: str, name: str = "the kinds file") -> tuple[Kinds, list[str]]:
     """The kinds file's entries, and its errors, each naming its line: a file that does not parse, an
-    unknown table or key, an entry without its name or kind, a kind other than the two words, a note
-    that is not text, a name given twice."""
+    unknown table or key, a `[[section]]` entry without its key and both fingerprints, a `[[roadmap]]`
+    entry without its roadmap, count and digest, a kind other than the two words (an empty kind, as the
+    template leaves it, included), a note that is not text, a change or a roadmap named twice, a `head`
+    that is not seven to forty hex digits."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         return Kinds(), [f"{name} does not parse: {exc}"]
-    where, out, errors = line_index(text), Kinds(), []
-    for key in sorted(set(data) - {"section", "roadmap"}):
-        errors.append(f"{name}, line {where.get(('', 0, key), 1)}: unknown key `{key}`: a kinds file holds [[section]] "
-                      "and [[roadmap]] entries only")
-    for table, label, store in (("section", "key", out.sections), ("roadmap", "roadmap", out.roadmaps)):
+    where, out, errors = line_index(text), Kinds(name=name), []
+    for key in sorted(set(data) - {"section", "roadmap", "head"}):
+        errors.append(f"{name}, line {where.get(('', 0, key), 1)}: unknown key `{key}`: a kinds file holds `head` "
+                      "and [[section]] and [[roadmap]] entries only")
+    if "head" in data:
+        out.head_line = where.get(("", 0, "head"), 1)
+        if isinstance(data["head"], str) and HEAD_PIN.fullmatch(data["head"].lower()):
+            out.head = data["head"].lower()
+        else:
+            errors.append(f"{name}, line {out.head_line}: head is the commit of the pull request whose report the file "
+                          "was written from, seven to forty hex digits (`fingerprints --pr N` prints it)")
+    for table in ("section", "roadmap"):
         entries = data.get(table, [])
         if not isinstance(entries, list):
             errors.append(f"{name}, line {where.get(('', 0, table), 1)}: `{table}` must be an array of tables, "
@@ -1219,59 +1239,113 @@ def read_kinds(text: str, name: str = "the kinds file") -> tuple[Kinds, list[str
             if not isinstance(entry, dict):
                 errors.append(f"{name}, line {at}: [[{table}]] is not a table")
                 continue
-            bad = False
-            known = {label, "kind", "note", *(("from_fp", "to_fp", "fp_rule") if table == "section" else ())}
+            before = len(errors)
+            known = ({"key", "from_fp", "to_fp", "fp_rule", "kind", "note"} if table == "section"
+                     else {"roadmap", "sections", "digest", "kind", "note"})
             for key in sorted(set(entry) - known):
                 errors.append(f"{name}, line {line(key)}: unknown key `{key}` in [[{table}]] (it takes "
                               + ", ".join(sorted(known - {"note"})) + " and note)")
-                bad = True
-            value, kind, note = entry.get(label), entry.get("kind"), entry.get("note", "")
-            fps = (entry.get("from_fp"), entry.get("to_fp")) if table == "section" else (None, None)
-            if fps != (None, None) and not (_text(*fps) and all(re.fullmatch(r"[0-9a-f]+", f) for f in fps)):
-                errors.append(f"{name}, line {line('from_fp' if 'from_fp' in entry else 'to_fp')}: from_fp and to_fp "
-                              "come together, each the hex digits of a fingerprint")
-                bad = True
-            if "fp_rule" in entry and fps == (None, None):
-                errors.append(f"{name}, line {line('fp_rule')}: fp_rule goes with from_fp and to_fp")
-                bad = True
-            if not isinstance(value, str) or not value.strip():
-                errors.append(f"{name}, line {line(label)}: [[{table}]] needs `{label}`, a "
-                              + ("section key such as `Name.2.2`" if table == "section" else "roadmap id"))
-                bad = True
-            if kind not in KINDS:
+            kind, note = entry.get("kind"), entry.get("note", "")
+            if table == "section":
+                key, fps = entry.get("key"), (entry.get("from_fp"), entry.get("to_fp"))
+                if not isinstance(key, str) or not key.strip():
+                    errors.append(f"{name}, line {line('key')}: [[section]] needs `key`, a section key such as "
+                                  "`Name.2.2`")
+                if fps == (None, None):
+                    errors.append(f"{name}, line {line('key')}: [[section]] names one change: give `from_fp` and "
+                                  "`to_fp` beside `key`, as the report prints them")
+                elif not (_text(*fps) and all(FP_FORM.fullmatch(f) for f in fps)):
+                    errors.append(f"{name}, line {line('from_fp' if 'from_fp' in entry else 'to_fp')}: from_fp and "
+                                  "to_fp come together, each the twelve hex digits of a fingerprint as the report "
+                                  "prints it")
+            else:
+                key, count, digest = entry.get("roadmap"), entry.get("sections"), entry.get("digest")
+                if not isinstance(key, str) or not key.strip():
+                    errors.append(f"{name}, line {line('roadmap')}: [[roadmap]] needs `roadmap`, a roadmap id")
+                if not (_count(count) and count > 0 and isinstance(digest, str) and DIGEST_FORM.fullmatch(digest)):
+                    errors.append(f"{name}, line {line('sections' if 'sections' in entry else 'digest')}: [[roadmap]] "
+                                  "gives one kind to a set of changes: give `sections` and `digest` as the check "
+                                  "prints them for that roadmap's changes that no [[section]] entry of the file "
+                                  "names (`fingerprints --pr N --template FILE` writes them)")
+            if kind == "":
+                errors.append(f"{name}, line {line('kind')}: kind is empty: write \"editorial\" or \"strengthened\"")
+            elif kind not in KINDS:
                 errors.append(f"{name}, line {line('kind')}: kind {kind!r} is neither \"editorial\" nor "
                               "\"strengthened\"")
-                bad = True
             if not isinstance(note, str):
                 errors.append(f"{name}, line {line('note')}: note is not text")
-                bad = True
-            if bad:
+            if len(errors) > before:
                 continue
-            place, named = (out.transitions, (value, *fps)) if fps != (None, None) else (store, value)
+            place, named = (out.transitions, (key, *fps)) if table == "section" else (out.roadmaps, key)
             if named in place:
                 errors.append(f"{name}, line {at}: `{' '.join(named) if isinstance(named, tuple) else named}` is "
                               f"named twice (also on line {place[named][2]})")
                 continue
             place[named] = (kind, note, at)
-            if "fp_rule" in entry:
+            if table == "roadmap":
+                out.bulk[key] = (count, digest)
+            elif "fp_rule" in entry:
                 out.rules[named] = (entry["fp_rule"], line("fp_rule"))
     return out, errors
 
 
 def kinds_errors(kinds: Kinds, transitions: list[Transition], name: str = "the kinds file") -> list[str]:
-    """The kinds file's entries that name nothing of this pull request: a key or a roadmap with no
-    transition that main's record files leave open."""
-    keys, roadmaps = {t.key for t in transitions}, {t.roadmap for t in transitions}
+    """The kinds file's entries that name nothing of this pull request as it stands: a change (key and
+    fingerprints) that is not one of its transitions main's record files leave open, which is what an
+    entry written before the pull request or main moved names, and a roadmap with no such transition."""
+    roadmaps = {t.roadmap for t in transitions}
     rules = {t.transition: t.fp_rule for t in transitions}
-    out = [f"{name}, line {line}: `{key}` is not a unit whose fingerprint this pull request changes (or a record "
-           "file main has classifies its change)" for key, (_k, _n, line) in kinds.sections.items() if key not in keys]
-    out += [f"{name}, line {line}: `{' '.join(named)}` is not a transition of this pull request (or a record file "
-            "main has classifies it)" for named, (_k, _n, line) in kinds.transitions.items() if named not in rules]
+    out = [f"{name}, line {line}: `{named[0]}` {named[1]} → {named[2]} is not a change of this pull request as it "
+           "stands (its head or main moved since the report, or a record file main has classifies it): read the "
+           "report again" for named, (_k, _n, line) in kinds.transitions.items() if named not in rules]
     out += [f"{name}, line {line}: fp_rule {rule!r} is not the check's rule ({rules[named]}) for `{named[0]}`"
             for named, (rule, line) in kinds.rules.items() if named in rules and rule != rules[named]]
     out += [f"{name}, line {line}: roadmap `{r}` has no transition of this pull request to classify"
             for r, (_k, _n, line) in kinds.roadmaps.items() if r not in roadmaps]
     return out
+
+
+def bulk_errors(tree: MergedTree, insp: Inspection, kinds: Kinds, name: str = "the kinds file") -> list[str]:
+    """The kinds file's `[[roadmap]]` entries whose set is not the one the check, run on this merge with the
+    pull request's own record files set aside and the file's `[[section]]` entries in place, leaves to them:
+    the digest and count it prints for the roadmap must be the entry's ([] when they all are)."""
+    if not kinds.roadmaps:
+        return []
+    rule = {t.transition: t.fp_rule or insp.fp_rule for t in insp.transitions}
+    named = [{"key": k, "from_fp": a, "to_fp": b, "fp_rule": rule.get((k, a, b), insp.fp_rule),
+              "kind": kinds.transitions[(k, a, b)][0]} for k, a, b in kinds.transitions]
+    path = insp.own[0] if insp.own else next(
+        f"{RECORDS}/{n}{LISTING_NAME}" for n in ("", *range(2, 100)) if f"{RECORDS}/{n}{LISTING_NAME}" not in
+        insp.main_records)
+    probe = tree.run({**dict.fromkeys(insp.own), path: render(named, [])})
+    lines = sorted(line for _k, _n, line in kinds.roadmaps.values())
+    if not probe.completed or probe.early or probe.problems or probe.incomplete:
+        why = probe.failure or probe.error or "; ".join([*probe.problems, *probe.incomplete][:2]) or "it stopped"
+        return [f"{name}, line {lines[0]}: the [[roadmap]] entries cannot be checked: the check, with the file's "
+                f"[[section]] entries in place, {why}"]
+    return [f"{name}, line {line}: the [[roadmap]] entry for {r} names another set of changes than the one the check, "
+            f"with this file's [[section]] entries in place, leaves to it now (the pull request or main moved since "
+            "the report, or the file names other changes of the roadmap): read the report again "
+            "(`--template` writes the entry for a roadmap's whole set)"
+            for r, (_k, _n, line) in sorted(kinds.roadmaps.items(), key=lambda x: x[1][2])
+            if probe.roadmaps.get(r) != (kinds.bulk[r][1], kinds.bulk[r][0])]
+
+
+def pin_refusal(root: Path, kinds: Kinds, head: str) -> str:
+    """Why the kinds file is not for the merge of `head` ('' when it is): it names another head (`Kinds.head`, a
+    prefix of `head` that the checkout `root` resolves to `head` alone). The pin is optional: each entry of a
+    kinds file names its change, or its set of changes by digest, itself."""
+    if not kinds.head:
+        return ""
+    if not head.startswith(kinds.head):
+        return (f"the kinds file was written from the report of head {kinds.head}, and the pull request's head is now "
+                f"{head}: read the report again (`fingerprints --pr N`) and write the kinds for that head; nothing "
+                "written")
+    found = sections._git(Path(root), "rev-parse", "--verify", "-q", "--end-of-options", f"{kinds.head}^{{commit}}")
+    if found.returncode or found.stdout.strip() != head:
+        return (f"the kinds file's head {kinds.head} names more than one commit here: give more of its digits "
+                f"({head}); nothing written")
+    return ""
 
 
 # --- the record --------------------------------------------------------------------------------------
@@ -1308,6 +1382,7 @@ class Record:
     old: str = ""                       # the file's text at the head ('' : a new file)
     remove: bool = False                # the own file is removed: nothing is left for it to classify
     refused: str = ""                   # why nothing is written
+    errors: list[str] = field(default_factory=list)                # entries of the kinds file that name no change
     sections: int = 0
     roadmaps: list[str] = field(default_factory=list)              # the roadmaps given a [[roadmap]] entry
     remaining: list[Transition] = field(default_factory=list)      # transitions nobody classified
@@ -1338,8 +1413,11 @@ def wanted_roadmaps(spec: str | set[str] | None, transitions: list[Transition]) 
 def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: str = "",
           roadmap_entries: str | set[str] | None = None, partial: bool = False) -> Record:
     """The record of the merge in `tree` (`insp`, read from it): each transition's kind, by precedence
-    the kinds file's `[[section]]` for that transition, for its key, its `[[roadmap]]` for its roadmap,
-    the own record file's entries the check's output gives evidence for (`own_entries`); none otherwise.
+    the kinds file's `[[section]]` for that transition, its `[[roadmap]]` for its roadmap's transitions no
+    `[[section]]` of the file names, the own record file's entries the check's output gives evidence for
+    (`own_entries`); none otherwise. A kinds file whose entries name a change this merge does not have, or
+    a set of changes other than the one the check leaves to a `[[roadmap]]` entry, is refused with its
+    errors (`kinds_errors`, `bulk_errors`; `Record.errors`).
     A note goes with a kind: the kinds file's, else `note`, else the own file's for the same kind. An
     entry of the own file that classifies nothing any more is dropped. `[[section]]` entries, except for
     the roadmaps `roadmap_entries` names whose transitions left to such an entry (those no `[[section]]`
@@ -1347,11 +1425,15 @@ def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: 
     check prints with the `[[section]]` entries in place. A record that leaves transitions unclassified
     is written only with `partial`; one with no entry removes the own file. Finally the check runs with
     the record in place (`check`), and must read in it exactly the kinds written. Nothing is written when
+    the kinds file names another head than `insp`'s (`pin_refusal`), or when
     the check's output was not read in full, or did not agree with the states read from the own record
     (`Inspection.incomplete`, `own_mismatch`)."""
     rec = Record(old=insp.own_text)
     if not insp.completed:
         rec.refused = insp.failure or insp.conflict or insp.unavailable or insp.blocked or "the check did not complete"
+        return rec
+    if kinds is not None and (why := pin_refusal(tree.root, kinds, insp.head)):
+        rec.refused = why
         return rec
     if len(insp.own) > 1:
         rec.refused = (f"the pull request has {len(insp.own)} record files of its own "
@@ -1362,6 +1444,10 @@ def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: 
         why = [x for x in (*insp.incomplete, insp.own_mismatch) if x]
         rec.refused = f"the check's output was not read in full or did not cross-check ({'; '.join(why[:2])}): " \
                       "nothing is written"
+        return rec
+    if kinds is not None and (errors := kinds_errors(kinds, insp.transitions, kinds.name)
+                              or bulk_errors(tree, insp, kinds, kinds.name)):
+        rec.errors, rec.refused = errors, f"{errors[0]}; nothing written"
         return rec
     own = own_entries(insp)
     rec.dropped = own.dropped + ([insp.own_problem] if insp.own_problem else [])
@@ -1445,6 +1531,41 @@ def build(tree: MergedTree, insp: Inspection, kinds: Kinds | None = None, note: 
     return rec
 
 
+def template_text(number: int, insp: Inspection) -> str:
+    """A kinds file for the transitions `insp` leaves unclassified (`fingerprints --template`): one
+    `[[section]]` entry each, with the key and fingerprints the check printed and an empty `kind`, and before
+    each roadmap's entries its `[[roadmap]]` entry for the roadmap's whole set, commented out, when that set
+    is exactly the entries below it. Its comments hold keys, fingerprints, README paths of the content
+    repository's form and the check's words for what changed (`REASON_FORM`), never text of the pull request."""
+    left = [t for t in insp.transitions if t.state == UNCLASSIFIED]
+    by_roadmap: dict[str, list[Transition]] = {}
+    for t in left:
+        by_roadmap.setdefault(t.roadmap, []).append(t)
+    lines = [f"# Kinds for pull request #{number}, head {insp.head} merged with {insp.base}: every change of a unit's",
+             "# fingerprint that nothing classifies. Give each `kind` \"editorial\" (what must be proved is unchanged)",
+             "# or \"strengthened\" (the unit requires more, or lost a result it rested on); an empty kind is refused.",
+             f"# Then: tauceti-roadmap fingerprints --pr {number} --kinds FILE",
+             f'head = "{insp.head}"', ""]
+    for roadmap, ts in sorted(by_roadmap.items()):
+        digest, count = insp.whole.get(roadmap, ("", 0))
+        whole = count == len(ts) == sum(1 for t in insp.transitions if t.roadmap == roadmap) and digest
+        lines.append(f"# {roadmap}: {len(ts)} change{'s' if len(ts) != 1 else ''}.")
+        if whole:
+            lines += [f"# Instead of the {len(ts)} [[section]] entries of {roadmap} below, only when all have one "
+                      "kind: delete them, uncomment this, give the kind.",
+                      "# [[roadmap]]", f'# roadmap = "{roadmap}"', f"# sections = {count}", f'# digest = "{digest}"',
+                      '# kind = ""']
+        else:
+            lines.append(f"# (no [[roadmap]] entry: the pull request's own record classifies other changes of "
+                         f"{roadmap})")
+        lines.append("")
+        for t in ts:
+            reason = f" ({t.reason})" if REASON_FORM.fullmatch(t.reason) else ""
+            lines += [f"[[section]]    # {t.file}:{t.line}{reason}", f'key = "{t.key}"', f'from_fp = "{t.from_fp}"',
+                      f'to_fp = "{t.to_fp}"', 'kind = ""', ""]
+    return "\n".join(lines)
+
+
 # --- what is printed ----------------------------------------------------------------------------------
 
 def counts_text(check: FingerprintCheck) -> str:
@@ -1509,6 +1630,7 @@ def report_lines(number: int, insp: Inspection) -> list[str]:
     lines += [f"not read in full: {n}" for n in insp.incomplete]
     if insp.own_mismatch:
         lines.append(f"the record's kinds disagree with the check: {insp.own_mismatch}")
+    lines.append(f'head = "{insp.head}"  # the value for `head =` in a kinds file written from this report')
     if insp.check.ok:
         lines.append("everything is classified")
     else:
@@ -1518,15 +1640,17 @@ def report_lines(number: int, insp: Inspection) -> list[str]:
     return lines
 
 
-def record_lines(number: int, rec: Record) -> list[str]:
-    """What `fingerprints --kinds` prints: the record, its diff against the present file, and what it
-    leaves."""
+def record_lines(number: int, rec: Record, head: str = "") -> list[str]:
+    """What `fingerprints --kinds` prints: the record, the head of the pull request it is built for, its
+    diff against the present file, and what it leaves."""
     lines = []
     if rec.path:
         what = ("removed (nothing is left for it to classify)" if rec.remove else
                 f"{rec.sections} [[section]] entr{'ies' if rec.sections != 1 else 'y'}"
                 + (f", [[roadmap]] entries for {', '.join(rec.roadmaps)}" if rec.roadmaps else ""))
         lines.append(f"#{number}: record {rec.path}: {what}")
+    if head:
+        lines.append(f'head = "{head}"  # the pull request\'s head this record is built for')
     lines += [f"dropped: {d}" for d in rec.dropped]
     lines += [f"note: {n}" for n in rec.notes]
     if rec.remaining:
@@ -1742,6 +1866,38 @@ def sweep(ctx, numbers: list[int], as_json: bool = False, out=print) -> int:
     return worst
 
 
+def write_template(ctx, number: int, path: Path, out=print) -> int:
+    """`fingerprints --pr N --template FILE`: the kinds file `template_text` makes of the merge the report
+    reads, written to the new file `path` (an existing one is never overwritten). Exit 0 when written, or
+    when nothing is unclassified (nothing written); 1 when the check's output was not read in full or a
+    problem of the pull request keeps it from being read; 2 when the check could not be made."""
+    path = Path(path)
+    if path.exists() or path.is_symlink():
+        out(f"#{number}: {path} exists: the template is written to a new file only")
+        return 2
+    _pr, _root, tree = open_tree(ctx, number)
+    with tree:
+        insp = inspect(tree)
+    if not insp.completed:
+        for line in report_lines(number, insp):
+            out(line)
+        return 2 if insp.failure or insp.unavailable else 1
+    if insp.incomplete:
+        out(f"#{number}: no template: the check's output was not read in full ({insp.incomplete[0]})")
+        return 1
+    left = [t for t in insp.transitions if t.state == UNCLASSIFIED]
+    if not left:
+        out(f"#{number}: nothing is unclassified; no template written")
+        return 0
+    with open(path, "x", encoding="utf-8") as handle:
+        handle.write(template_text(number, insp))
+    roadmaps = len({t.roadmap for t in left})
+    out(f"#{number}: template {path}: {len(left)} [[section]] entr{'ies' if len(left) != 1 else 'y'} of {roadmaps} "
+        f"roadmap{'s' if roadmaps != 1 else ''}, each kind empty; give each its kind, then "
+        f"`fingerprints --pr {number} --kinds {path}`")
+    return 0
+
+
 def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds file", note: str = "",
            roadmap_entries: str = "", partial: bool = False, write: bool = False, out=print) -> int:
     """`fingerprints --pr N --kinds FILE`: the record of the merge the report reads (`open_tree`), built
@@ -1786,7 +1942,11 @@ def record(ctx, number: int, kinds_text: str, *, kinds_name: str = "the kinds fi
                 out(line)
             return 2
         rec = build(tree, insp, kinds, note=note, roadmap_entries=roadmap_entries, partial=partial)
-    for line in [*(f"note: {n}" for n in insp.notes), *record_lines(number, rec)]:
+    if rec.errors:
+        for line in rec.errors:
+            out(line)
+        return 2
+    for line in [*(f"note: {n}" for n in insp.notes), *record_lines(number, rec, insp.head)]:
         out(line)
     if rec.refused:
         return 1

@@ -208,6 +208,12 @@ def digest_of(cs):
     return hashlib.sha256(("fingerprint-rule 1\n" + "".join(lines)).encode()).hexdigest()
 
 
+def bulk_kind(roadmap, cs, kind, note=""):
+    """A kinds file's `[[roadmap]]` entry for the set `cs`, with the digest and count the check prints for it."""
+    return (f'[[roadmap]]\nroadmap = "{roadmap}"\nsections = {len(cs)}\ndigest = "{digest_of(cs)}"\nkind = "{kind}"\n'
+            + (f'note = "{note}"\n' if note else "") + "\n")
+
+
 def content(tmp_path, own=None, head_files=None, main_script=True, landed=LANDED):
     """A content repository whose main holds the roadmaps Alpha and Beta, the record folder's README, a record
     file that has landed (`landed`) and, with `main_script`, the stand-in check; the branch `pr` revises Alpha's
@@ -388,8 +394,7 @@ def test_the_record_carries_kinds_drops_stale_entries_and_supplied_kinds_win(tmp
     own = {OWN: entry(cs[0], "editorial", "a citation renumbered") + entry(cs[1], "strengthened") + entry(gone, "editorial")}
     root, main, head = content(tmp_path, own=own)
     fake(cs)
-    kinds = kinds_of('[[section]]\nkey = "Alpha.2"\nkind = "editorial"\nnote = "reworded"\n\n'
-                     '[[roadmap]]\nroadmap = "Beta"\nkind = "strengthened"\n')
+    kinds = kinds_of(f'head = "{head}"\n' + entry(cs[1], "editorial", "reworded") + bulk_kind("Beta", cs[3:], "strengthened"))
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         rec = fprecords.build(tree, insp, kinds, note="by hand", partial=True)
@@ -438,9 +443,8 @@ def test_a_roadmap_entry_only_when_asked_and_when_what_it_covers_has_one_kind(tm
     alpha, beta = changes("Alpha", 4), changes("Beta", 2)
     root, main, head = content(tmp_path)
     fake([*alpha, *beta])
-    kinds = kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "strengthened"\nnote = "needs more"\n\n'
-                     '[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n\n'
-                     '[[section]]\nkey = "Beta.1"\nkind = "editorial"\n')
+    kinds = kinds_of(f'head = "{head[:7]}"\n' + entry(alpha[0], "strengthened", "needs more")
+                     + bulk_kind("Alpha", alpha[1:], "editorial") + entry(beta[0], "editorial"))
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         bulk = fprecords.build(tree, insp, kinds, roadmap_entries="*", partial=True)
@@ -464,8 +468,8 @@ def test_the_placeholder_is_never_written_and_a_pasted_suggestion_is_rewritten(t
     with pytest.raises(ValueError):
         fprecords.render([{"key": "Alpha.1", "from_fp": "a" * 12, "to_fp": "b" * 12, "fp_rule": 1,
                            "kind": fprecords.PLACEHOLDER}], [])
-    _kinds, errors = fprecords.read_kinds(f'[[section]]\nkey = "Alpha.1"\nkind = "{fprecords.PLACEHOLDER}"\n')
-    assert errors == ["the kinds file, line 3: kind 'editorial or strengthened' is neither \"editorial\" nor "
+    _kinds, errors = fprecords.read_kinds(entry(change("Alpha.1", 1), fprecords.PLACEHOLDER))
+    assert errors == ["the kinds file, line 6: kind 'editorial or strengthened' is neither \"editorial\" nor "
                       "\"strengthened\""]
     cs = changes("Alpha", 2)
     root, main, head = content(tmp_path, own={OWN: entry(cs[0], fprecords.PLACEHOLDER) + entry(cs[1], fprecords.PLACEHOLDER)})
@@ -473,7 +477,7 @@ def test_the_placeholder_is_never_written_and_a_pasted_suggestion_is_rewritten(t
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         nothing = fprecords.build(tree, insp, partial=True)
-        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(bulk_kind("Alpha", cs, "editorial")))
     assert insp.check.early and {t.state for t in insp.transitions} == {fprecords.UNCLASSIFIED}
     assert nothing.refused == "no transition is classified; nothing written"
     assert not rec.refused and fprecords.PLACEHOLDER not in rec.text and rec.check.ok
@@ -487,7 +491,7 @@ def test_several_own_record_files_are_left_to_a_person(tmp_path, fake):
     fake(cs)
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
-        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(bulk_kind("Alpha", cs, "editorial")))
     assert insp.own == [OWN, two] and rec.text == "" and rec.check is None
     assert rec.refused.startswith(f"the pull request has 2 record files of its own ({OWN}, {two})")
     assert f"own record files: {OWN}, {two} (several: the worker writes none of them)" in fprecords.report_lines(7, insp)
@@ -500,7 +504,7 @@ def test_a_record_file_main_has_is_never_edited(tmp_path, fake):
     fake(cs)
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
-        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(entry(cs[0], "editorial")))
     assert "the change edits a record file" in insp.blocked and rec.refused == insp.blocked and rec.text == ""
 
 
@@ -511,7 +515,7 @@ def test_a_suggested_name_main_already_has_is_not_written(tmp_path, fake):
     fake(cs)
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
-        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(entry(cs[0], "editorial")))
     assert insp.suggested == taken and rec.refused == f"{taken} is a record file main has; it is never edited"
 
 
@@ -539,6 +543,8 @@ note = "stray"
 
 [[section]]
 key = "Alpha.1"
+from_fp = "aaaaaaaaaaaa"
+to_fp = "bbbbbbbbbbbb"
 kind = "editorial"
 
 [[section]]
@@ -551,29 +557,47 @@ kind = "editorial"
 
 [[section]]
 key = "Alpha.1"
+from_fp = "aaaaaaaaaaaa"
+to_fp = "bbbbbbbbbbbb"
 kind = "strengthened"
+
+[[roadmap]]
+roadmap = "Beta"
+kind = ""
 
 [extra]
 x = 1
 """
     kinds, errors = fprecords.read_kinds(text, "kinds.toml")
+    sets = ("[[roadmap]] gives one kind to a set of changes: give `sections` and `digest` as the check prints them for "
+            "that roadmap's changes that no [[section]] entry of the file names (`fingerprints --pr N --template FILE` "
+            "writes them)")
     assert errors == [
-        "kinds.toml, line 19: unknown key `extra`: a kinds file holds [[section]] and [[roadmap]] entries only",
-        "kinds.toml, line 1: unknown key `note`: a kinds file holds [[section]] and [[roadmap]] entries only",
-        "kinds.toml, line 10: unknown key `weight` in [[section]] (it takes fp_rule, from_fp, key, kind, to_fp and "
+        "kinds.toml, line 27: unknown key `extra`: a kinds file holds `head` and [[section]] and [[roadmap]] entries "
+        "only",
+        "kinds.toml, line 1: unknown key `note`: a kinds file holds `head` and [[section]] and [[roadmap]] entries "
+        "only",
+        "kinds.toml, line 12: unknown key `weight` in [[section]] (it takes fp_rule, from_fp, key, kind, to_fp and "
         "note)",
-        "kinds.toml, line 9: kind 'maybe' is neither \"editorial\" nor \"strengthened\"",
-        "kinds.toml, line 15: `Alpha.1` is named twice (also on line 3)",
-        "kinds.toml, line 12: [[roadmap]] needs `roadmap`, a roadmap id"]
-    assert kinds.sections == {"Alpha.1": ("editorial", "", 3)} and kinds.roadmaps == {}
+        "kinds.toml, line 10: [[section]] names one change: give `from_fp` and `to_fp` beside `key`, as the report "
+        "prints them",
+        "kinds.toml, line 11: kind 'maybe' is neither \"editorial\" nor \"strengthened\"",
+        "kinds.toml, line 17: `Alpha.1 aaaaaaaaaaaa bbbbbbbbbbbb` is named twice (also on line 3)",
+        "kinds.toml, line 14: [[roadmap]] needs `roadmap`, a roadmap id",
+        f"kinds.toml, line 14: {sets}",
+        f"kinds.toml, line 23: {sets}",
+        "kinds.toml, line 25: kind is empty: write \"editorial\" or \"strengthened\""]
+    assert kinds.transitions == {("Alpha.1", "a" * 12, "b" * 12): ("editorial", "", 3)} and kinds.roadmaps == {}
     assert fprecords.read_kinds("[[section]\n")[1][0].startswith("the kinds file does not parse: ")
-    kinds = kinds_of('[[section]]\nkey = "Alpha.7"\nkind = "editorial"\n\n[[roadmap]]\nroadmap = "Gamma"\n'
-                     'kind = "strengthened"\n\n[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n')
-    found = [fprecords.Transition("Alpha.1", "a" * 12, "b" * 12)]
+    gone, there = change("Alpha.7", 7), change("Alpha.1", 1)
+    kinds = kinds_of('head = "0123456"\n' + entry(gone, "editorial") + bulk_kind("Gamma", [change("Gamma.1", 1)],
+                                                                                  "strengthened") + entry(there, "editorial"))
+    found = [fprecords.Transition("Alpha.1", there["from"], there["to"], fp_rule=1)]
     assert fprecords.kinds_errors(kinds, found) == [
-        "the kinds file, line 1: `Alpha.7` is not a unit whose fingerprint this pull request changes (or a record file "
-        "main has classifies its change)",
-        "the kinds file, line 5: roadmap `Gamma` has no transition of this pull request to classify"]
+        f"the kinds file, line 2: `Alpha.7` {gone['from']} → {gone['to']} is not a change of this pull request as it "
+        "stands (its head or main moved since the report, or a record file main has classifies it): read the report "
+        "again",
+        "the kinds file, line 9: roadmap `Gamma` has no transition of this pull request to classify"]
 
 
 # --- the command: a pull request fetched, reported, recorded, pushed -------------------------------------
@@ -628,7 +652,7 @@ def hosted(tmp_path, monkeypatch, root, main, head, *, author="alice-example", o
     return ctx, fork
 
 
-KINDS = '[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n\n[[section]]\nkey = "Alpha.2"\nkind = "strengthened"\n'
+KINDS = entry(change("Alpha.1", 1), "editorial") + entry(change("Alpha.2", 2), "strengthened")
 
 
 def test_the_report_names_each_transition_with_its_state_and_exits_by_the_check(tmp_path, fake, monkeypatch, capsys):
@@ -658,7 +682,9 @@ def test_the_report_names_each_transition_with_its_state_and_exits_by_the_check(
     assert cli.main(["--conf", EXAMPLE, "fingerprints", "--pr", "7"]) == 2
     for wrong in (["fingerprints"], ["fingerprints", "--pr", "7", "--prs", "7,8"], ["fingerprints", "--prs", "7", "--kinds", "k"],
                   ["fingerprints", "--pr", "7", "--yes"], ["fingerprints", "--pr", "7", "--kinds", "k", "--json"],
-                  ["fingerprints", "--prs", "7,x"]):
+                  ["fingerprints", "--prs", "7,x"], ["fingerprints", "--pr", "7", "--template", "t", "--kinds", "k"],
+                  ["fingerprints", "--prs", "7,8", "--template", "t"], ["fingerprints", "--pr", "7", "--template", "t",
+                                                                        "--yes"]):
         assert cli.main(["--conf", EXAMPLE, *wrong]) == 2
 
 
@@ -695,9 +721,11 @@ def test_kinds_without_yes_prints_the_record_and_its_diff_and_writes_nothing(tmp
     assert git(fork, "rev-parse", "refs/heads/fix-records") == head
     # a kinds file that names what the pull request does not change: exit 2, nothing printed of a record
     lines.clear()
-    assert fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.7"\nkind = "editorial"\n', out=lines.append) == 2
-    assert lines == ["the kinds file, line 1: `Alpha.7` is not a unit whose fingerprint this pull request changes (or a "
-                     "record file main has classifies its change)"]
+    gone = change("Alpha.7", 7)
+    assert fprecords.record(ctx, 7, entry(gone, "editorial"), out=lines.append) == 2
+    assert lines == [f"the kinds file, line 1: `Alpha.7` {gone['from']} → {gone['to']} is not a change of this pull "
+                     "request as it stands (its head or main moved since the report, or a record file main has "
+                     "classifies it): read the report again"]
 
 
 def test_yes_commits_the_record_checks_its_merge_again_and_pushes_with_a_lease(tmp_path, fake, monkeypatch):
@@ -951,7 +979,7 @@ def test_f2_a_records_folder_that_is_a_link_gets_no_scratch_or_record_written_th
     head = recommit(root, link)
     ctx, fork = hosted(tmp_path, monkeypatch, root, main, head, merge=False)
     fake(changes("Alpha", 12))                               # more than ten: the listing writes its scratch record
-    kinds = '[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n'
+    kinds = bulk_kind("Alpha", changes("Alpha", 12), "editorial")
     for run in (lambda out: fprecords.report(ctx, 7, out=out), lambda out: fprecords.record(ctx, 7, kinds, out=out),
                 lambda out: fprecords.record(ctx, 7, kinds, write=True, out=out)):
         lines = []
@@ -1044,8 +1072,7 @@ def test_f4_conflicting_entries_of_one_transition_classify_nothing(tmp_path, fak
     insp = inspected(tmp_path, root, main, head)
     assert {t.key: t.state for t in insp.transitions} == {"Alpha.1": "unclassified", "Alpha.2": "unclassified"}
     lines = []
-    assert fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.2"\nkind = "strengthened"\n', write=True,
-                            out=lines.append) == 1
+    assert fprecords.record(ctx, 7, entry(cs[1], "strengthened"), write=True, out=lines.append) == 1
     assert (f"dropped: [[section]] Alpha.1 {cs[0]['from']} → {cs[0]['to']}: classified both editorial and strengthened "
             "in the record, which the check reads as unclassified") in lines
     assert git(fork, "rev-parse", "refs/heads/fix-records") == head
@@ -1093,7 +1120,7 @@ def test_f4_output_not_read_in_full_carries_no_roadmap_entry_and_writes_nothing(
     fake(beta, extra="NOTICE: the summary below is reworded")
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
-        rec = fprecords.build(tree, insp, kinds_of('[[roadmap]]\nroadmap = "Beta"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(bulk_kind("Beta", beta, "editorial")))
     assert insp.incomplete[0] == "the check printed lines this reader does not know: NOTICE: the summary below is reworded"
     assert {t.state for t in insp.transitions} == {"unclassified"} and rec.text == ""
     assert rec.refused.startswith("the check's output was not read in full or did not cross-check (the check printed "
@@ -1101,7 +1128,7 @@ def test_f4_output_not_read_in_full_carries_no_roadmap_entry_and_writes_nothing(
     fake(beta, shift={"editorial": 1})                    # the check counts one editorial more than its entries give
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
-        rec = fprecords.build(tree, insp, kinds_of('[[section]]\nkey = "Beta.1"\nkind = "editorial"\n'))
+        rec = fprecords.build(tree, insp, kinds_of(entry(beta[0], "editorial")))
     assert insp.own_mismatch == ("the record's kinds are not carried: the check, with that record in place, counts 3 "
                                  "editorial and 0 strengthened, not 2 and 0") and rec.text == ""
     assert {t.state for t in insp.transitions} == {"unclassified"} and "nothing is written" in rec.refused
@@ -1249,14 +1276,15 @@ def test_f11_a_problem_of_the_pull_request_is_status_1_and_said_as_its_own(tmp_p
     assert fprecords.parse("", "error: x\n", 1).error == "x"
 
 
-def test_f12_a_kinds_entry_may_name_one_transition_of_a_key(tmp_path, fake):
-    """F12: a key can have two transitions, and a kinds file could name the key only; the check's own suggested entries
-    (with `from_fp`, `to_fp`, `fp_rule`) were unknown keys."""
+def test_f12_a_kinds_entry_names_one_transition_of_a_key(tmp_path, fake):
+    """F12: a key can have two transitions; each entry of a kinds file names one, as the check's own suggested entries
+    do (with `from_fp`, `to_fp`, `fp_rule`)."""
     a, b = change("Alpha.A", 12), {**change("Alpha.A", 40), "from": "1" * 12, "to": "2" * 12}
     root, main, head = content(tmp_path)
     fake([a, b])
     kinds = kinds_of(f'[[section]]\nkey = "Alpha.A"\nfrom_fp = "{b["from"]}"\nto_fp = "{b["to"]}"\nfp_rule = 1\n'
-                     'kind = "strengthened"\n\n[[section]]\nkey = "Alpha.A"\nkind = "editorial"\n')
+                     f'kind = "strengthened"\n\n[[section]]\nkey = "Alpha.A"\nfrom_fp = "{a["from"]}"\n'
+                     f'to_fp = "{a["to"]}"\nkind = "editorial"\n')
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         assert fprecords.kinds_errors(kinds, insp.transitions) == []
@@ -1271,8 +1299,9 @@ def test_f12_a_kinds_entry_may_name_one_transition_of_a_key(tmp_path, fake):
                      f'\n[[section]]\nkey = "Alpha.A"\nfrom_fp = "{a["from"]}"\nto_fp = "{a["to"]}"\nfp_rule = 2\n'
                      'kind = "editorial"\n')
     assert fprecords.kinds_errors(wrong, insp.transitions) == [
-        f"the kinds file, line 1: `Alpha.A {a['from']} {'3' * 12}` is not a transition of this pull request (or a record "
-        "file main has classifies it)", "the kinds file, line 11: fp_rule 2 is not the check's rule (1) for `Alpha.A`"]
+        f"the kinds file, line 1: `Alpha.A` {a['from']} → {'3' * 12} is not a change of this pull request as it stands "
+        "(its head or main moved since the report, or a record file main has classifies it): read the report again",
+        "the kinds file, line 11: fp_rule 2 is not the check's rule (1) for `Alpha.A`"]
 
 
 def test_f13_throwaway_trees_older_than_a_day_are_pruned(tmp_path, monkeypatch):

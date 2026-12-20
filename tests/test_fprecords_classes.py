@@ -5,8 +5,10 @@ the check, run with exactly the candidate record, reads exactly the kinds carrie
 only when every path, key and roadmap id in it has the form the content repository gives one. Then the guards of
 the command's push, each shown to stop what it is there to stop. Every repository name and login is invented."""
 
+import json
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +25,8 @@ from tauceti_roadmap_worker.lanes.base import Workspace
 from .fakes import example_config
 from .test_checkout import needs_git
 from .test_fprecords import (  # noqa: F401 (fixture)
-    FAKE, FORK, LANDED, LANDED_TEXT, OWN, RECORDS, change, changes, content, digest_of, entry, fake, git, hosted,
+    FAKE, FORK, LANDED, LANDED_TEXT, OWN, RECORDS, bulk_kind, change, changes, content, digest_of, entry, fake, git,
+    hosted,
     merged, recommit, write,
 )
 from .test_fprecords_outside import (
@@ -35,7 +38,7 @@ from .test_prreview import FOO_DIR, FOO_PLAIN, H1, TAGS, created, pool_ctx, repa
 from .test_sectiontags import tagged
 from .test_submission_recovery import ROADMAP_BRANCH, hub, sh  # noqa: F401 (fixture)
 
-KINDS_A = '[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n\n[[section]]\nkey = "Alpha.2"\nkind = "strengthened"\n'
+KINDS_A = entry(change("Alpha.1", 1), "editorial") + entry(change("Alpha.2", 2), "strengthened")
 
 
 def roadmap_entry(roadmap, kind, sections, digest, note=""):
@@ -194,7 +197,7 @@ def test_b3_a_record_whose_counts_balance_with_two_states_wrong_carries_nothing(
         "Beta.1": ("editorial", "editorial")}
     ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
     out = []
-    kinds = '[[section]]\nkey = "Alpha.1"\nkind = "strengthened"\n\n[[section]]\nkey = "Beta.1"\nkind = "strengthened"\n'
+    kinds = entry(a1, "strengthened") + entry(b1, "strengthened")
     assert fprecords.record(ctx, 7, kinds, write=True, out=out.append) == 1
     assert git(fork, "rev-parse", "refs/heads/fix-records") == head
     assert not any("pushed" in x and "not pushed" not in x for x in out)
@@ -271,7 +274,7 @@ def test_b4_a_merge_with_a_path_that_holds_a_line_break_is_refused_before_any_ru
     with merged(tmp_path, root, main, head) as tree:
         insp = fprecords.inspect(tree)
         assert "holds a character that is not printable" in insp.blocked and fake.calls() == []
-        rec = fprecords.build(tree, insp, fprecords.read_kinds('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n')[0],
+        rec = fprecords.build(tree, insp, fprecords.read_kinds(bulk_kind("Alpha", [forged], "editorial"))[0],
                               roadmap_entries="Alpha")
     assert rec.refused and rec.text == ""
     _step, ws = step_of(tmp_path / "lane", root, head)
@@ -528,7 +531,7 @@ def test_links_removed_before_the_check_are_said_by_every_form(tmp_path, fake, m
     fprecords.sweep(ctx, [7], out=lines.append)
     assert lines[0].endswith("; 1 link(s) of its tree that leave it removed first")
     lines.clear()
-    fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n', out=lines.append)
+    fprecords.record(ctx, 7, entry(change("Alpha.1", 1), "editorial"), out=lines.append)
     assert lines[0] == ("note: links of the pull request's tree that leave it were removed before the check ran: "
                         "'TauCetiRoadmap/Alpha/Host.md'")
     _step, ws = step_of(tmp_path / "lane", root, head)
@@ -555,3 +558,181 @@ def test_b11_a_rename_into_the_folder_and_a_full_comparison_carry_nothing():
     many = [{"filename": f"TauCetiRoadmap/Foo/f{i}.md", "status": "modified", "additions": 1} for i in range(299)]
     assert lines_between(README_CHANGE, *many[:298]) == 301
     assert lines_between(README_CHANGE, *many) is None                  # 300 listed: what lies past them is unknown
+
+
+# --- a kinds file's entries name the exact changes their author saw ----------------------------------------------
+
+ROADMAP_KINDS = bulk_kind("Alpha", changes("Alpha", 2), "editorial")
+
+
+def head_line(head: str) -> str:
+    return f'head = "{head}"  # the value for `head =` in a kinds file written from this report'
+
+
+def pushed_again(tmp_path, root, fork, ctx, text: str) -> str:
+    """A further commit of the pull request that rewrites Alpha's README, served as its head; the new head."""
+    later = recommit(root, lambda r: write(r, "TauCetiRoadmap/Alpha/README.md", text))
+    git(root, "push", "-q", str(tmp_path / "origin.git"), f"{later}:refs/pull/7/head")
+    git(root, "push", "-q", str(fork), f"{later}:refs/heads/fix-records")
+    ctx.gh.pulls[7]["head"]["sha"] = ctx.gh.status[7]["headRefOid"] = later
+    return later
+
+
+@needs_git
+def test_a_roadmap_kind_is_not_written_for_a_head_whose_report_was_not_read(tmp_path, fake, monkeypatch):  # noqa: F811
+    """The report is read at a head, a kinds file pinned to it gives Alpha one kind for the changes it listed, then a
+    commit changes another section of Alpha: the pin refuses it before anything else, and nothing is written."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 2))
+    lines = []
+    fprecords.report(ctx, 7, out=lines.append)
+    assert head_line(head) in lines
+    lines.clear()
+    fprecords.report(ctx, 7, as_json=True, out=lines.append)
+    assert json.loads(lines[0])["head"] == head
+    later = pushed_again(tmp_path, root, fork, ctx, "# Alpha\n\nAlpha, revised again.\n")
+    fake(changes("Alpha", 3))                                   # Alpha.3: a change the report never listed
+    lines = []
+    assert fprecords.record(ctx, 7, f'head = "{head}"\n' + ROADMAP_KINDS, write=True, out=lines.append) == 1
+    assert lines[-1] == (f"#7: not written: the kinds file was written from the report of head {head}, and the pull "
+                         f"request's head is now {later}: read the report again (`fingerprints --pr N`) and write the "
+                         "kinds for that head; nothing written")
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == later
+
+
+@needs_git
+def test_a_roadmap_entry_for_an_earlier_set_is_refused_after_another_section_changed(tmp_path, fake, monkeypatch):  # noqa: F811
+    """No pin: the entry's digest is of Alpha's two changes the report listed; the pull request then changes Alpha.3
+    too, and the check prints another digest for the set the entry would take: an error naming its line."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 2))
+    assert fprecords.record(ctx, 7, ROADMAP_KINDS, out=[].append) == 0             # at the head it was written for
+    later = pushed_again(tmp_path, root, fork, ctx, "# Alpha\n\nAlpha, revised again.\n")
+    fake(changes("Alpha", 3))
+    lines = []
+    assert fprecords.record(ctx, 7, ROADMAP_KINDS, write=True, out=lines.append) == 2
+    assert lines == ["the kinds file, line 1: the [[roadmap]] entry for Alpha names another set of changes than the one "
+                     "the check, with this file's [[section]] entries in place, leaves to it now (the pull request or "
+                     "main moved since the report, or the file names other changes of the roadmap): read the report "
+                     "again (`--template` writes the entry for a roadmap's whole set)"]
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == later
+    # an entry with the digest of the set as it is now, beside a [[section]] entry, still classifies
+    now = changes("Alpha", 3)
+    assert fprecords.record(ctx, 7, entry(now[0], "strengthened") + bulk_kind("Alpha", now[1:], "editorial"),
+                            out=[].append) == 0
+
+
+STALE = ("is not a change of this pull request as it stands (its head or main moved since the report, or a record file "
+         "main has classifies it): read the report again")
+
+
+@needs_git
+@pytest.mark.parametrize("moved", ["head", "main"])
+def test_a_section_entry_names_its_change_and_a_stale_one_is_an_error(tmp_path, fake, monkeypatch, moved):  # noqa: F811
+    """The kinds file names Alpha.1's change as the report printed it; then the pull request edits Alpha.1 again (a new
+    `to_fp`), or main changes it (a new `from_fp`): the entry classifies nothing, and nothing is written. An entry by
+    key alone, which would have taken the new change, is refused."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    seen = changes("Alpha", 2)
+    fake(seen)
+    kinds = entry(seen[0], "editorial") + entry(seen[1], "editorial")
+    assert fprecords.record(ctx, 7, kinds, out=[].append) == 0
+    now = [{**seen[0], ("to" if moved == "head" else "from"): "f" * 12}, seen[1]]
+    if moved == "head":
+        pushed_again(tmp_path, root, fork, ctx, "# Alpha\n\nAlpha, strengthened.\n")
+    fake(now)
+    lines = []
+    assert fprecords.record(ctx, 7, kinds, write=True, out=lines.append) == 2
+    assert lines == [f"the kinds file, line 1: `Alpha.1` {seen[0]['from']} → {seen[0]['to']} {STALE}"]
+    assert git(fork, "rev-parse", "refs/heads/fix-records") == git(tmp_path / "origin.git", "rev-parse", "refs/pull/7/head")
+    lines = []
+    assert fprecords.record(ctx, 7, '[[section]]\nkey = "Alpha.1"\nkind = "editorial"\n', write=True,
+                            out=lines.append) == 2
+    assert lines == ["the kinds file, line 2: [[section]] names one change: give `from_fp` and `to_fp` beside `key`, as "
+                     "the report prints them"]
+
+
+def test_the_head_is_optional_and_checked_for_its_form():
+    kinds, errors = fprecords.read_kinds(entry(change("Alpha.1", 1), "strengthened") + ROADMAP_KINDS)
+    assert errors == [] and kinds.head == "" and set(kinds.roadmaps) == {"Alpha"}
+    for bad in ('"abc12"', '"not-a-sha"', "7"):
+        _kinds, errors = fprecords.read_kinds(f"head = {bad}\n" + ROADMAP_KINDS)
+        assert errors == ["the kinds file, line 1: head is the commit of the pull request whose report the file was "
+                          "written from, seven to forty hex digits (`fingerprints --pr N` prints it)"]
+    _kinds, errors = fprecords.read_kinds('[[roadmap]]\nroadmap = "Alpha"\nkind = "editorial"\n')
+    assert errors == ["the kinds file, line 1: [[roadmap]] gives one kind to a set of changes: give `sections` and "
+                      "`digest` as the check prints them for that roadmap's changes that no [[section]] entry of the "
+                      "file names (`fingerprints --pr N --template FILE` writes them)"]
+
+
+@needs_git
+def test_a_head_given_by_a_prefix_that_matches_is_taken(tmp_path, fake, monkeypatch):  # noqa: F811
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    fake(changes("Alpha", 2))
+    lines = []
+    assert fprecords.record(ctx, 7, f'head = "{head[:7].upper()}"\n' + ROADMAP_KINDS, out=lines.append) == 0
+    assert lines[1] == f'head = "{head}"  # the pull request\'s head this record is built for'
+    assert [e["kind"] for e in tomllib.loads(lines[lines.index("--- the record ---") + 1])["section"]] == ["editorial"] * 2
+    lines.clear()
+    assert fprecords.record(ctx, 7, f'head = "{head[:7]}"\n' + ROADMAP_KINDS, write=True, out=lines.append) == 0
+    assert git(fork, "rev-parse", "refs/heads/fix-records") != head          # pushed
+
+
+@needs_git
+def test_a_head_on_a_file_of_sections_only_is_checked_when_given(tmp_path, fake, monkeypatch):  # noqa: F811
+    root, main, head = content(tmp_path)
+    ctx, _fork = hosted(tmp_path, monkeypatch, root, main, head)
+    cs = changes("Alpha", 2)
+    fake(cs)
+    sections = entry(cs[0], "editorial") + entry(cs[1], "editorial")
+    assert fprecords.record(ctx, 7, sections, out=[].append) == 0                 # each entry names its change
+    lines = []
+    assert fprecords.record(ctx, 7, f'head = "{main}"\n' + sections, out=lines.append) == 1
+    assert lines[-1].startswith(f"#7: not written: the kinds file was written from the report of head {main}, and the "
+                                f"pull request's head is now {head}")
+
+
+@needs_git
+def test_the_template_names_each_change_and_round_trips(tmp_path, fake, monkeypatch):  # noqa: F811
+    """The template holds one `[[section]]` entry with an empty kind per change nothing classifies, and each roadmap's
+    `[[roadmap]]` entry commented out; unfilled it is refused line by line, filled it writes a clean record, and the
+    roadmap entry, uncommented in place of its roadmap's entries, does the same. No text of the pull request in it."""
+    root, main, head = content(tmp_path)
+    ctx, fork = hosted(tmp_path, monkeypatch, root, main, head)
+    cs = [*changes("Alpha", 2), change("Beta.1", 1, remark="“A title of the pull request” → “Another”")]
+    fake(cs)
+    path = tmp_path / "kinds.toml"
+    lines = []
+    assert fprecords.write_template(ctx, 7, path, out=lines.append) == 0
+    assert lines == [f"#7: template {path}: 3 [[section]] entries of 2 roadmaps, each kind empty; give each its kind, "
+                     f"then `fingerprints --pr 7 --kinds {path}`"]
+    text = path.read_text()
+    assert "title" not in text and "“" not in text and f'head = "{head}"' in text
+    assert "[[section]]    # TauCetiRoadmap/Alpha/README.md:1 (own text)" in text
+    assert f'# digest = "{digest_of(cs[:2])}"' in text and "# sections = 2" in text
+    assert fprecords.write_template(ctx, 7, path, out=lines.append) == 2           # never over an existing file
+    # unfilled: every empty kind is an error naming its line
+    lines = []
+    assert fprecords.record(ctx, 7, text, out=lines.append) == 2
+    empty = [n for n, line in enumerate(text.splitlines(), 1) if line == 'kind = ""']
+    assert lines == [f"the kinds file, line {n}: kind is empty: write \"editorial\" or \"strengthened\"" for n in empty]
+    # filled: accepted, and the check is clean with the record in place
+    lines = []
+    assert fprecords.record(ctx, 7, text.replace('\nkind = ""', '\nkind = "editorial"'), write=True,
+                            out=lines.append) == 0
+    assert lines[-1].endswith("the check of its merge says: 3 transitions of 2 roadmaps: 3 editorial, 0 strengthened, "
+                              "0 unclassified; 0 problem(s) with the record files")
+    # Alpha's [[roadmap]] entry uncommented in place of its two [[section]] entries
+    before, _alpha, rest = text.partition("# [[roadmap]]")
+    block = ("[[roadmap]]" + rest.split("\n\n", 1)[0]).replace("\n# ", "\n").replace('kind = ""', 'kind = "strengthened"')
+    beta = text[text.index("# Beta"):].replace('\nkind = ""', '\nkind = "editorial"')
+    bulk = fprecords.read_kinds(before + block + "\n\n" + beta)
+    assert bulk[1] == [] and set(bulk[0].roadmaps) == {"Alpha"} and len(bulk[0].transitions) == 1
+    lines = []
+    assert fprecords.record(ctx, 7, before + block + "\n\n" + beta, out=lines.append) == 0
+    assert lines[-1] == ("with this record the check says: 3 transitions of 2 roadmaps: 1 editorial, 2 strengthened, 0 "
+                         "unclassified; 0 problem(s) with the record files")

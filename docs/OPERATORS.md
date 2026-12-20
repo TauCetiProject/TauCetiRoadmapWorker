@@ -1247,6 +1247,7 @@ sections stops counting. `tauceti-roadmap fingerprints` runs the same check by h
 ```bash
 tauceti-roadmap --conf $CONF fingerprints --pr 1201                           # each roadmap's changes and their state
 tauceti-roadmap --conf $CONF fingerprints --prs 1201,1202 [--json]            # one line of counts a pull request
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --template kinds.toml     # a kinds file to fill: one entry a change
 tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml        # the record it would write, and its diff
 tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml --yes  # committed and pushed to the branch
 ```
@@ -1284,71 +1285,91 @@ runs, about a minute and a quarter); nothing that scratch record says is read as
 no fingerprint or digest is computed by the worker. The report names each roadmap's changes with the state
 the worker carries from the pull request's own record file (editorial, strengthened or unclassified: a
 kind only where the script itself reads it, below), that file, its entries that classify nothing any more,
-every problem the check prints, and what of the script's output it could not read.
+every problem the check prints, what of the script's output it could not read, and the head's full sha
+on a line of its own, `head = "<sha>"`, the value for a kinds file written from the report.
 
-The kinds file is TOML that a person, or an agent asked to classify the changes, writes:
+The kinds file is TOML that a person, or an agent asked to classify the changes, writes from a report. Each
+entry names the exact change its author saw, as the content repository's own entries do:
 
 ```toml
-[[section]]
+head = "0123456789abcdef0123456789abcdef01234567"   # optional: the head the report was read at, as it prints it
+
+[[section]]               # one change: its key and fingerprints, as the report prints them
 key = "Alpha.2.2"
+from_fp = "0123456789ab"
+to_fp = "ba9876543210"
 kind = "editorial"
 note = "a citation renumbered"
 
-[[section]]               # one change of a key that has two: its fingerprints, as the check prints them
-key = "Alpha.A"
-from_fp = "0123456789ab"
-to_fp = "ba9876543210"
-kind = "strengthened"
-
-[[roadmap]]               # every change of Beta that no [[section]] of this file names
+[[roadmap]]               # Beta's changes that no [[section]] of this file names, by the check's count and digest
 roadmap = "Beta"
+sections = 3
+digest = "…the 64 hex digits the check prints for that set…"
 kind = "strengthened"
 ```
 
+`fingerprints --pr N --template FILE` writes such a file to a new FILE: one `[[section]]` entry for each change
+nothing classifies, with an empty kind, and before each roadmap's entries its `[[roadmap]]` entry for the
+roadmap's whole set, commented out, with the line saying it may take the place of those entries only when
+they all have one kind. Its comments hold keys, fingerprints, README paths and the check's words for what
+changed, never a title or a note of the pull request. An empty kind is refused, with its line.
+
 An unknown key, a kind other than the two words (the check's placeholder included), a `fp_rule` other than
-the script's, or an entry that names no change of the pull request is an error naming its line (exit 2).
-The record is rebuilt from the changes the check reports now: a kind the file supplies wins (for the
-change, then for its key, then for its roadmap). So a `[[roadmap]]` entry gives its kind to every change
-of that roadmap, and a `[[section]]` entry with a key alone to every change of that key, that the check
-reports when the command runs, a change pushed after the report was read included: run without `--yes`
-first and read the record, or name each change by its fingerprints. A kind the pull request's own record
-gives is carried only where the script itself bears it out. A `[[section]]` entry counts when its key and
-fingerprints name a change the script lists and every entry of the record for that change has that one
-kind (two kinds for one change classify nothing, as the script reads them). A `[[roadmap]]` entry counts
-only when the script, run with the record as it stands, reports no problem with the record files other
-than entries that classify nothing, no `[[section]]` entry of the record for that roadmap is left out, and
-the script, run with only the `[[section]]` entries kept in place, prints for that roadmap exactly the
-entry's digest and count (the digest of the very set the entry would classify). Then the script runs with
-exactly the record the worker would carry in place, and the kinds are carried only when it reports no
-problem, every change it leaves unclassified is one that record does not classify and every other one it
-does (sets of changes, from the script's own lines for that run, every change listed), and its counts are
-main's records' plus that record's kinds; otherwise none is. A record that holds a key, a fingerprint, a
-roadmap id or a digest of a form the script never prints is not read at all. When the script's output was
-not read in full (a line this reader does not know, a count that does not cross-check), nothing is carried
-from the record and nothing is written. A note that is not text is dropped, its kind carried; every entry
-that is not carried is listed with why. The record is written as `[[section]]` entries in the order of the
-roadmaps and of the units' lines in their READMEs, each bound to its own section's change and to nothing
-else. With `--roadmap-entries [NAMES]` (bare: every roadmap) a roadmap whose changes that no `[[section]]`
-entry names all have one kind gets one `[[roadmap]]` entry instead, with the digest the check prints for
-exactly those changes; such an entry stops matching as soon as main moves in that roadmap or the pull
-request alters one more of its sections, which is why it is not the default. The file is the pull
-request's own: the one its head adds under `goals/fingerprint-changes/`, rewritten in place, else a new
-one under the name the check suggests (and removed when nothing is left for it to classify). A pull
-request with several such files is left to a person, and a record file main has is never touched. A change
-nobody classified stays unclassified: the record is then written only with `--partial`, and the output
-lists what remains. The record is printed as one to write only when the script, run on the merge with it
-in place, reads exactly the kinds it gives and nothing else, in the same sense as above. Without `--yes`
-(or with `--dry-run`) nothing is written to GitHub or to the pull request's branch, and nothing outside
-the command's own checkout (which it fetches into and checks commits out in, as above) and its throwaway
-clones: the command prints the record, its diff against the present file, and what the check says of the
-merge with it in place. With `--yes` it writes the record inside a worktree of its checkout at the head it
-read (never through a link), stages that one path as a literal path, commits it (`Record the fingerprint
-changes`), refuses a commit that changes anything else, runs the check again on the merge of that commit
-with the base, and pushes only when that reports no problem and nothing unclassified (or `--partial`),
-with a lease on the head it read: a branch that moved is "run the command again", never a force, and a
-record the branch already holds is not pushed again. It pushes only where the fix jobs push (the pull
-request's author is the operator, or both are in `[roadmap] pool`), and, as `layout` does, never to a pull
-request a human approved, one in the merge queue, or one a review or gate round is reading.
+the script's, or an entry that names no change of the pull request is an error naming its line (exit 2),
+and so is each error of an entry below; a head that does not match exits 1. The record is rebuilt from the
+changes the check reports now. A `[[section]]` entry needs `key`, `from_fp` and `to_fp` and classifies
+only the change with exactly those three; an entry by key alone is an error naming its line, saying to add
+the fingerprints. When the pull request or main has moved since the report, so that the change an entry
+names no longer exists, that entry is an error naming its line, and nothing is written: read the report
+again. A `[[roadmap]]` entry needs `roadmap`, `sections` and `digest`, as the check prints them for the
+set of that roadmap's changes that no `[[section]]` entry of the file names; it classifies that set only
+when the check, run on this merge with the pull request's own record files set aside and the file's
+`[[section]]` entries in place, prints exactly that digest and count for the roadmap, else it is an error
+naming its line and nothing is written. A kind the file gives wins over the pull request's own record (for
+the change, then for its roadmap). `head` is optional: the pull request's head at which the report was
+read (the report prints it, `head = "<sha>"`, and `--json` gives it as `head`), the full sha or a prefix
+of at least seven hex digits that names that commit alone; when it is given and the pull request's head is
+another commit, nothing is written and the command says to read the report again. The entries bind more
+exactly than the pin: a change of the base's fingerprint by main alters a change's `from_fp`, and so its
+`[[section]]` entry and the digest of any set that holds it. The preview prints the head the record is
+built for. A kind the pull request's own record gives is carried only where the script itself bears it
+out. A `[[section]]` entry counts when its key and fingerprints name a change the script lists and every
+entry of the record for that change has that one kind (two kinds for one change classify nothing, as the
+script reads them). A `[[roadmap]]` entry counts only when the script, run with the record as it stands,
+reports no problem with the record files other than entries that classify nothing, no `[[section]]` entry
+of the record for that roadmap is left out, and the script, run with only the `[[section]]` entries kept
+in place, prints for that roadmap exactly the entry's digest and count (the digest of the very set the
+entry would classify). Then the script runs with exactly the record the worker would carry in place, and
+the kinds are carried only when it reports no problem, every change it leaves unclassified is one that
+record does not classify and every other one it does (sets of changes, from the script's own lines for
+that run, every change listed), and its counts are main's records' plus that record's kinds; otherwise
+none is. A record that holds a key, a fingerprint, a roadmap id or a digest of a form the script never
+prints is not read at all. When the script's output was not read in full (a line this reader does not
+know, a count that does not cross-check), nothing is carried from the record and nothing is written. A
+note that is not text is dropped, its kind carried; every entry that is not carried is listed with why.
+The record is written as `[[section]]` entries in the order of the roadmaps and of the units' lines in
+their READMEs, each bound to its own section's change and to nothing else. With `--roadmap-entries
+[NAMES]` (bare: every roadmap) a roadmap whose changes that no `[[section]]` entry names all have one kind
+gets one `[[roadmap]]` entry instead, with the digest the check prints for exactly those changes; such an
+entry stops matching as soon as main moves in that roadmap or the pull request alters one more of its
+sections, which is why it is not the default. The file is the pull request's own: the one its head adds
+under `goals/fingerprint-changes/`, rewritten in place, else a new one under the name the check suggests
+(and removed when nothing is left for it to classify). A pull request with several such files is left to a
+person, and a record file main has is never touched. A change nobody classified stays unclassified: the
+record is then written only with `--partial`, and the output lists what remains. The record is printed as
+one to write only when the script, run on the merge with it in place, reads exactly the kinds it gives and
+nothing else, in the same sense as above. Without `--yes` (or with `--dry-run`) nothing is written to
+GitHub or to the pull request's branch, and nothing outside the command's own checkout (which it fetches
+into and checks commits out in, as above) and its throwaway clones: the command prints the record, its
+diff against the present file, and what the check says of the merge with it in place. With `--yes` it
+writes the record inside a worktree of its checkout at the head it read (never through a link), stages
+that one path as a literal path, commits it (`Record the fingerprint changes`), refuses a commit that
+changes anything else, runs the check again on the merge of that commit with the base, and pushes only
+when that reports no problem and nothing unclassified (or `--partial`), with a lease on the head it read:
+a branch that moved is "run the command again", never a force, and a record the branch already holds is
+not pushed again. It pushes only where the fix jobs push (the pull request's author is the operator, or
+both are in `[roadmap] pool`), and, as `layout` does, never to a pull request a human approved, one in the
+merge queue, or one a review or gate round is reading.
 
 The classification is a judgement about the mathematics, and the pull request's reviewer reads it with
 the change: the worker never chooses a kind, never writes the check's placeholder (`kind = "editorial or

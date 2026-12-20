@@ -16,6 +16,7 @@
     tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
     tauceti-roadmap signs <README.md> [--names FILE] [--own NAME]   citations of other roadmaps the reader drops
     tauceti-roadmap fingerprints --pr N [--json] | --prs N,M,... [--json]   the fingerprint-change check of PRs
+    tauceti-roadmap fingerprints --pr N --template FILE                       a kinds file to fill, one entry a change
     tauceti-roadmap fingerprints --pr N --kinds FILE [--note TEXT] [--roadmap-entries [NAMES]] [--partial] [--yes]
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
@@ -760,8 +761,9 @@ def signs_cmd(args) -> int:
 
 def fingerprints_cmd(args) -> int:
     """The fingerprint-change record of roadmap pull requests (`fprecords`): the check's report of one
-    (`--pr`), one line a pull request (`--prs`), or the record built from a kinds file (`--kinds`), shown
-    with its diff, and with `--yes` committed and pushed to the pull request's branch. Exit 0 when nothing
+    (`--pr`), one line a pull request (`--prs`), a kinds file to fill (`--template`), or the record built
+    from a kinds file (`--kinds`), shown with its diff, and with `--yes` committed and pushed to the pull
+    request's branch. Exit 0 when nothing
     is unclassified and there is no problem, 1 otherwise, 2 on a usage or infrastructure failure."""
     from . import fprecords
 
@@ -774,6 +776,9 @@ def fingerprints_cmd(args) -> int:
         numbers = [int(x) for x in args.prs.split(",") if x.strip()] if args.prs else [args.pr]
     except ValueError:
         return usage(f"--prs takes pull request numbers separated by commas, not {args.prs!r}")
+    if args.template and (args.prs or args.kinds or args.json or args.yes or args.note or args.roadmap_entries
+                          or args.partial):
+        return usage("--template FILE takes one pull request (--pr N) and nothing else")
     if not args.kinds and (args.yes or args.note or args.roadmap_entries or args.partial):
         return usage("--yes, --note, --roadmap-entries and --partial go with --kinds FILE")
     if args.kinds and (args.prs or args.json):
@@ -788,6 +793,8 @@ def fingerprints_cmd(args) -> int:
     write = args.yes and not args.dry_run
     ctx = _bot_context(args, cfg, not write)
     try:
+        if args.template:
+            return fprecords.write_template(ctx, args.pr, Path(args.template), out=lambda line: print(line, flush=True))
         if args.prs:
             return fprecords.sweep(ctx, numbers, as_json=args.json, out=lambda line: print(line, flush=True))
         if args.kinds:
@@ -1641,10 +1648,14 @@ def parser() -> argparse.ArgumentParser:
     fp.add_argument("--prs", default="", metavar="N,M,...", help="several pull requests: one line of counts each")
     fp.add_argument("--json", action="store_true")
     fp.add_argument("--kinds", default="", metavar="FILE",
-                    help="TOML of [[section]] key/kind/note (optionally from_fp/to_fp/fp_rule: one change of the key) "
-                         "and [[roadmap]] roadmap/kind/note entries, a person's or a classifying agent's: the record "
-                         "built from it, the kinds of the present record carried where the check bears them out, "
-                         "printed with its diff (written only with --yes)")
+                    help="TOML of [[section]] key/from_fp/to_fp/kind/note entries (one change each) and [[roadmap]] "
+                         "roadmap/sections/digest/kind/note entries (the set the check prints that digest for), "
+                         "optionally head = SHA, a person's or a classifying agent's: the record built from it, the "
+                         "kinds of the present record carried where the check bears them out, printed with its diff "
+                         "(written only with --yes)")
+    fp.add_argument("--template", default="", metavar="FILE",
+                    help="with --pr: write a kinds file to the new FILE, one [[section]] entry with an empty kind for "
+                         "each change nothing classifies, and each roadmap's [[roadmap]] entry commented out")
     fp.add_argument("--note", default="", help="with --kinds: the note of a supplied kind whose entry has none")
     fp.add_argument("--roadmap-entries", nargs="?", const="*", default="", metavar="NAMES",
                     help="with --kinds: one [[roadmap]] entry for each roadmap named (comma list; bare: every roadmap) "
