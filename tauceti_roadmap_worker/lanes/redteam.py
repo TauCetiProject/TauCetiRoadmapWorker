@@ -16,6 +16,7 @@ job's report, so the fix lane reads one report per pass as before.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from .. import additions, board, gates, gitops, prompts, prreviews, sectiontags
@@ -257,10 +258,11 @@ class RedTeamLane(Lane):
                       "or a statable headline theorem it lacks, "
                       "locators the sample did not cover) as well as mathematical defects.")
         if self.board_pr(job):
-            outside = f"git -C {ws.workdir} diff --stat origin/main...HEAD"
+            outside = f"git -C {shlex.quote(str(ws.workdir))} diff --stat origin/main...HEAD"
         else:
-            outside = (f"git -C {ws.workdir} diff --stat origin/{ctx.cfg.project.branch}...HEAD -- . "
-                       f"':!{ctx.cfg.roadmap.active_dir}/{job.name}'")
+            outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat "
+                       f"{shlex.quote(f'origin/{ctx.cfg.project.branch}...HEAD')} -- . "
+                       f"{shlex.quote(f':!{ctx.cfg.roadmap.active_dir}/{job.name}')}")
         return {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "PASS": f"{j.pass_} ({ctx.agent})",
                 "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "FOLDER": str(ws.extra.get("folder", ""))}
 

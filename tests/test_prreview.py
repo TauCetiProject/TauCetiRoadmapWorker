@@ -6,6 +6,8 @@ head. The final approval stays a human's."""
 import dataclasses
 import json
 import re
+import shlex
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -5594,6 +5596,36 @@ def test_the_operator_files_the_rounds_of_a_listed_pull_request():
     assert fake.created == [] and out == ["#617: rounds filed by the operator (prreview.operator_prs)"]
     _out, fake = sync(ContentGH([node(617, H1)]), operator_prs=[9])
     assert created(fake) == [("PRREVIEW-Foo~1", "Foo")]
+
+
+def test_a_folder_below_a_directory_not_named_like_a_roadmap_is_no_roadmap_folder():
+    """2026-12-20 review: only the last component of a nested folder was held to `NAME_RE`, so a pull request
+    could put a directory name of its choosing into job names, briefs and the command line of the reviewer's
+    outside check."""
+    hostile = "a';touch INJECTED;echo '/Bar"
+    entry = {"files": [{"path": f"TauCetiRoadmap/{hostile}/README.md", "change": "added"},
+                       {"path": f"TauCetiRoadmap/{hostile}/Suggested.lean", "change": "added"},
+                       {"path": "TauCetiRoadmap/references/Inner/README.md", "change": "added"},
+                       {"path": "TauCetiRoadmap/Foo/README.md", "change": "modified"}]}
+    assert intake.review_folders(entry, "TauCetiRoadmap", "Completed", {"Foo"}) == {"Foo": "modified"}
+
+
+def test_the_outside_check_is_one_command_whatever_the_folders_are_named(dry_ctx, tmp_path):  # noqa: F811
+    """A job may still name a folder with characters a shell reads (one filed before folders were held to
+    `NAME_RE` in every component): each word of the command the reviewer runs is quoted."""
+    hostile = "a';touch INJECTED;echo '/Qux"
+    job = new_job("PRREVIEW-Bar~1", inputs={"pr": 905, "head": "abc1234" + "0" * 33, "owner": "carol", "name": "Bar",
+                                             "folder": "Bar", "roadmaps": ["Bar", hostile]})
+    job.number = 7
+    lane = lane_for(job)
+    ws = lane.prepare(job, dry_ctx)
+    values = {**lane.common_values(job, dry_ctx, ws), **lane.values(job, dry_ctx, ws)}
+    words = shlex.split(values["OUTSIDE_CHECK"])
+    assert f":!TauCetiRoadmap/{hostile}" in words and words[:2] == ["git", "-C"] and ";" not in words
+    cwd = tmp_path / "agent"
+    cwd.mkdir()
+    subprocess.run(["bash", "-c", values["OUTSIDE_CHECK"]], cwd=cwd, capture_output=True, text=True)
+    assert list(cwd.iterdir()) == []                 # run as the brief gives it, in a shell: nothing else ran
 
 
 def test_a_parent_roadmap_keeps_its_own_readme_under_review():
