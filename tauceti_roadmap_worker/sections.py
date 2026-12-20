@@ -148,6 +148,20 @@ def check_tree(root: Path, name: str, readme: str, base: str = "", checker: str 
     return run(root, name, base=rev, new=new)
 
 
+def unlink_above(tree: Path, relative: str) -> None:
+    """Remove the first symbolic link among the components of `relative` below `tree`, the last one
+    included, without following it. A tree under check chooses what its paths are: one that tracks
+    `.github` as a link to a directory elsewhere would have a removal of `.github/scripts` delete that
+    directory's `scripts`, and a write there land outside the tree. With the link gone, what the path
+    names is the tree's own, or nothing."""
+    path = Path(tree)
+    for part in Path(relative).parts:
+        path = path / part
+        if path.is_symlink():
+            path.unlink()
+            return
+
+
 def trusted_tree(root: Path, name: str, readme: str, base: str, checker: str) -> SectionCheck:
     """`check_tree` with the scripts of `checker` (above)."""
     scripts = SCRIPT.rsplit("/", 1)[0]
@@ -164,6 +178,7 @@ def trusted_tree(root: Path, name: str, readme: str, base: str, checker: str) ->
         try:
             _must(Path(tmp), "clone", "-q", "--shared", "--no-checkout", str(Path(root).resolve()), str(tree))
             _must(tree, "checkout", "-q", "--detach", head)
+            unlink_above(tree, scripts)
             shutil.rmtree(tree / scripts, ignore_errors=True)
             _must(tree, "checkout", "-q", trusted, "--", scripts)
         except (GitFailed, OSError, subprocess.SubprocessError) as exc:
