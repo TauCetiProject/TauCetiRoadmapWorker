@@ -13,7 +13,7 @@
     tauceti-roadmap gate <worktree> <Name> [--base origin/main] [--json] [--out FILE]
     tauceti-roadmap gate --depcheck <README.md> --name <Name> [--order FILE] [--movable]
     tauceti-roadmap gate --candidate <folder | README.md> --only <Name> [--order FILE]
-    tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
+    tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF] [--pending REV]...
     tauceti-roadmap signs <README.md> [--names FILE] [--own NAME]   citations of other roadmaps the reader drops
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
@@ -650,7 +650,7 @@ def gate(args) -> int:
         if not args.name:
             raise SystemExit("gate --sections needs --name")
         check = sections.check_readme(Path(args.sections), args.name, Path(args.content or "."),
-                                      cfg.roadmap.active_dir, base=args.base)
+                                      cfg.roadmap.active_dir, base=args.base, pending=tuple(args.pending))
         for line in sections.report_lines(check):
             print(line)
         return 0 if check.ok else 1
@@ -1565,6 +1565,10 @@ def parser() -> argparse.ArgumentParser:
                    help="only the content repository's section check of this README: in place when it lies in a "
                         "content worktree that has the script (against the merge base with --base), else written "
                         "over a throwaway clone of the --content checkout and checked against its head")
+    g.add_argument("--pending", action="append", default=[], metavar="REV",
+                   help="with --sections: the head commit of an open pull request the description declares as a "
+                        "supplier, already in the checkout's repository (repeatable); a citation only it resolves is "
+                        "PENDING, not UNRESOLVED, when the content repository's script takes the option")
     g.add_argument("--name", "--only", dest="name", default="")
     g.add_argument("--order", default="", help="merge-order file (default: the configured one)")
     g.add_argument("--content", default="", metavar="PATH",

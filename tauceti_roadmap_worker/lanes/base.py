@@ -18,6 +18,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -445,6 +446,74 @@ def open_cycle_inputs(ctx: Context, ws: Workspace) -> dict:
         return {}
     pr = ws.extra.get("pr")
     return {"open_readmes": texts, "pull_request": pr if isinstance(pr, int) else 0}
+
+
+PENDING_SUPPLIERS = 20     # the most declared supplier pull requests whose heads one section check reads
+PENDING_FETCH_TIMEOUT = 120    # seconds, for the fetch of one supplier's head
+
+
+def open_suppliers(numbers: list[int], pulls: dict[int, dict | None]) -> list[int]:
+    """Of the pull requests `numbers` a description declares, those still open, as GitHub gave them
+    (`pulls`: number -> the pull request, None when it could not be read), at most `PENDING_SUPPLIERS`.
+    A merged one is on main (and in the head once that is brought up to date), one closed without
+    merging is no basis for a citation, and one not read is left out."""
+    keep = [n for n in numbers if isinstance(n, int) and n > 0 and (pulls.get(n) or {}).get("state") == "open"
+            and not (pulls.get(n) or {}).get("merged")]
+    return keep[:PENDING_SUPPLIERS]
+
+
+def fetch_supplier_heads(root: Path, numbers: list[int], remote: str = "origin") -> dict[int, str]:
+    """The head commit of each pull request of `numbers`, fetched from `remote` into `root`'s repository
+    (`refs/remotes/pull/<N>`, as the intake keeps them) as data: nothing is checked out or run from it.
+    A number that is not a positive integer, or whose head does not fetch, is left out."""
+    out: dict[int, str] = {}
+    for n in numbers:
+        if not str(n).isdigit() or int(n) <= 0:
+            continue
+        ref = f"refs/remotes/pull/{int(n)}"
+        try:
+            gitops.git(root, "fetch", "-q", "--no-tags", remote, f"+refs/pull/{int(n)}/head:{ref}",
+                       timeout=PENDING_FETCH_TIMEOUT)
+            sha = gitops.git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}").strip()
+        except (gitops.GitError, OSError, subprocess.SubprocessError):
+            continue
+        if re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            out[int(n)] = sha
+    return out
+
+
+def pending_suppliers(ctx: Context, ws: Workspace) -> tuple[str, ...]:
+    """The heads of the open pull requests that the description of the pull request the job works on
+    (`ws.extra["pr"]`) declares in its `<!-- depends-on -->` block (`overlaps.declared_suppliers`,
+    `open_suppliers`), fetched into the worktree's repository (`fetch_supplier_heads`): what the section
+    check reads a citation of a roadmap only they have in (`GateOptions.sections_pending`). Read once a
+    round (`ws.extra["sections_pending"]`), so that every check of the round and the record that keeps
+    its result name the same heads. None without a pull request, in a dry run, with the section check
+    off, or when GitHub or git cannot be read (the check then runs without them, as before)."""
+    if "sections_pending" in ws.extra:
+        return ws.extra["sections_pending"]
+    pr, repo, heads = ws.extra.get("pr"), ctx.cfg.repositories.content, {}
+    if (isinstance(pr, int) and pr > 0 and ctx.gh is not None and not ctx.dry_run
+            and ctx.cfg.gates.require_section_check and ws.workdir != ws.board):
+        try:
+            body = ws.extra.get("pr_body")
+            if body is None:
+                body = (ctx.gh.api(f"repos/{repo}/pulls/{pr}") or {}).get("body") or ""
+            numbers = overlaps.declared_suppliers(body, own=pr)
+            pulls: dict[int, dict | None] = {}
+            for n in numbers[:PENDING_SUPPLIERS * 2]:
+                try:
+                    pulls[n] = ctx.gh.api(f"repos/{repo}/pulls/{n}") or {}
+                except GHError:
+                    pulls[n] = None
+            heads = fetch_supplier_heads(ws.workdir, open_suppliers(numbers, pulls))
+        except Exception as exc:  # noqa: BLE001 - an input of the check: its failure must never fail the round
+            print(f"{ws.job_dir.name}: declared suppliers not read for the section check "
+                  f"({type(exc).__name__}: {str(exc)[:160]})")
+            heads = {}
+    ws.extra["sections_pending_prs"] = {n: sha for n, sha in heads.items()}
+    ws.extra["sections_pending"] = tuple(heads[n] for n in sorted(heads))
+    return ws.extra["sections_pending"]
 
 
 def order_path(cfg: Config, ws_board: Path, ws_content: Path) -> Path:
@@ -1302,7 +1371,8 @@ class Lane:
     def sectioncheck_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The content repository's section check an agent runs on the README it works on: in place in
         a pull request's worktree (against the branch it merges into), else over the content checkout
-        (`sections.check_readme`); the sentence saying it is unavailable when that checkout has no script,
+        (`sections.check_readme`), with the heads of the open suppliers the pull request declares
+        (`pending_suppliers`); the sentence saying it is unavailable when that checkout has no script,
         or that it is off with `[gates] require_section_check = false` (the gates do not run it then)."""
         if not ctx.cfg.gates.require_section_check:
             return sections.OFF
@@ -1310,8 +1380,10 @@ class Lane:
         in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
         if not sections.available(ws.workdir if in_tree else ws.content):
             return sections.UNAVAILABLE
+        pending = pending_suppliers(ctx, ws) if in_tree else ()
         return ctx.cli("gate", "--sections", str(readme), "--name", job.name, "--content", str(ws.content),
-                       *(("--base", pr_base(ctx, ws)) if in_tree else ()))
+                       *(("--base", pr_base(ctx, ws)) if in_tree else ()),
+                       *(arg for rev in pending for arg in ("--pending", rev)))
 
     def fetch_command(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The command line an agent runs to fetch a source through the service."""
@@ -2424,10 +2496,21 @@ def declared_gaps(pkg: Path) -> str:
     return gaps_listing(plan if isinstance(plan, dict) else {})
 
 
+UNRESOLVED_REPAIR = ("an UNRESOLVED citation is repaired by citing what exists or by declaring the open pull "
+                     "request that has the roadmap, never by rewording, dropping or restating the citation")
+
+
 def repair_line(problem: str) -> str:
     """A problem as a repair brief lists it: a section check that did not run to the end (`section-check`)
-    with its rule, which says that nothing in the roadmap is to be changed for it."""
-    return f"{problem} ({gates.GATE_RULES['section-check']})" if problem.startswith("section-check=") else problem
+    with its rule, which says that nothing in the roadmap is to be changed for it; an UNRESOLVED line of
+    the section check with the rule that a citation is not reworded or dropped to clear it (2026-12: two
+    repairs on TauCetiRoadmap rewrote citations of roadmaps in open pull requests until the check no
+    longer saw them, and the supplier edges were lost)."""
+    if problem.startswith("section-check="):
+        return f"{problem} ({gates.GATE_RULES['section-check']})"
+    if problem.startswith("section-needs=") and "UNRESOLVED:" in problem:
+        return f"{problem} ({UNRESOLVED_REPAIR})"
+    return problem
 
 
 def repair_brief(brief: str, problems: list[str]) -> str:

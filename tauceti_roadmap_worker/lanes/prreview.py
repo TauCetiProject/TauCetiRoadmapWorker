@@ -110,6 +110,7 @@ from .base import (
     open_roadmap_prs,
     owe,
     owes,
+    pending_suppliers,
     port_marker,
     ported_by_worker,
     pr_answerers,
@@ -1563,11 +1564,12 @@ def merged_prose(base: str, ours: str, theirs: str) -> str | None:
 
 
 def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "contract", *,
-              section_check: bool) -> None:
-    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`)
-    and the `[roadmap] supplier_gaps` mode it was made in (`config.stamp`)."""
+              section_check: bool, pending: tuple[str, ...] = ()) -> None:
+    """Keep `result` at `head`, with whether its gate ran the section check (`GateOptions.section_check`),
+    the heads of the declared open suppliers that check read (`GateOptions.sections_pending`) and the
+    `[roadmap] supplier_gaps` mode it was made in (`config.stamp`)."""
     data = {"head": head, "name": result.name, "counts": result.counts, "notes": result.notes,
-            "section_check": section_check,
+            "section_check": section_check, "sections_pending": sorted(pending),
             "details": {k: [f"line {h.line}: {h.text}" if getattr(h, "line", 0) else str(getattr(h, "text", h))
                             for h in v] for k, v in result.details.items()}, **stamp(mode)}
     if result.additions:
@@ -1575,12 +1577,14 @@ def save_gate(path: Path, head: str, result: gates.GateResult, mode: str = "cont
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def load_gate(path: Path, head: str, mode: str = "contract",
-              section_check: bool = False) -> gates.GateResult | None:
+def load_gate(path: Path, head: str, mode: str = "contract", section_check: bool = False,
+              pending: tuple[str, ...] | None = None) -> gates.GateResult | None:
     """The gate result an earlier attempt of the job recorded at `head`, or None. With `section_check`,
     only a result whose gate ran the section check: one kept while `[gates] require_section_check` was
-    off, or in a record that does not say, is None. A record made by another version of the gate may
-    count checks the gate does not have (keys outside `gates.GATE_RULES`). When each such count is zero
+    off, or in a record that does not say, is None; with `pending` too (the heads of the declared open
+    suppliers now, `pending_suppliers`), only one whose section check read the same heads: a supplier
+    that moved, merged or was declared since may resolve a citation differently. A record made by
+    another version of the gate may count checks the gate does not have (keys outside `gates.GATE_RULES`). When each such count is zero
     and the record's `imports` count is zero too, those keys are dropped and the record is kept (its `ok`
     is that of the counts kept). It is set aside (None) when such a check failed, or when `imports`
     failed beside one (that count may be the other version's rule): the review's gate then runs again,
@@ -1594,6 +1598,8 @@ def load_gate(path: Path, head: str, mode: str = "contract",
     if not isinstance(data, dict) or data.get("head") != head or not isinstance(data.get("counts"), dict):
         return None
     if section_check and data.get("section_check") is not True:
+        return None
+    if section_check and pending is not None and sorted(data.get("sections_pending") or []) != sorted(pending):
         return None
     if stamped(data) != mode:
         return None
@@ -1903,13 +1909,14 @@ class PRReviewLane(Lane):
             return None
         head, record = ws.extra["head"], ws.job_dir / GATE_RECORD
         mode = self.gap_mode(job, ctx, ws)
-        result = load_gate(record, head, mode, section_check=ctx.cfg.gates.require_section_check)
+        result = load_gate(record, head, mode, section_check=ctx.cfg.gates.require_section_check,
+                           pending=pending_suppliers(ctx, ws))
         if result is None:
             opts = self.gate_options(job, ctx, ws)
             result = gates.run_gate(ws.workdir, job.name, opts, base=fetch_pr_base(ctx, ws),
                                     build_cmd=ctx.cfg.gates.build)
             if not result.counts.get("section-check"):
-                save_gate(record, head, result, mode, section_check=opts.section_check)
+                save_gate(record, head, result, mode, section_check=opts.section_check, pending=opts.sections_pending)
         unverified = section_check_unverified(ctx.cfg, result)
         if unverified:
             raise LaneError(scrub_paths(f"#{ws.extra['pr']} at {head[:7]}: {unverified}", ctx.state, Path.home())[:400])
@@ -1933,6 +1940,10 @@ class PRReviewLane(Lane):
         # The head is the pull request's: the section check runs the project branch's script and modules on its
         # data, never what the head proposes under `.github/scripts/` (which would run before the reviewer).
         opts.section_checker = f"origin/{cfg.project.branch}"
+        # The open pull requests its description declares as suppliers: a citation of a roadmap only they
+        # have is PENDING, so that no repair rewords or drops it to get past the check (2026-12: on
+        # TauCetiRoadmap #3776 and #7173, repairs turned such citations into prose and lost the edges).
+        opts.sections_pending = pending_suppliers(ctx, ws)
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
         active = re.escape(cfg.roadmap.active_dir)
         if opts.supplier_gaps == "add" and "ported" in ws.extra:
@@ -2451,16 +2462,20 @@ class PRReviewLane(Lane):
             self.run_repair(job, ctx, ws, report)
         new = repaired_head(ctx, job)
         # Before the push, the kept result answers to the gate as it now is: one kept while a required
-        # section check was off, or in the other `[roadmap] supplier_gaps` mode, is run again at the
-        # repaired head. Once pushed, it only words the reply (the push it checked is done), whatever
-        # it ran and in whichever mode.
+        # section check was off, or with other heads of the declared open suppliers, or in the other
+        # `[roadmap] supplier_gaps` mode, is run again at the repaired head. Once pushed, it only words
+        # the reply (the push it checked is done), whatever it ran and in whichever mode.
         record, pushing, mode = ws.job_dir / REPAIR_GATE, owes(ctx, job, CONTENT_PUSH), self.gap_mode(job, ctx, ws)
         other = "add" if mode == "contract" else "contract"
-        gate = load_gate(record, new, mode, section_check=ctx.cfg.gates.require_section_check and pushing)
+        required = ctx.cfg.gates.require_section_check and pushing
+        gate = load_gate(record, new, mode, section_check=required, pending=pending_suppliers(ctx, ws))
         if new and gate is None:
             elsewhere = load_gate(record, new, other)
             if not pushing:
                 gate = elsewhere
+            elif required and load_gate(record, new, mode, section_check=True) is not None:
+                gate = self.regate_repair(job, ctx, ws, new, "read other heads of the open suppliers its "
+                                                             "description declares")
             elif load_gate(record, new, mode) is not None:
                 gate = self.regate_repair(job, ctx, ws, new, "did not run the section check")
             elif elsewhere is not None:
@@ -2537,7 +2552,8 @@ class PRReviewLane(Lane):
     def regate_repair(self, job: Job, ctx: Context, ws: Workspace, new: str, why: str) -> gates.GateResult:
         """The gate run again on the repaired head `new`, as `review_gate` runs it again on the head
         reviewed: its kept result `why` (did not run the section check `[gates] require_section_check`
-        now requires, or was made in the other `[roadmap] supplier_gaps` mode). The repair is not pushed
+        now requires, read other heads of the declared open suppliers than `pending_suppliers` now gives,
+        or was made in the other `[roadmap] supplier_gaps` mode). The repair is not pushed
         (LaneError) unless the worktree is at `new` and the gate passes there, in the mode now in force,
         against the head the repair stands on."""
         wt = ws.workdir
@@ -2550,7 +2566,7 @@ class PRReviewLane(Lane):
         if problems:
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
         save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
-                  section_check=ctx.cfg.gates.require_section_check)
+                  section_check=ctx.cfg.gates.require_section_check, pending=pending_suppliers(ctx, ws))
         return gate
 
     def carry(self, job: Job, ctx: Context, ws: Workspace, head: str, new: str,
@@ -2599,7 +2615,7 @@ class PRReviewLane(Lane):
                             "its checks failed: " + "; ".join(problems[:3]))
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
         save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws),
-                  section_check=ctx.cfg.gates.require_section_check)
+                  section_check=ctx.cfg.gates.require_section_check, pending=pending_suppliers(ctx, ws))
         owe(ctx, job, ws, (), content={"sha": carried})
         entry = read_pending(ctx, job) or {}
         entry["repair"] = {**{k: v for k, v in kept_commit(entry, "repair").items() if k != "merged"},
@@ -2746,7 +2762,7 @@ class PRReviewLane(Lane):
             raise LaneError("its checks failed: " + "; ".join(problems[:3]))
         new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
         save_gate(ws.job_dir / REPAIR_GATE, new, gate, self.gap_mode(job, ctx, ws),
-                  section_check=ctx.cfg.gates.require_section_check)
+                  section_check=ctx.cfg.gates.require_section_check, pending=pending_suppliers(ctx, ws))
         if text or block:
             kept = {**(text or {}), "read": ws.extra.get("pr_prose", ""), "read_body": ws.extra.get("pr_body", ""),
                     **({"summary": block} if block else {})}

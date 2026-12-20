@@ -1232,6 +1232,20 @@ the gate again there, and pushes nothing if it fails. The briefs give the agents
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
 it off in every gate, and the briefs then say that it is off instead of giving the command.
 
+A pull request may cite roadmaps that exist only in other open pull requests, declared in its
+description's `<!-- depends-on -->` block. On a pull request's worktree (the PR-review lane's gates,
+the gate lane, the red-team fix) the worker reads that block once a round, keeps the numbered items
+whose pull request is still open (at most 20; a merged one is on main, one closed without merging is
+no basis), fetches each head as `refs/remotes/pull/<N>` into the worktree's repository as data
+(nothing from it is checked out or run), and passes each head as `--pending REV` to the script, and
+in the briefs' command. A citation only such a head resolves is a `PENDING:` line: listed, noted in
+the gate's result, never counted; a cycle through one is a `CYCLE:` line as any other. A script that
+does not name `--pending` in its text (a content repository without that option) is run without
+them, as before, and the gate's result and the command's output say how many declared suppliers were
+not considered. A kept gate result records the heads its section check read, and is not reused once
+a supplier moves, merges, or is newly declared. The briefs forbid rewording, dropping or restating a
+citation to get past the check: an undeclared supplier is declared, or the push stays blocked.
+
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
 roadmap pull request's branch (`roadmap/<parent>`), carries the parent's folder relative to main, so

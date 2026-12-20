@@ -23,8 +23,8 @@ from ..config import adds_to_suppliers, gap_mode
 from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED, Context, Lane, LaneError, LaneMoot,
                    Workspace, accepted_mode, board_reports, checkout_board_pr, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
-                   order_path, owe, owes, readme_sign_problems, repair_order_file, scan_problems, settle,
-                   sibling_checkouts, sibling_readmes, worktree_sign_problems)
+                   order_path, owe, owes, pending_suppliers, readme_sign_problems, repair_order_file, scan_problems,
+                   settle, sibling_checkouts, sibling_readmes, worktree_sign_problems)
 from .errata import pr_state
 from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
                       package_gate, package_scan)
@@ -437,6 +437,7 @@ class RedTeamFixLane(Lane):
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
+        opts.sections_pending = pending_suppliers(ctx, ws)
         result = gates.run_gate(ws.workdir, job.name, opts, base=f"origin/{ctx.cfg.project.branch}",
                                 build_cmd=ctx.cfg.gates.build)
         ws.extra["gate"] = result
