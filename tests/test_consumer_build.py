@@ -88,3 +88,18 @@ def test_gate_problems_pass_a_nested_folder_into_the_gate(tmp_path, monkeypatch)
     assert seen["folder"] == "RepresentationTheory/SemisimpleAlgebras"
     gate_lane.gate_problems(ctx, ws, "Foo", "Foo", gates.GateOptions())
     assert seen["folder"] == ""
+
+
+def test_a_file_whose_path_is_no_plain_module_name_is_no_consumer(tmp_path):
+    """2026-12-20 review: a consumer's module name is its path, dotted, and went unquoted into the build's
+    command line in the briefs: a pull request's file `x;touch INJECTED;y/Z.lean` that imports the roadmap's
+    module made the line run `touch` in the shell of the agent given it."""
+    root = _tree(tmp_path)
+    for hostile in ("x;touch INJECTED;y/Z.lean", "With Space/Suggested.lean", "A`b/Suggested.lean",
+                    "Fine/It's.lean"):
+        _lean(root, f"TauCetiRoadmap/{hostile}", "import Mathlib\nimport TauCetiRoadmap.LocalFields.Suggested\n")
+    assert gates.consumer_modules(root, "TauCetiRoadmap", "LocalFields") == [
+        "TauCetiRoadmap.ClassFieldTheory.Suggested", "TauCetiRoadmap.MassFormula.Suggested"]
+    assert set(gates.build_targets(root, "TauCetiRoadmap", "LocalFields").split()) == {
+        "TauCetiRoadmap.LocalFields.Suggested", "TauCetiRoadmap.ClassFieldTheory.Suggested",
+        "TauCetiRoadmap.MassFormula.Suggested"}

@@ -1524,11 +1524,17 @@ def roadmap_module(active_dir: str, folder: str) -> str:
     return f"{active_dir}.{folder.strip('/').replace('/', '.')}.Suggested"
 
 
+MODULE_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")       # one component of a plain Lean module name
+
+
 def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
     """The Lean modules under `active_dir` outside the roadmap folder that import one of its modules
     (`<active_dir>.<folder, dotted>` or a module below it): the roadmap's consumers in the tree. Their
     build is part of the roadmap's: a change that passes its own targeted build can still rename or
-    drop a declaration a sibling roadmap imports, and the main branch breaks on merge."""
+    drop a declaration a sibling roadmap imports, and the main branch breaks on merge. A file whose
+    path has a component that is no plain module name (`MODULE_PART`) is no consumer: a tree chooses
+    its paths, and a module's name goes into the command line of the build, which briefs give to
+    agents as text and the worker splits on white space."""
     prefix = re.escape(f"{active_dir}.{folder.strip('/').replace('/', '.')}")
     pattern = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?{prefix}(?:\.[\w«».]+)?\s*$", re.M)
     base, own = Path(root) / active_dir, Path(root) / active_dir / folder.strip("/")
@@ -1540,8 +1546,9 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if pattern.search(strip_lean_comments(text)):
-            out.append(".".join(path.relative_to(root).with_suffix("").parts))
+        parts = path.relative_to(root).with_suffix("").parts
+        if pattern.search(strip_lean_comments(text)) and all(MODULE_PART.fullmatch(part) for part in parts):
+            out.append(".".join(parts))
     return out
 
 

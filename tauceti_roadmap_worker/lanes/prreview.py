@@ -198,16 +198,28 @@ def other_families(job: Job) -> list[str]:
     return list(dict.fromkeys(g for f in other_folders(job) for g in family_folders(f) if g not in own))
 
 
-def folder_leans(folder: Path) -> list[Path]:
+PLAIN_NAME = re.compile(r"[A-Za-z0-9._-]+")       # a path component that a brief can name in a code span
+
+
+def plain_path(path: Path) -> bool:
+    """Whether every component of the relative path is plain (`PLAIN_NAME`): a brief lists files by name,
+    in its own text, and a name of a pull request's tree may hold a backtick, a line break or a sentence."""
+    return all(PLAIN_NAME.fullmatch(part) for part in path.parts)
+
+
+def folder_leans(folder: Path, plain: bool = True) -> list[Path]:
     """The roadmap's Lean files: Suggested.lean (listed whether or not it exists yet), then every other
-    `*.lean` under the folder outside a subfolder with a README.md of its own."""
+    `*.lean` under the folder outside a subfolder with a README.md of its own, those with a plain path
+    below the folder (`plain_path`), or with `plain` false those without one, which no brief names."""
     suggested = folder / "Suggested.lean"
 
     def own(path: Path) -> bool:
         return not any((folder / up / "README.md").is_file() for up in path.relative_to(folder).parents
                        if up != Path("."))
     extra = sorted(p for p in folder.rglob("*.lean") if p != suggested and own(p)) if folder.is_dir() else []
-    return [suggested, *extra]
+    if not plain:
+        return [p for p in extra if not plain_path(p.relative_to(folder))]
+    return [suggested, *(p for p in extra if plain_path(p.relative_to(folder)))]
 
 
 def prreview_verdict_problems(data, job: Job, adding: bool = False) -> list[str]:
@@ -1694,7 +1706,8 @@ class PRReviewLane(Lane):
                         base_ref=(data.get("base") or {}).get("ref") or cfg.project.branch,
                         answerers=sorted(pr_answerers(cfg, owner)), prs=prs,
                         siblings=sibling_checkouts(ctx, prs, skip=job.name), folder=folder,
-                        readme=folder / "README.md", lean=leans[0], leans=leans)
+                        readme=folder / "README.md", lean=leans[0], leans=leans,
+                        odd_leans=len(folder_leans(folder, plain=False)))
         base = fetch_pr_base(ctx, ws)
         change = base_change(wt, base, f"{cfg.roadmap.active_dir}/{board.prreview_folder(job)}")
         ws.extra["fixed_title"] = fixed_title_prefix(cfg, data.get("title") or "")
@@ -2016,6 +2029,11 @@ class PRReviewLane(Lane):
         files = "\n".join(f"- `{p}`" for p in [readme, *leans])
         files += ("\n\nThe Lean form rules below apply to each `.lean` file listed; the build is of "
                   f"`{leans[0].name}`'s module.")
+        odd = int(ws.extra.get("odd_leans") or 0)
+        if odd:
+            files += (f"\n\nThe folder holds {odd} more Lean file{'s' if odd != 1 else ''} whose name"
+                      f"{'s hold' if odd != 1 else ' holds'} characters other than letters, digits, `.`, `_` and "
+                      "`-`: not listed by name here. A file so named is a finding.")
         tagged_only, reviewed = tags_only_folders(job), reviewed_folders(job)
         if reviewed:
             files += ("\n\nThe pull request also adds or changes the roadmap folders "
