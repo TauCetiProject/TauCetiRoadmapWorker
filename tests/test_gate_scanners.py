@@ -878,7 +878,9 @@ def test_the_gate_reads_no_roadmap_file_through_a_link_and_only_a_regular_file(t
     assert r.details["missing-files"] == [w + REFUSED for w in want]
     assert nothing_quoted(r)
     plain = gates.run_gate(linked_tree(tmp_path / "plain")[0], "Toy", opts())          # the same tree, no link:
-    assert [k for k, v in plain.counts.items() if v] == ["git"]                       # (only: not a repository)
+    # (the two checks of the checkout around the tree depend on where the test's folder lies: in no
+    # repository the comparison with the base fails, inside one with an uncommitted change it is dirty)
+    assert [k for k, v in plain.counts.items() if v and k not in ("git", "dirty")] == []
 
 
 def test_the_gate_reads_the_topic_file_and_the_folders_other_files_through_no_link(tmp_path):
