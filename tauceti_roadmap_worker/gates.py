@@ -1248,6 +1248,12 @@ class GateOptions:
     # (`depgraph.open_cycles`), which neither the merge order nor `sibling_readmes` can show.
     open_readmes: list[tuple[str, str, str]] = field(default_factory=list)
     pull_request: int = 0
+    # Roadmap -> `sections.Supplier` for every roadmap an open pull request adds (`overlaps.added_suppliers`),
+    # and the completed directory: the section check reads a citation of one of them against its README at
+    # that pull request's head (`sections.with_suppliers`) instead of finding no roadmap of that name. Like
+    # `open_readmes`, only with the dependency check on, which looks for the cycles through those pull requests.
+    open_suppliers: dict[str, sections.Supplier] = field(default_factory=dict)
+    completed_dir: str = "Completed"
     # The content repository's section check (`sections`), and the ref of the branch the roadmap is built
     # on when that is not the gate's `base` (a repair diffs against the head it repaired).
     section_check: bool = True
@@ -1275,9 +1281,11 @@ class GateOptions:
 
     @classmethod
     def from_config(cls, cfg, order=None, siblings=None, dropped=None, tauceti=None, merged=None,
-                    open_readmes=None, pull_request: int = 0, mathlib=None) -> "GateOptions":
+                    open_readmes=None, pull_request: int = 0, mathlib=None, open_suppliers=None) -> "GateOptions":
         g = cfg.gates
         return cls(content_repo=cfg.repositories.content, active_dir=cfg.roadmap.active_dir,
+                   completed_dir=cfg.roadmap.completed_dir,
+                   open_suppliers=dict(open_suppliers or {}) if g.require_depcheck else {},
                    max_lean_lines=g.max_lean_lines,
                    forbidden_patterns=list(g.forbidden_patterns), dropped_names=list(dropped or []),
                    outside_folder_allow=list(g.outside_folder_allow), order=order if g.require_depcheck else None,
@@ -1411,7 +1419,8 @@ GATE_RULES = {
                      "moving the part that stands on the later section into a new section at the end of the layer "
                      "where it can first be done; a published section number is never reused or renumbered), no "
                      "UNRESOLVED citation (cite a section by the id its heading carries, name the other roadmap "
-                     "before its `Layer N`, resolve a choice of route to one), no HELD need (the line says what "
+                     "before its `Layer N`, resolve a choice of route to one; a roadmap that only an open pull "
+                     "request adds is read as that pull request's head has it), no HELD need (the line says what "
                      "holds it); a roadmap new to main also has a `*Needs:*` line in every section (NO-NEEDS) and "
                      "its substantial layers divided into numbered sections (UNSECTIONED); every sentence of a "
                      "`*Needs:*` paragraph is read as a need, so forward pointers, consumer notes, negations and "
@@ -1689,7 +1698,8 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
     r.add("source-material", material)
     if opts.section_check:
         record_section_check(r, sections.check_tree(root, name, f"{folder}/README.md", opts.sections_base or base,
-                                                    checker=opts.section_checker))
+                                                    checker=opts.section_checker, suppliers=opts.open_suppliers,
+                                                    dirs=(opts.active_dir, opts.completed_dir)))
     if build_cmd:
         modules = build_targets(root, opts.active_dir, opts.folder or name)
         for supplier in suppliers:          # an addition to a supplier's Lean builds it and its importers too
@@ -1702,7 +1712,9 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
 
 def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     """The section check in a gate's result: its blocking lines under `section-needs`, its failure
-    under `section-check`, and a note when there was no check to run or a line that does not block."""
+    under `section-check`, and a note when there was no check to run or a line that does not block, and
+    one naming the roadmaps of open pull requests it read citations against (each with its pull request
+    and head) and one naming those it left out, with why (`sections.supplier_notes`)."""
     if not check.ran:
         r.notes.append(f"section check skipped: {check.unavailable or sections.UNAVAILABLE}")
         return
@@ -1711,6 +1723,8 @@ def record_section_check(r: GateResult, check: sections.SectionCheck) -> None:
     if check.other:
         r.notes.append(f"section check, not blocking for a roadmap on main: {len(check.other)} line(s), "
                        + "; ".join(check.other[:5]))
+    # (the roadmaps of open pull requests the check read its citations against, and those it left out)
+    r.notes += [note.replace("sections: ", "section check: ", 1) for note in sections.supplier_notes(check)]
 
 
 def base_readme(root: Path, commit: str, folder: str, active_dir: str) -> str | None:

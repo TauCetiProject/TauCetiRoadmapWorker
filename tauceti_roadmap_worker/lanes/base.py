@@ -38,6 +38,7 @@ from .. import (
     overlaps,
     librarymain,
     libsearch,
+    mergeorder,
     needs as needs_lines,
     prompts,
     prreviews,
@@ -425,12 +426,15 @@ OPEN_CYCLE_INDEX_AGE = 600      # seconds: the oldest index of open pull request
 def open_cycle_inputs(ctx: Context, ws: Workspace) -> dict:
     """`GateOptions.from_config` keywords for the gate's check of supplier cycles through other open pull
     requests: the READMEs on main and at the head of every open roadmap pull request, from the host's
-    index and mirror, and the pull request the job works on. The gate runs at the end of a round that
-    may have taken an hour, and a cycle reported from a head that has since been repaired would have
-    this roadmap drop a citation for nothing: an index older than `OPEN_CYCLE_INDEX_AGE` is rebuilt
-    first (one listing, shared by the host's workers). Best effort: on a host with no index yet, or
-    when the mirror cannot be read, the gate runs without that check; a refresh that fails leaves the
-    last index in use."""
+    index and mirror, and the pull request the job works on; and, for the section check, every roadmap
+    an open pull request other than that one adds (`overlaps.added_suppliers`), read apart: when those
+    cannot be read the cycle check stands, and when the cycle inputs cannot, neither is made. The gate
+    runs at the end of a round that may have taken an hour, and a cycle reported from a head that has
+    since been repaired would have this roadmap drop a citation for nothing: an index older than
+    `OPEN_CYCLE_INDEX_AGE` is rebuilt first (one listing, shared by the host's workers). Best effort:
+    on a host with no index yet, or when the mirror cannot be read, the gate runs without that check,
+    and a citation of a roadmap only an open pull request adds is unresolved in the section check; a
+    refresh that fails leaves the last index in use."""
     if not ctx.cfg.gates.require_depcheck:
         return {}
     try:
@@ -447,7 +451,31 @@ def open_cycle_inputs(ctx: Context, ws: Workspace) -> dict:
               f"({type(exc).__name__}: {str(exc)[:160]})")
         return {}
     pr = ws.extra.get("pr")
-    return {"open_readmes": texts, "pull_request": pr if isinstance(pr, int) else 0}
+    pr = pr if isinstance(pr, int) else 0
+    try:
+        # (the job's own pull request is no supplier: its folders are in the tree checked, as its head has them)
+        added = overlaps.added_suppliers(ctx.state, index, skip=pr, ours=pool_adders(ctx, ws, index)) if index else {}
+    except Exception as exc:  # noqa: BLE001 - as above, and the cycle check stands without it
+        print(f"{ws.job_dir.name}: citations of roadmaps of open pull requests not read for the section check "
+              f"({type(exc).__name__}: {str(exc)[:160]})")
+        added = {}
+    return {"open_readmes": texts, "open_suppliers": added, "pull_request": pr}
+
+
+def pool_logins(cfg: Config, operator: str = "") -> set[str]:
+    """The project's operators (`[board] operators`, else the running login) and the pool (`[roadmap] pool`),
+    lower case: the logins whose pull requests are the pool's own (`mergeorder.pool_adders`)."""
+    return {x.lower() for x in [*(cfg.board.operators or [operator]), *cfg.roadmap.pool] if x}
+
+
+def pool_adders(ctx: Context, ws: Workspace, index: dict) -> dict[str, int]:
+    """Roadmap -> the pool's own open pull request that adds it (`mergeorder.pool_adders`), from the open
+    roadmap pull requests the round read (else the host's last listing, `prs.json`), the index, the
+    merge order and the operator's dropped list."""
+    order = load_order(order_path(ctx.cfg, ws.board, ws.content)) if getattr(ws, "board", None) else []
+    return mergeorder.pool_adders(ws.extra.get("prs") or cached_prs(ctx.state), index,
+                                  pool_logins(ctx.cfg, getattr(ctx, "operator", "")), order,
+                                  mergeorder.dropped_numbers(ctx.state))
 
 
 def order_path(cfg: Config, ws_board: Path, ws_content: Path) -> Path:
@@ -1404,7 +1432,9 @@ class Lane:
         in_tree = ws.workdir != ws.board and readme.is_relative_to(ws.workdir)
         if not sections.available(ws.workdir if in_tree else ws.content):
             return sections.UNAVAILABLE
+        pr = ws.extra.get("pr")           # (its own pull request is no supplier of the README it works on)
         return ctx.cli("gate", "--sections", str(readme), "--name", job.name, "--content", str(ws.content),
+                       *(("--pr", str(pr)) if in_tree and isinstance(pr, int) and pr else ()),
                        *(("--base", pr_base(ctx, ws)) if in_tree else ()))
 
     def fetch_command(self, job: Job, ctx: Context, ws: Workspace) -> str:

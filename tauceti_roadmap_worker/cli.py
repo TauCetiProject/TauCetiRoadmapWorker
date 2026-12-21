@@ -59,6 +59,7 @@ from . import (
     filers,
     gates,
     gitops,
+    mergeorder,
     openroadmaps,
     overlaps,
     paths,
@@ -649,20 +650,39 @@ def depcheck_lines(name: str, readme: str, siblings: dict[str, str], order: list
 def gate(args) -> int:
     from .lanes.base import dropped_names, sibling_readmes
     cfg = _load(args)
+    # The open pull requests' READMEs, from the host's index and mirror as they stand (no GitHub read):
+    # none when the host has no index, and then no cycle through them is looked for, and a citation of a
+    # roadmap one of them adds is not read against its head but unresolved.
+    index = openroadmaps.load(cfg.state_dir()) if cfg.gates.require_depcheck else {}
+
+    def suppliers(order) -> dict:
+        """The roadmaps open pull requests other than `--pr` add (`overlaps.added_suppliers`), one the
+        pool's own pull request adds at that one (`mergeorder.pool_adders`, from the host's last listing
+        and `order`, the merge order), for the section check; none when the mirror cannot be read."""
+        from .lanes.base import cached_prs, pool_logins
+        if not index:
+            return {}
+        try:
+            state = cfg.state_dir()
+            ours = mergeorder.pool_adders(cached_prs(state), index, pool_logins(cfg), order,
+                                          mergeorder.dropped_numbers(state))
+            return overlaps.added_suppliers(state, index, skip=args.pr, ours=ours)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return {}
     if args.sections:
         if not args.name:
             raise SystemExit("gate --sections needs --name")
         check = sections.check_readme(Path(args.sections), args.name, Path(args.content or "."),
-                                      cfg.roadmap.active_dir, base=args.base)
+                                      cfg.roadmap.active_dir, base=args.base,
+                                      # (the merge order only when given: this command reads nothing from GitHub)
+                                      suppliers=suppliers(_order_for_gate(cfg, args.order) if args.order else []),
+                                      completed_dir=cfg.roadmap.completed_dir)
         for line in sections.report_lines(check):
             print(line)
         return 0 if check.ok else 1
     siblings = sibling_readmes(cfg.state_dir(), cfg.roadmap.active_dir)
     order = _order_for_gate(cfg, args.order)
-    # The open pull requests' READMEs, from the host's index and mirror as they stand (no GitHub read):
-    # none when the host has no index, and the check for cycles through them is then not made.
     try:
-        index = openroadmaps.load(cfg.state_dir()) if cfg.gates.require_depcheck else {}
         open_readmes = overlaps.readmes(cfg.state_dir(), index) if index else []
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         open_readmes = []
@@ -689,7 +709,8 @@ def gate(args) -> int:
     merged = gates.merged_roadmaps(Path(args.content or args.worktree), cfg.roadmap.active_dir,
                                    cfg.roadmap.completed_dir, cfg.project.branch)
     opts = gates.GateOptions.from_config(cfg, order=order, siblings=siblings, dropped=dropped_names(cfg), merged=merged,
-                                         open_readmes=open_readmes, pull_request=args.pr)
+                                         open_readmes=open_readmes, pull_request=args.pr,
+                                         open_suppliers=suppliers(order))
     opts.folder = args.folder
     if args.supplier_gaps:
         opts.supplier_gaps = args.supplier_gaps
@@ -1629,7 +1650,8 @@ def parser() -> argparse.ArgumentParser:
                         "(never upward suppliers); default: the worktree itself, none with --depcheck/--candidate")
     g.add_argument("--pr", type=int, default=0,
                    help="the open pull request that carries the roadmap, for the cycles through other open pull "
-                        "requests (default: the only open one that carries it, else none)")
+                        "requests (default: the only open one that carries it, else none); the section check "
+                        "never reads a roadmap at its head")
 
     sg = sub.add_parser("signs", help="the citations of other roadmaps on a README's *Needs:* lines and in its "
                                       "Dependencies paragraphs that the content repository's reader drops, each with "

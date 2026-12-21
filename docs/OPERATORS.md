@@ -1244,6 +1244,38 @@ the gate again there, and pushes nothing if it fails. The briefs give the agents
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
 it off in every gate, and the briefs then say that it is off instead of giving the command.
 
+The script resolves a cited roadmap among the READMEs of the tree it runs in, where a roadmap that
+only an open pull request adds is a name no roadmap has. With the dependency check on, every gate
+(and the agents' `gate --sections`, from the host's index as it stands) knows each roadmap an open
+pull request adds, at the head of the pull request the merge order records as adding it: the pool's
+own pull request when one adds it (the port's, by its marker, draft or not, else one an operator or a
+pool member opened that adds a roadmap of the merge order), never another author's folder of the same
+name in its place; otherwise a ready one before a draft, then the lowest number, never one listed in
+`dropped-external.txt`; and never the pull request of the roadmap checked (`overlaps.added_suppliers`,
+`mergeorder.pool_adders`; the README is named in the host's mirror and read as a blob only when
+needed). The check runs first as it always did. Only when it prints `<Name> …: no roadmap has that
+name` for such a roadmap does it run again, with the READMEs of exactly those roadmaps written as
+plain files into a throwaway clone (for a check that runs in place, a clone of the working tree as it
+is, uncommitted changes included), never into a checkout; a roadmap the README does not cite, or
+names only in passing, never enters the tree checked. A citation of such a roadmap is then checked
+against the README that head proposes, section by section: a section the head does not have stays
+`UNRESOLVED`, and so does a name that neither the tree nor an open pull request has; a cycle through
+one of its sections is a `CYCLE`, and a cycle between whole pull requests is the dependency check's
+line above. The gate's notes, which the review's agent reads, name each roadmap read this way with
+its pull request and head, and each one left out with why, in fixed words that carry no output of
+the script and no path. A roadmap is left out, and its citations stay `UNRESOLVED`, when its README
+is over 4 MB (`sections.MAX_SUPPLIER_BYTES`: "its README is larger than the bound"), beyond the
+first 32 cited (`sections.MAX_SUPPLIERS`: "over the bound on suppliers", each named), when its README
+cannot be read, when the tree has a roadmap of that name in another case, and when the check does
+not complete with it ("the checker stopped on its README", "the checker did not finish in time").
+That path is bounded to three runs besides the first, so at most four times the check's five
+minutes: one with all the suppliers; then one without those the script's error names, or, when it
+names none, one with each half of them, the half that completes alone being read. When the last run
+fails too the first run stands. Such a supplier never fails the section check of the roadmap that
+cites it. The dependency itself is the README's citation, from which the "Merge order" paragraph of
+the port's pull request and the dependency labels are computed, as for any supplier not on main. On
+a host with no index, or with the dependency check off, such a citation is `UNRESOLVED` as before.
+
 **The fingerprint-change record.** The content repository fingerprints every unit of a roadmap (a
 section, a layer, an item an id resolves to: a hash of the text that defines what it requires). A pull
 request that changes the fingerprint of a unit main has adds one file of its own,
@@ -1595,6 +1627,15 @@ the copy.** `tests/test_citereader.py` compares the two when the environment var
 `TAUCETI_ROADMAP_READER` names the reader's file in a content checkout, and is skipped otherwise:
 
     TAUCETI_ROADMAP_READER=~/TauCetiRoadmap/.github/scripts/gen_umbrella.py .venv/bin/python -m pytest tests/test_citereader.py
+
+The section check's tests that run the content repository's own scripts (`tests/test_section_check.py`,
+the `real` fixture: a cited roadmap of an open pull request, a source's lemma on a needs line, a name in
+words, a cycle through a supplier, a supplier the script stops on) run when the environment variable
+`TAUCETI_ROADMAP_SCRIPTS` names the `.github/scripts` directory of a content checkout, and are skipped
+otherwise. They copy the directory into a temporary repository and run the copy there; the directory
+named is only read, so it is as trusted as whoever sets the variable:
+
+    TAUCETI_ROADMAP_SCRIPTS=~/TauCetiRoadmap/.github/scripts .venv/bin/python -m pytest tests/test_section_check.py
 
 Every copied constant must have the reader's value, and every copied function the reader's code
 (docstrings and comments aside); a difference names what to mirror. One input of the reader comes from

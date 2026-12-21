@@ -3,9 +3,11 @@ briefs run it: a fake script committed to a local content repository prints what
 
 import json
 import os
+import shutil
 import subprocess
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -464,3 +466,477 @@ def test_a_head_that_links_the_scripts_directory_elsewhere_has_nothing_removed_o
     [call] = fake.calls()
     assert call["later"].endswith("One more line.\n")
     assert git(wt, "status", "--short", "--ignored") == ""       # and the head's worktree is as it was
+
+
+# --- a citation of a roadmap that only an open pull request adds ---------------------------------------
+
+# A checker that resolves as the content repository's does, in miniature: each `Name §id` on a `*Needs:*` line
+# of the roadmap asked about is a roadmap of the tree (a folder of that name with a README.md under
+# `TauCetiRoadmap/` or `Completed/`, at any depth) whose README has the heading `### id `. It stops with an
+# `error:` line naming a README that holds `STOP HERE` (as the real one stops on an id it cannot make a slug of),
+# with this host's absolute paths over two lines on one that holds `STOP LOUDLY`, outlives any bound on one that
+# holds `SLOW HERE`, and logs the roadmaps it found and their texts.
+RESOLVING_SCRIPT = textwrap.dedent("""\
+    import json, os, re, sys, time
+    name = sys.argv[sys.argv.index("--roadmap") + 1]
+    found = {}
+    for top in ("TauCetiRoadmap", "Completed"):
+        for folder, _dirs, files in os.walk(top):
+            if "README.md" in files and folder != top:
+                found.setdefault(os.path.basename(folder), os.path.join(folder, "README.md"))
+    texts = {n: open(p, encoding="utf-8").read() for n, p in found.items()}
+    with open(os.environ["RESOLVING_LOG"], "a") as log:
+        log.write(json.dumps({"cwd": os.getcwd(), "argv": sys.argv[1:], "texts": texts}) + "\\n")
+    for n, text in sorted(texts.items()):
+        if "STOP HERE" in text:
+            print(f"error: {found[n]}:3: the item's name is not a valid slug", file=sys.stderr)
+            sys.exit(1)
+        if "STOP LOUDLY" in text:
+            print(f"error: {os.path.abspath(found[n])}: the name is not a valid slug\\nTraceback: {os.getcwd()}",
+                  file=sys.stderr)
+            sys.exit(1)
+        if "SLOW HERE" in text:
+            time.sleep(60)
+    out = []
+    for no, line in enumerate(texts[name].splitlines(), 1):
+        if line.startswith("*Needs:*"):
+            for cited, ident in re.findall(r"([A-Z][A-Za-z0-9]+) §([0-9.]*[0-9])", line):
+                why = ("no roadmap has that name" if cited not in texts else
+                       "not in the README" if f"### {ident} " not in texts[cited] else "")
+                if why:
+                    out.append(f"UNRESOLVED: {found[name]}:{no}: {cited} §{ident}: {why}")
+    print("\\n".join(out))
+    sys.exit(1 if out else 0)
+    """)
+
+SPECTRAL = "# Roadmap: spectral points\n\n## Layer 1: prices\n\n### 1.1 Prices\n\nDefine prices. *Needs:* Later §1.1.\n"
+STACKED = "# Roadmap: spectral points, as a stacked branch carries it\n\n## Layer 1: prices\n\n### 1.2 Other\n"
+
+
+def supplier(text: str, pr: int = 12, head: str = "a" * 40, others=()) -> sections.Supplier:
+    """A roadmap of an open pull request whose README is `text` (its blob named after the text)."""
+    return sections.Supplier(pr, head, f"blob-{abs(hash(text))}", len(text.encode("utf-8")), lambda: text,
+                             tuple(others))
+
+
+def unread(size: int = 10) -> sections.Supplier:
+    """A supplier whose README the check must not read."""
+    def read():
+        raise AssertionError("read")
+    return sections.Supplier(13, "b" * 40, "blob-unread", size, read)
+
+
+def needing(*cited: str) -> str:
+    """A README of one section whose `*Needs:*` line cites `cited`."""
+    return "# Roadmap: rank tests\n\n## Layer 1: ranks\n\n### 1.1 Ranks\n\n*Needs:* " + "; ".join(cited) + ".\n"
+
+
+@pytest.fixture
+def resolving(tmp_path, monkeypatch):
+    """A content repository whose main holds the roadmap Later and `RESOLVING_SCRIPT`, and a clone of it at
+    main; `resolving.calls()` lists the checker's runs."""
+    log = tmp_path / "resolving.jsonl"
+    monkeypatch.setenv("RESOLVING_LOG", str(log))
+    origin, seed, wt = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "wt"
+    subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    roadmap(seed, "Later")
+    (seed / sections.SCRIPT).parent.mkdir(parents=True)
+    (seed / sections.SCRIPT).write_text(RESOLVING_SCRIPT)
+    git(seed, "add", "-A")
+    git(seed, "commit", "-q", "-m", "main")
+    git(seed, "push", "-q", str(origin), "HEAD:refs/heads/main")
+    subprocess.run(["git", "clone", "-q", str(origin), str(wt)], check=True, capture_output=True)
+    resolving.wt = wt
+    resolving.calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    return resolving
+
+
+def test_a_package_citing_a_roadmap_an_open_pull_request_adds_is_checked_against_that_head(resolving):
+    wt, suppliers = resolving.wt, {"Spectral": supplier(SPECTRAL, others=(15,))}
+    readme = needing("Spectral §1.1", "Later §1.1")
+    # Without the open pull requests the supplier is a name no roadmap has, as before.
+    alone = sections.check_overlay(wt, "Ranks", readme, "TauCetiRoadmap")
+    assert alone.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Spectral §1.1: no roadmap has that name"]
+    check = sections.check_overlay(wt, "Ranks", readme, "TauCetiRoadmap", suppliers, "Completed")
+    assert check.ran and check.ok and check.new and check.left_out == []
+    assert check.suppliers == [f"Spectral (#12 at {'a' * 7}; also added by #15)"]
+    first, second = resolving.calls()[-2:]                    # once as before, then with the supplier it names
+    assert "Spectral" not in first["texts"] and second["texts"]["Spectral"] == SPECTRAL
+    # A section the supplier's head does not have, and a roadmap that exists nowhere, still block.
+    check = sections.check_overlay(wt, "Ranks", needing("Spectral §1.9", "Nowhere §1.1"), "TauCetiRoadmap",
+                                   suppliers, "Completed")
+    assert check.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Spectral §1.9: not in the README",
+                              "UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Nowhere §1.1: no roadmap has that name"]
+    assert git(wt, "status", "--short", "--ignored") == "" and git(wt, "log", "--format=%s") == "main\n"
+
+
+def test_only_a_roadmap_the_check_found_no_roadmap_of_is_read(resolving):
+    """A supplier enters the tree checked only when the check, run without it, printed its exact name as one no
+    roadmap has: one the README names in passing (`Lemma 3.2`), one written like a roadmap of the tree in another
+    case, the roadmap checked itself, and a name that is no path component never do, and are never read."""
+    wt = resolving.wt
+    suppliers = {"Spectral": supplier(SPECTRAL), "Lemma": unread(), "Ranks": unread(), "LATER": unread(),
+                 "Unrelated": unread()}
+    text = needing("Spectral §1.1", "Later §1.1") + "It uses Lemma 3.2 of the source and the later results.\n"
+    check = sections.check_overlay(wt, "Ranks", text, "TauCetiRoadmap", suppliers, "Completed")
+    assert check.ok and check.left_out == [] and [s.split(" ")[0] for s in check.suppliers] == ["Spectral"]
+    assert sorted(resolving.calls()[-1]["texts"]) == ["Later", "Ranks", "Spectral"]
+    count = len(resolving.calls())
+    nothing = sections.check_overlay(wt, "Ranks", needing("Later §1.1"), "TauCetiRoadmap", suppliers, "Completed")
+    assert nothing.ok and nothing.suppliers == [] and len(resolving.calls()) == count + 1      # no second run
+    assert sections.missing_names(sections.SectionCheck(ran=True, findings=[
+        "UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Spectral §1.1: no roadmap has that name",
+        "UNRESOLVED: TauCetiRoadmap/Ranks/README.md:8: Spectral Layer 2: no roadmap has that name",
+        "UNRESOLVED: TauCetiRoadmap/Ranks/README.md:9: Later §1.9: not in the README",
+        "CYCLE: Ranks §1.1 -> Ranks §1.1 (no roadmap has that name)"])) == ["Spectral"]
+
+
+def test_a_tree_that_has_the_supplier_keeps_its_own_copy_and_no_odd_name_is_written(resolving):
+    """A branch stacked on the pull request that adds the supplier carries the supplier's folder (here nested
+    in a family): the tree's copy is the one checked, never a second; a name the tree has in another case, and a
+    name that is no plain path component, are never written anywhere."""
+    wt = resolving.wt
+    folder = wt / "TauCetiRoadmap" / "Family" / "Spectral"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text(STACKED)
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "stacked")
+    head = git(wt, "rev-parse", "HEAD").strip()
+    dirs = ("TauCetiRoadmap", "Completed")
+    assert sections.roadmaps_at_head(wt, dirs) == {"Later", "Spectral"}
+    parent = wt.parent / "copies"
+    parent.mkdir()
+    tree = sections.shared_clone(wt, head, parent / "copy")
+    odd = {"Spectral": SPECTRAL, "SPECTRAL": "# x\n", "Later": "# x\n", "../Evil": "# x\n", "a/b": "# x\n",
+           "/abs": "# x\n", ".github": "# x\n", "Name\n": "# x\n", "lower": "# x\n", "": "# x\n"}
+    assert sections.add_readmes(tree, odd, dirs) == []
+    assert git(tree, "status", "--short", "--ignored") == "" and git(tree, "rev-parse", "HEAD").strip() == head
+    assert sorted(p.name for p in parent.iterdir()) == ["copy"] and not (wt.parent / "Evil").exists()
+    check = sections.check_overlay(wt, "Ranks", needing("Spectral §1.2"), "TauCetiRoadmap",
+                                   {"Spectral": supplier(SPECTRAL)}, "Completed")
+    assert check.ok and check.suppliers == [] and resolving.calls()[-1]["texts"]["Spectral"] == STACKED
+
+
+def test_a_head_under_review_reads_its_open_suppliers_with_the_trusted_checker(resolving):
+    wt = resolving.wt
+    roadmap(wt, "Ranks", needing("Spectral §1.1"))
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "Ranks")
+    head = git(wt, "rev-parse", "HEAD").strip()
+    options = opts(section_checker="origin/main", sections_base="origin/main")
+    r = gates.run_gate(wt, "Ranks", options, base="origin/main")
+    assert r.counts["section-needs"] == 1 and "Spectral §1.1: no roadmap has that name" in r.details["section-needs"][0]
+    options.open_suppliers = {"Spectral": supplier(SPECTRAL)}
+    r = gates.run_gate(wt, "Ranks", options, base="origin/main")
+    assert r.counts["section-needs"] == 0 and r.counts["section-check"] == 0
+    assert (f"section check: citations of roadmaps not on main read against the head of the open pull request that "
+            f"adds each: Spectral (#12 at {'a' * 7})") in r.notes                     # what the review's agent reads
+    call, base = resolving.calls()[-1], git(wt, "merge-base", "origin/main", "HEAD").strip()
+    assert call["cwd"] != str(wt) and call["argv"][:2] == ["--base", base]
+    assert git(wt, "rev-parse", "HEAD").strip() == head and git(wt, "status", "--short", "--ignored") == ""
+
+
+def test_a_head_that_links_the_suppliers_folder_elsewhere_has_nothing_written_there(resolving, tmp_path):
+    """A pull request's head chooses its paths: one that tracks `TauCetiRoadmap/Spectral` as a link to a
+    directory outside the checkout has the link removed in the throwaway copy, never followed."""
+    wt = resolving.wt
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("kept\n")
+    roadmap(wt, "Ranks", needing("Spectral §1.1"))
+    os.symlink(outside, wt / "TauCetiRoadmap" / "Spectral")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "Ranks, and a link")
+    check = sections.check_tree(wt, "Ranks", "TauCetiRoadmap/Ranks/README.md", "origin/main", checker="origin/main",
+                                suppliers={"Spectral": supplier(SPECTRAL)}, dirs=("TauCetiRoadmap", "Completed"))
+    assert check.ok and resolving.calls()[-1]["texts"]["Spectral"] == SPECTRAL
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+    assert (wt / "TauCetiRoadmap" / "Spectral").is_symlink() and git(wt, "status", "--short", "--ignored") == ""
+
+
+def test_links_in_a_tree_where_a_supplier_goes_are_removed_in_the_copy_never_followed(resolving, tmp_path):
+    """An untracked link where the supplier's folder goes (the snapshot of a working tree carries it as a link),
+    and a head whose active directory is a link: nothing is written where either points, and the worktree keeps
+    its link; a check that cannot run with the supplier keeps its first result."""
+    wt = resolving.wt
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("kept\n")
+    roadmap(wt, "Ranks", needing("Spectral §1.1"))                         # untracked, as an agent leaves it
+    os.symlink(outside, wt / "TauCetiRoadmap" / "Spectral")
+    r = gates.run_gate(wt, "Ranks", opts(open_suppliers={"Spectral": supplier(SPECTRAL)}), base="origin/main")
+    assert r.counts["section-needs"] == 0 and resolving.calls()[-1]["texts"]["Spectral"] == SPECTRAL
+    assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
+    assert (wt / "TauCetiRoadmap" / "Spectral").is_symlink()
+    (wt / "TauCetiRoadmap" / "Spectral").unlink()
+    # a head whose active directory is a link to a copy of it kept elsewhere
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "Ranks")
+    shutil.copytree(wt / "TauCetiRoadmap", outside / "TauCetiRoadmap")
+    git(wt, "rm", "-r", "-q", "--", "TauCetiRoadmap")
+    os.symlink(outside / "TauCetiRoadmap", wt / "TauCetiRoadmap")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "the active directory is a link")
+    before = sorted(str(p.relative_to(outside)) for p in outside.rglob("*"))
+    check = sections.check_tree(wt, "Ranks", "TauCetiRoadmap/Ranks/README.md", "origin/main", checker="origin/main",
+                                suppliers={"Spectral": supplier(SPECTRAL)}, dirs=("TauCetiRoadmap", "Completed"))
+    assert sorted(str(p.relative_to(outside)) for p in outside.rglob("*")) == before
+    assert not check.failure and check.suppliers == [] and len(check.left_out) == 1
+    assert check.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Spectral §1.1: no roadmap has that name"]
+
+
+def test_the_worktree_check_reads_what_the_agent_has_not_committed(resolving):
+    """The port's agent runs the gate before it commits: the check runs in place as before, and when it names a
+    supplier, again in a throwaway copy of the working tree as it is (the new folder untracked, a change not
+    staged); the worktree, its index and its branch stay as they were."""
+    wt = resolving.wt
+    roadmap(wt, "Ranks", needing("Spectral §1.1"))                         # untracked
+    (wt / "TauCetiRoadmap" / "Later" / "README.md").write_text(CLEAN_README + "\nA change not staged.\n")
+
+    def state():
+        return git(wt, "rev-parse", "HEAD"), git(wt, "status", "--short", "--ignored"), git(wt, "ls-files", "-s")
+    before, suppliers = state(), {"Spectral": supplier(SPECTRAL)}
+    r = gates.run_gate(wt, "Ranks", opts(open_suppliers=suppliers), base="origin/main")
+    assert r.counts["section-needs"] == 0 and r.counts["dirty"] == 2
+    first, second = resolving.calls()[-2:]
+    assert first["cwd"] == str(wt) and second["cwd"] != str(wt)
+    assert second["texts"]["Later"].endswith("A change not staged.\n") and second["texts"]["Spectral"] == SPECTRAL
+    assert state() == before
+    roadmap(wt, "Ranks", needing("Later §1.1"))                            # nothing to read: in place only
+    count = len(resolving.calls())
+    assert gates.run_gate(wt, "Ranks", opts(open_suppliers=suppliers), base="origin/main").counts["section-needs"] == 0
+    assert len(resolving.calls()) == count + 1 and resolving.calls()[-1]["cwd"] == str(wt)
+
+
+REASONS = {sections.TOO_LARGE, sections.TOO_MANY, sections.UNREADABLE, sections.OTHER_CASE, sections.STOPPED,
+           sections.SLOW, sections.NO_RUN}
+
+
+def reasons(check: sections.SectionCheck) -> dict[str, str]:
+    """Roadmap -> why it was left out, read back from the check's notes."""
+    return {line.split(" ", 1)[0]: line.rsplit("): ", 1)[1] for line in check.left_out}
+
+
+def test_a_supplier_the_checker_stops_on_is_left_out_and_the_check_stands(resolving):
+    """A supplier's README the script stops on (its error names the README) is left out, the check runs again
+    with the others, and only its citations stay unresolved; with it alone, the first run stands. Two runs
+    besides the first at most."""
+    wt = resolving.wt
+    bad = supplier("# Roadmap: bad\n\nSTOP HERE\n\n### 1.1 Prices\n", pr=21)
+    suppliers = {"Spectral": supplier(SPECTRAL), "Broken": bad}
+    count = len(resolving.calls())
+    check = sections.check_overlay(wt, "Ranks", needing("Spectral §1.1", "Broken §1.1"), "TauCetiRoadmap",
+                                   suppliers, "Completed")
+    assert check.ran and not check.failure and len(resolving.calls()) == count + 3
+    assert check.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Broken §1.1: no roadmap has that name"]
+    assert check.suppliers == [f"Spectral (#12 at {'a' * 7})"]
+    assert check.left_out == [f"Broken (#21 at {'a' * 7}): the checker stopped on its README"]
+    count = len(resolving.calls())
+    alone = sections.check_overlay(wt, "Ranks", needing("Broken §1.1"), "TauCetiRoadmap", {"Broken": bad}, "Completed")
+    assert alone.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Broken §1.1: no roadmap has that name"]
+    assert not alone.failure and alone.suppliers == [] and reasons(alone) == {"Broken": sections.STOPPED}
+    assert len(resolving.calls()) == count + 2
+    # In a gate the left-out supplier is a note, and the check no failure.
+    roadmap(wt, "Ranks", needing("Spectral §1.1", "Broken §1.1"))
+    r = gates.run_gate(wt, "Ranks", opts(open_suppliers=suppliers), base="origin/main")
+    assert r.counts["section-check"] == 0 and r.counts["section-needs"] == 1
+    assert ("section check: roadmaps of open pull requests left out, their citations unresolved: "
+            f"Broken (#21 at {'a' * 7}): the checker stopped on its README") in r.notes
+
+
+def test_a_failure_that_names_no_readme_costs_three_runs_at_most(resolving, monkeypatch):
+    """A failure that names no README (a timeout) is put down to the half of the suppliers with which a check
+    does not complete either; the other half is read. Besides the first run: one with all of them and one
+    with each half, whatever their number; when neither half completes, none is read."""
+    monkeypatch.setattr(sections, "TIMEOUT", 2)
+    heavy = supplier("# Roadmap: heavy\n\nSLOW HERE\n", pr=22)
+    suppliers = {"Spectral": supplier(SPECTRAL), "Heavy": heavy}
+    count = len(resolving.calls())
+    check = sections.check_overlay(resolving.wt, "Ranks", needing("Spectral §1.1", "Heavy §1.1"), "TauCetiRoadmap",
+                                   suppliers, "Completed")
+    assert not check.failure and check.suppliers == [f"Spectral (#12 at {'a' * 7})"]
+    assert check.findings == ["UNRESOLVED: TauCetiRoadmap/Ranks/README.md:7: Heavy §1.1: no roadmap has that name"]
+    assert reasons(check) == {"Heavy": sections.SLOW} and len(resolving.calls()) == count + 4
+    # Six suppliers, two of them slow, one in each half: four runs in all, and none read.
+    names = [f"Spectral{c}" for c in "ABCDEF"]
+    many = {n: supplier(SPECTRAL) for n in names} | {"SpectralA": heavy, "SpectralF": heavy}
+    count = len(resolving.calls())
+    check = sections.check_overlay(resolving.wt, "Ranks", needing(*(f"{n} §1.1" for n in names)), "TauCetiRoadmap",
+                                   many, "Completed")
+    assert not check.failure and check.suppliers == [] and len(check.findings) == 6
+    assert reasons(check) == dict.fromkeys(names, sections.SLOW) and len(resolving.calls()) == count + 4
+
+
+def test_the_bound_on_suppliers_names_each_one_left_out(resolving, monkeypatch):
+    assert sections.MAX_SUPPLIERS == 32 and sections.MAX_SUPPLIER_BYTES == 4_000_000
+    monkeypatch.setattr(sections, "MAX_SUPPLIERS", 2)
+    names = ["SpectralA", "SpectralB", "SpectralC", "SpectralD"]
+    check = sections.check_overlay(resolving.wt, "Ranks", needing(*(f"{n} §1.1" for n in names)), "TauCetiRoadmap",
+                                   {n: supplier(SPECTRAL) for n in names}, "Completed")
+    assert [s.split(" ")[0] for s in check.suppliers] == ["SpectralA", "SpectralB"]
+    assert reasons(check) == {"SpectralC": sections.TOO_MANY, "SpectralD": sections.TOO_MANY}
+    [note] = [line for line in sections.report_lines(check) if "left out" in line]
+    assert "SpectralC (#12" in note and "SpectralD (#12" in note
+
+
+def test_a_supplier_too_large_or_unreadable_is_left_out_unread(resolving):
+    def failing():
+        raise OSError("the mirror is gone")
+    suppliers = {"Huge": unread(sections.MAX_SUPPLIER_BYTES + 1), "Spectral": supplier(SPECTRAL),
+                 "Lost": sections.Supplier(14, "c" * 40, "blob-lost", 10, failing)}
+    readme = needing("Huge §1.1", "Lost §1.1", "Spectral §1.1")
+    check = sections.check_overlay(resolving.wt, "Ranks", readme, "TauCetiRoadmap", suppliers, "Completed")
+    assert not check.failure and [s.split(" ")[0] for s in check.suppliers] == ["Spectral"]
+    assert [line.split(": no roadmap")[0].rsplit(": ", 1)[1] for line in check.findings] == ["Huge §1.1", "Lost §1.1"]
+    assert reasons(check) == {"Huge": sections.TOO_LARGE, "Lost": sections.UNREADABLE}
+
+
+def test_the_notes_carry_no_output_of_the_script_no_path_and_one_line_each(resolving, tmp_path):
+    """The notes are published (the review's gate document, an agent's report): a script error that prints this
+    host's paths over two lines, a read error naming a path, and a head that is no commit id reach them only as
+    the fixed words and the label."""
+    wt = resolving.wt
+    host = str(tmp_path)
+
+    def failing():
+        raise OSError(f"{host}/state/open-roadmaps/mirror.git: no such blob\nsecond line")
+    suppliers = {"Loud": supplier("# Roadmap: loud\n\nSTOP LOUDLY\n", pr=23),
+                 "Lost": sections.Supplier(14, f"{host}\nx", "blob-lost", 10, failing),
+                 "Spectral": supplier(SPECTRAL)}
+    roadmap(wt, "Ranks", needing("Loud §1.1", "Lost §1.1", "Spectral §1.1"))
+    r = gates.run_gate(wt, "Ranks", opts(open_suppliers=suppliers), base="origin/main")
+    check = sections.check_overlay(wt, "Ranks", needing("Loud §1.1", "Lost §1.1", "Spectral §1.1"), "TauCetiRoadmap",
+                                   suppliers, "Completed")
+    assert reasons(check) == {"Loud": sections.STOPPED, "Lost": sections.UNREADABLE}
+    assert "Lost (#14): its README could not be read" in check.left_out            # (the head is no commit id)
+    published = [*r.notes, *sections.report_lines(check), *check.left_out, *check.suppliers]
+    assert published and all("\n" not in line and host not in line and "Traceback" not in line for line in published)
+    assert set(reasons(check).values()) <= REASONS
+
+
+def test_the_package_gate_takes_the_open_suppliers_and_checks_again_when_one_moves(resolving, tmp_path, monkeypatch):
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    context, ws, pkg = package_workspace(tmp_path, resolving.wt, needing("Spectral §1.1"))
+    suppliers = {"Spectral": supplier(SPECTRAL), "Unrelated": unread()}
+    monkeypatch.setattr(lane_package, "open_cycle_inputs", lambda *_: {"open_suppliers": suppliers})
+    problems, result = lane_package.package_gate(context, ws, "Toy", pkg)
+    assert result.counts["section-needs"] == 0 and not any(p.startswith("section-needs") for p in problems)
+    assert len(resolving.calls()) == 2                                # as before, then with the supplier
+    lane_package.package_gate(context, ws, "Toy", pkg)
+    assert len(resolving.calls()) == 2                                # the same texts: the same check
+    suppliers["Spectral"] = supplier(STACKED)                         # its head moved, and lost §1.1
+    problems, result = lane_package.package_gate(context, ws, "Toy", pkg)
+    assert result.counts["section-needs"] == 1 and len(resolving.calls()) == 4
+    assert "Spectral §1.1: not in the README" in result.details["section-needs"][0]
+
+
+def test_open_suppliers_come_with_the_dependency_check():
+    cfg = example_config()
+    given = {"Spectral": supplier(SPECTRAL)}
+    assert GateOptions.from_config(cfg, open_suppliers=given).open_suppliers == given
+    assert GateOptions.from_config(cfg).completed_dir == cfg.roadmap.completed_dir
+    cfg.gates.require_depcheck = False                 # no cycle through open pull requests is looked for
+    assert GateOptions.from_config(cfg, open_suppliers=given).open_suppliers == {}
+
+
+def test_the_agents_command_reads_the_open_suppliers_of_the_hosts_index(resolving, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("TAUCETI_PROJECT_STATE", str(tmp_path / "state"))
+    elsewhere = tmp_path / "README.md"                                 # a board package's README
+    elsewhere.write_text(needing("Spectral §1.1"))
+    args = ["--conf", EXAMPLE, "gate", "--sections", str(elsewhere), "--name", "Ranks", "--content", str(resolving.wt)]
+    assert cli.main(args) == 1 and "no roadmap has that name" in capsys.readouterr().out      # no index on the host
+    asked = []
+    monkeypatch.setattr(cli.openroadmaps, "load", lambda state: {"prs": [{"pr": 5}]})
+    monkeypatch.setattr(cli.overlaps, "added_suppliers",
+                        lambda state, index, skip=0, ours=None: asked.append(skip) or {"Spectral": supplier(SPECTRAL)})
+    assert cli.main([*args, "--pr", "7"]) == 0 and asked == [7]               # its own pull request is no supplier
+    out = capsys.readouterr().out.splitlines()
+    assert out[-2] == ("sections: citations of roadmaps not on main read against the head of the open pull request "
+                       f"that adds each: Spectral (#12 at {'a' * 7})") and out[-1].startswith("sections: 0 finding(s)")
+    # the dependency check alone reads no supplier
+    order = tmp_path / "order.txt"
+    order.write_text("Later\nRanks\n")
+    cli.main(["--conf", EXAMPLE, "gate", "--depcheck", str(elsewhere), "--name", "Ranks", "--order", str(order)])
+    assert asked == [7]
+
+
+# --- the content repository's own checker, when this host has a copy of its scripts ---------------------
+
+SCRIPTS = os.environ.get("TAUCETI_ROADMAP_SCRIPTS", "")
+PDE = "# Roadmap: PDE\n\n## Layer 1: basics\n\n### 1.1 Heat\n\n*Needs:* Mathlib.\n"
+FIELD = "# Roadmap: class field theory\n\n## Layer 1: local\n\n### 1.1 Local\n\n*Needs:* Mathlib.\n"
+OPEN = "# Roadmap: spectral zz\n\n## Layer 1: prices\n\n### 1.1 Prices\n\n*Needs:* PDE §1.1.\n"
+# A section id the real script cannot make a slug of: it stops on the README that defines it.
+NO_SLUG = ("# Roadmap: spectral zz\n\n## Layer 1: prices\n\n### 1.1 Prices\n\n*Needs:* §1.lock.\n\n"
+           "### 1.lock Thing\n\n*Needs:* PDE §1.1.\n")
+
+
+@pytest.fixture
+def real(tmp_path):
+    """A content repository whose main holds the roadmaps PDE and ClassFieldTheory and a copy of the content
+    repository's scripts from `TAUCETI_ROADMAP_SCRIPTS` (its `.github/scripts` directory), and a clone of it."""
+    if not SCRIPTS or not (Path(SCRIPTS) / "check_sections.py").is_file():
+        pytest.skip("TAUCETI_ROADMAP_SCRIPTS does not name the content repository's .github/scripts")
+    origin, seed, wt = tmp_path / "origin.git", tmp_path / "seed", tmp_path / "wt"
+    subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+    shutil.copytree(SCRIPTS, seed / sections.SCRIPTS, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for name, text in (("PDE", PDE), ("ClassFieldTheory", FIELD)):
+        (seed / "TauCetiRoadmap" / name).mkdir(parents=True)
+        (seed / "TauCetiRoadmap" / name / "README.md").write_text(text)
+    git(seed, "add", "-A")
+    git(seed, "commit", "-q", "-m", "main")
+    git(seed, "push", "-q", str(origin), "HEAD:refs/heads/main")
+    subprocess.run(["git", "clone", "-q", str(origin), str(wt)], check=True, capture_output=True)
+    return wt
+
+
+def real_check(wt, text: str, suppliers: dict, review: bool = False) -> sections.SectionCheck:
+    """`text` as the README of the new roadmap RankTestsZz, checked over the clone `wt` as a package is, or, with
+    `review`, committed on a branch and checked as a head under review (with main's scripts)."""
+    if not review:
+        return sections.check_overlay(wt, "RankTestsZz", text, "TauCetiRoadmap", suppliers, "Completed")
+    (wt / "TauCetiRoadmap" / "RankTestsZz").mkdir(parents=True, exist_ok=True)
+    (wt / "TauCetiRoadmap" / "RankTestsZz" / "README.md").write_text(text)
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "RankTestsZz")
+    return sections.check_tree(wt, "RankTestsZz", "TauCetiRoadmap/RankTestsZz/README.md", "origin/main",
+                               checker="origin/main", suppliers=suppliers, dirs=("TauCetiRoadmap", "Completed"))
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_the_real_checker_reads_a_cited_supplier_and_nothing_else(real, review):
+    rm = "TauCetiRoadmap/RankTestsZz/README.md:7"
+    suppliers = {"SpectralZz": supplier(OPEN), "Lemma": supplier("# Lemma\n\n### 3.2 Anything\n"),
+                 "Classfieldtheory": supplier("# Field\n\n### 99.9 Anything\n")}
+    # A supplier cited resolves; a section it lacks and a name nobody has stay unresolved.
+    assert real_check(real, needing("PDE §1.1", "SpectralZz §1.1"), suppliers, review).ok
+    check = real_check(real, needing("SpectralZz §1.9", "MissingRoadmapXyz §1.1"), suppliers, review)
+    assert check.findings == [f"UNRESOLVED: {rm}: MissingRoadmapXyz §1.1: no roadmap has that name",
+                              f"UNRESOLVED: {rm}: SpectralZz §1.9: not in the README"]
+    # A source's lemma named on a needs line is no citation, whatever folder an open pull request adds.
+    check = real_check(real, needing("PDE §1.1", "Lemma 3.2 of the source"), suppliers, review)
+    assert check.ok and check.suppliers == []
+    # A real defect stays, whatever a folder of a similar name an open pull request adds.
+    check = real_check(real, needing("Class field theory §99.9"), suppliers, review)
+    assert check.findings == [f"UNRESOLVED: {rm}: ClassFieldTheory §99.9: not in the README"]
+    assert check.suppliers == []
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_the_real_checker_finds_a_cycle_through_a_supplier(real, review):
+    back = "# Roadmap: spectral zz\n\n## Layer 1: prices\n\n### 1.1 Prices\n\n*Needs:* RankTestsZz §1.1.\n"
+    check = real_check(real, needing("SpectralZz §1.1"), {"SpectralZz": supplier(back)}, review)
+    assert [line.split(" (")[0] for line in check.findings] == [
+        "CYCLE: SpectralZz.1.1 -> RankTestsZz.1.1 -> SpectralZz.1.1"]
+    assert not check.failure and len(check.suppliers) == 1
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_the_real_checker_stopping_on_a_supplier_leaves_it_out(real, review):
+    check = real_check(real, needing("PDE §1.1", "SpectralZz §1.1"), {"SpectralZz": supplier(NO_SLUG)}, review)
+    assert check.ran and not check.failure
+    assert check.findings == [("UNRESOLVED: TauCetiRoadmap/RankTestsZz/README.md:7: SpectralZz §1.1: no roadmap has "
+                               "that name")]
+    assert check.left_out == [f"SpectralZz (#12 at {'a' * 7}): {sections.STOPPED}"]        # (no output of the script)

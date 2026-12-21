@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import depgraph
-from .gh import GHError, pr_writer
+from .gh import GHError, not_found, pr_writer
 
 
 def _order(ctx) -> list[str]:
@@ -82,6 +82,29 @@ def _numbers(path: Path) -> set[int]:
         return set()
 
 
+def dropped_numbers(state: Path) -> set[int]:
+    """The pull requests that never count as another author's dependency (`dropped-external.txt`): the
+    citing roadmap localises what it needs instead."""
+    return _numbers(state / "dropped-external.txt")
+
+
+def pool_adders(prs: list[dict], index: dict, logins: set[str], order, dropped: set[int]) -> dict[str, int]:
+    """Roadmap -> the pool's own open pull request that adds it, as the merge order's chain takes it
+    (`facts`): the port lane's pull request whose marker names it (`prs`, `lanes.base.open_roadmap_prs`),
+    draft or not, a later one of the same name winning as there; else, as `survey` takes its members, a
+    pull request of the index (`openroadmaps`) that one of `logins` (lower case) opened, that `dropped`
+    does not list, and that adds a roadmap `order` lists, the lowest number first. The section check
+    reads such a roadmap at that pull request's head and nowhere else (`overlaps.added_suppliers`)."""
+    out = {str(p["name"]).rsplit("/", 1)[-1]: int(p["pr"]) for p in prs if p.get("name") and p.get("pr")}
+    listed = set(order or ())
+    for p in sorted(index.get("prs", []), key=lambda p: int(p["pr"])):
+        if str(p.get("author") or "").lower() in logins and int(p["pr"]) not in dropped:
+            for name in p.get("adds") or []:
+                if name in listed:
+                    out.setdefault(name, int(p["pr"]))
+    return out
+
+
 def on_main(ctx) -> set[str] | None:
     """The roadmap folders on the content repository's main (active and completed), or None when
     they cannot be read."""
@@ -90,7 +113,7 @@ def on_main(ctx) -> set[str] | None:
         try:
             items = ctx.gh.api(f"repos/{cfg.repositories.content}/contents/{folder}?ref={cfg.project.branch}")
         except GHError as exc:
-            if folder == cfg.roadmap.completed_dir and "404" in str(exc):
+            if folder == cfg.roadmap.completed_dir and not_found(exc):
                 continue
             return None
         names |= {i.get("name", "") for i in items if isinstance(i, dict) and i.get("type") == "dir"}
@@ -147,7 +170,7 @@ def survey(ctx, ours: set[int], order: list[str], logins: set[str] | None = None
     except (OSError, ValueError):
         cache = {}
     cache = cache if isinstance(cache, dict) else {}
-    dropped, seen, candidates, members, readmes = _numbers(ctx.state / "dropped-external.txt"), {}, {}, [], {}
+    dropped, seen, candidates, members, readmes = dropped_numbers(ctx.state), {}, {}, [], {}
     for pr in items:
         number = int(pr["number"])
         if number in ours or number in dropped:
@@ -181,6 +204,7 @@ def survey(ctx, ours: set[int], order: list[str], logins: set[str] | None = None
         path.write_text(json.dumps(seen, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
         pass
+    # a ready pull request before a draft, then the lowest number (the section check's `overlaps.added_suppliers` too)
     others = {folder: (best[1], best[2]) for folder, found in candidates.items() for best in [min(found)]}
     return Survey(members, readmes, others)
 
