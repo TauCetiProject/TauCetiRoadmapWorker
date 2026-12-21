@@ -1,5 +1,10 @@
+import json
 import re
+import shutil
 import textwrap
+from pathlib import Path
+
+import pytest
 
 from tauceti_roadmap_worker import gates, overlaps, sectiontags
 from tauceti_roadmap_worker.gates import GateOptions, scan_folder
@@ -805,3 +810,145 @@ def test_a_nested_roadmaps_link_to_its_parent_readme_is_read_as_a_link_to_the_pa
     assert {c.id for c in overlaps.citations(named, {"Alpha"}, citer="Child") if c.kind == "anchor"} == want
     # a top-level roadmap's `../README.md` is the index of the roadmap directory, not a roadmap: left as it is
     assert overlaps.named_links(child, "TauCetiRoadmap/Alpha", folders) == child
+
+
+# --- the gate reads no file of the tree through a symbolic link ----------------------------------------
+
+SECRET = "Marker q7x3: compare PR #4242 of round 3.\n"         # text a scanner would quote, were it read
+REFUSED = " (the worker reads only regular files of the tree, of at most 16 MiB, never through a symbolic link)"
+
+
+def linked_tree(tmp_path):
+    """A checkout holding the roadmaps Toy and Other (README.md, Suggested.lean, metadata.toml), and a
+    folder outside it whose files carry `SECRET`."""
+    root, outside = tmp_path / "wt", tmp_path / "outside"
+    for name in ("Toy", "Other"):
+        folder = root / "TauCetiRoadmap" / name
+        folder.mkdir(parents=True)
+        (folder / "README.md").write_text(CLEAN_README)
+        (folder / "Suggested.lean").write_text(CLEAN_LEAN)
+        (folder / "metadata.toml").write_text('topic = "math.GR"\n')
+    outside.mkdir()
+    (outside / "README.md").write_text(CLEAN_README + SECRET)
+    (outside / "Suggested.lean").write_text(CLEAN_LEAN + "-- " + SECRET)
+    return root, outside
+
+
+def nothing_quoted(result) -> bool:
+    text = json.dumps(result.to_dict())
+    return "q7x3" not in text and "4242" not in text
+
+
+def replace_with_link(path: Path, target: Path) -> None:
+    path.unlink()
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize("place", ["file", "parent", "inside", "directory", "fifo"])
+def test_the_gate_reads_no_roadmap_file_through_a_link_and_only_a_regular_file(tmp_path, place):
+    """README.md and Suggested.lean are read only as regular files that no link leads to (a link at the
+    file, at a folder above it inside the tree, or to a file inside the tree): otherwise the roadmap's file
+    is missing, in fixed words that quote nothing of what the link points at, and nothing else runs."""
+    import os
+    root, outside = linked_tree(tmp_path)
+    toy = root / "TauCetiRoadmap" / "Toy"
+    if place == "file":
+        replace_with_link(toy / "README.md", outside / "README.md")
+        want = ["'TauCetiRoadmap/Toy/README.md' is a symbolic link: not read"]
+    elif place == "parent":
+        shutil.rmtree(toy)
+        toy.symlink_to(outside, target_is_directory=True)
+        want = [f"'TauCetiRoadmap/Toy/{f}' is not read: 'TauCetiRoadmap/Toy' is a symbolic link"
+                for f in ("README.md", "Suggested.lean")]
+    elif place == "inside":
+        replace_with_link(toy / "Suggested.lean", Path("..", "Other", "Suggested.lean"))
+        want = ["'TauCetiRoadmap/Toy/Suggested.lean' is a symbolic link: not read"]
+    elif place == "directory":
+        (toy / "README.md").unlink()
+        (toy / "README.md").mkdir()
+        want = ["'TauCetiRoadmap/Toy/README.md' is not a regular file: not read"]
+    else:
+        (toy / "Suggested.lean").unlink()
+        os.mkfifo(toy / "Suggested.lean")                 # never opened: a reader would wait for a writer
+        want = ["'TauCetiRoadmap/Toy/Suggested.lean' is not a regular file: not read"]
+    from .test_tree_reads import fails_after
+    with fails_after(20):                                 # (a FIFO opened for reading would block, not fail)
+        r = gates.run_gate(root, "Toy", opts())
+    assert r.counts == {"missing-files": len(want)}
+    assert r.details["missing-files"] == [w + REFUSED for w in want]
+    assert nothing_quoted(r)
+    plain = gates.run_gate(linked_tree(tmp_path / "plain")[0], "Toy", opts())          # the same tree, no link:
+    # (the two checks of the checkout around the tree depend on where the test's folder lies: in no
+    # repository the comparison with the base fails, inside one with an uncommitted change it is dirty)
+    assert [k for k, v in plain.counts.items() if v and k not in ("git", "dirty")] == []
+
+
+def test_the_gate_reads_the_topic_file_and_the_folders_other_files_through_no_link(tmp_path):
+    """The topic file and every file the source-material check reads: a link among them is a problem
+    of its own, never read (the manifest check would quote a source's id)."""
+    root, outside = linked_tree(tmp_path)
+    toy = root / "TauCetiRoadmap" / "Toy"
+    (outside / "metadata.toml").write_text('topic = "math.GR"\ncore = false\n')
+    (outside / "sources.toml").write_text('[[source]]\nid = "q7x3"\ntext = "PR #4242"\n')
+    replace_with_link(toy / "metadata.toml", outside / "metadata.toml")
+    (toy / "sources.toml").symlink_to(outside / "sources.toml")
+    (toy / "Notes").symlink_to(outside, target_is_directory=True)
+    files = ["README.md", "Suggested.lean", "metadata.toml", "sources.toml"]
+    r = gates.run_gate(root, "Toy", opts(roadmap_files=files))
+    assert r.details["metadata"] == ["'TauCetiRoadmap/Toy/metadata.toml' is a symbolic link: not read" + REFUSED]
+    assert r.details["source-material"] == [f"'TauCetiRoadmap/Toy/{f}' is a symbolic link: not read" + REFUSED
+                                            for f in ("Notes", "metadata.toml", "sources.toml")]
+    assert nothing_quoted(r)
+    # the topic file of the directory above a nested roadmap, reached through a link above it
+    family = root / "TauCetiRoadmap" / "Family"
+    (family / "Toy").mkdir(parents=True)
+    (family / "README.md").write_text(CLEAN_README)
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "metadata.toml").write_text('topic = "math.GR"\ncore = false\n')
+    (family / "Topic").symlink_to(real, target_is_directory=True)
+    assert gates.core_problems(root, family / "Topic", "TauCetiRoadmap/Family") == [
+        "'TauCetiRoadmap/Family/Topic/metadata.toml' is not read: 'TauCetiRoadmap/Family/Topic' is a symbolic link"
+        + REFUSED]
+
+
+def test_the_consumer_search_and_a_supplier_addition_read_no_link(tmp_path):
+    """A Lean file reached through a link is no consumer of the roadmap; a supplier folder whose README
+    is a link is no supplier addition, each of its paths a hit with why, and nothing of it is read."""
+    root, outside = linked_tree(tmp_path)
+    other = root / "TauCetiRoadmap" / "Other"
+    (outside / "Uses.lean").write_text("import TauCetiRoadmap.Toy.Suggested\n")
+    (other / "Uses.lean").symlink_to(outside / "Uses.lean")
+    (other / "Real.lean").write_text("import TauCetiRoadmap.Toy.Suggested\n")
+    (other / "Dir.lean").mkdir()
+    assert gates.consumer_modules(root, "TauCetiRoadmap", "Toy") == ["TauCetiRoadmap.Other.Real"]
+    replace_with_link(other / "README.md", outside / "README.md")
+    hits, found = gates.supplier_additions(root, "HEAD", ["TauCetiRoadmap/Other/README.md"], "TauCetiRoadmap", "Toy")
+    assert found == [] and hits == ["TauCetiRoadmap/Other/README.md: not a supplier addition "
+                                    "('TauCetiRoadmap/Other/README.md' is a symbolic link: not read" + REFUSED + ")"]
+    assert "q7x3" not in json.dumps(hits)
+
+
+def test_a_changed_file_outside_the_folder_is_not_read_through_a_link(tmp_path):
+    """The source-material check of the files a change touches outside the folder: a link among them is
+    named, never read (the check would give the size of what it points at)."""
+    import os
+    import subprocess
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@x", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@x"}
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, env=env)
+    root, outside = linked_tree(tmp_path)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("commit", "-q", "-m", "main")
+    git("checkout", "-q", "-b", "change")
+    (outside / "notes.txt").write_text("=== page 1 ===\n" + "x" * 40000)
+    (root / "Shared").mkdir()
+    (root / "Shared" / "notes.txt").symlink_to(outside / "notes.txt")
+    git("add", "-A")
+    git("commit", "-q", "-m", "change")
+    r = gates.run_gate(root, "Toy", opts(), base="main")
+    assert r.details["source-material"] == ["'Shared/notes.txt' is a symbolic link: not read" + REFUSED]
+    assert r.details["outside-folder"] == ["Shared/notes.txt"]

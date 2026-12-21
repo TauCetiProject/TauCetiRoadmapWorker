@@ -129,6 +129,7 @@ from .base import (
     sibling_checkouts,
     sibling_readmes,
     worktree_sign_problems,
+    worktree_text,
     write_pending,
 )
 from .gate import ANSWERED, answer_problems, answer_values, gate_problems, push_and_reply, reviews_document
@@ -213,16 +214,19 @@ def plain_path(path: Path) -> bool:
     return all(PLAIN_NAME.fullmatch(part) for part in path.parts)
 
 
-def folder_leans(folder: Path, plain: bool = True) -> list[Path]:
+def folder_leans(folder: Path, plain: bool = True, root: Path | None = None) -> list[Path]:
     """The roadmap's Lean files: Suggested.lean (listed whether or not it exists yet), then every other
     `*.lean` under the folder outside a subfolder with a README.md of its own, those with a plain path
-    below the folder (`plain_path`), or with `plain` false those without one, which no brief names."""
-    suggested = folder / "Suggested.lean"
+    below the folder (`plain_path`), or with `plain` false those without one, which no brief names. What a
+    path is is asked without following a link (`gates.tree_kind`, below `root`, the checkout, else the
+    folder): a folder that is a link is not walked, and a link is a README whatever it points at."""
+    suggested, root = folder / "Suggested.lean", root or folder
 
     def own(path: Path) -> bool:
-        return not any((folder / up / "README.md").is_file() for up in path.relative_to(folder).parents
+        return not any(gates.tree_kind(root, folder / up / "README.md") for up in path.relative_to(folder).parents
                        if up != Path("."))
-    extra = sorted(p for p in folder.rglob("*.lean") if p != suggested and own(p)) if folder.is_dir() else []
+    extra = (sorted(p for p in folder.rglob("*.lean") if p != suggested and own(p))
+             if gates.tree_kind(root, folder) == "dir" else [])
     if not plain:
         return [p for p in extra if not plain_path(p.relative_to(folder))]
     return [suggested, *(p for p in extra if plain_path(p.relative_to(folder)))]
@@ -286,11 +290,73 @@ def pull_request_document(number: int, data: dict, owner: str, change: str = "",
         *([change.rstrip("\n"), ""] if change else [])])
 
 
-# The automatic checks an acceptance may not pass over in silence, each in the words the lane's refusal uses.
-HARD_CHECKS = {"build": "the roadmap's Lean files do not build",
-               "depcheck": "the merge-order check reports a cycle or a supplier that comes later",
-               "section-needs": "the section check reports needs of sections that form a cycle, cite nothing or "
-                                "cannot be met"}
+# The automatic checks an acceptance may not pass over in silence, each as (its name, the words the lane's
+# refusal uses). The name is plain words, never a label, and the same in the list of automatic checks
+# (`gate_document`, which prints it under the failed check), the brief, the refusal and `docs/OPERATORS.md`;
+# the review's line `Automatic checks set aside as false positives: …` sets a failed check aside by naming it
+# (`set_aside_checks`). `gaps` counts under `[roadmap] supplier_gaps = "add"` only.
+HARD_CHECKS = {"build": ("the targeted build", "the roadmap's Lean files do not build"),
+               "depcheck": ("the dependency check",
+                            "the dependency check reports a cycle or a supplier that comes later"),
+               "section-needs": ("the section check", ("the section check reports needs of sections that form a "
+                                                       "cycle, cite nothing or cannot be met")),
+               "gaps": ("the supplier-gap check", "the change introduces a supplier gap (a P2 finding)")}
+# Words that are no reason: what is left of a set-aside line once the names are taken out must hold another.
+NO_REASON = {"the", "and", "or", "a", "an", "as", "of", "also", "both", "all", "check", "checks", "here"}
+
+
+LINK_DEFINITION = re.compile(r"^\s{0,3}\[[^\]]*\]:")     # `[label]: target`, which renders as nothing
+
+
+def set_aside_text(report: str) -> str:
+    """What the report's lines `Automatic checks set aside as false positives: …` (`prreviews.FALSE_POSITIVES`)
+    say after their lead words, joined. A line counts only as a visible line of the review, on its own (a
+    wrapped paragraph's next line is not read): never inside a fenced block, inside an HTML comment, as a
+    link reference definition (`[//]: # (…)`, which renders as nothing) or in a quotation."""
+    kept, fenced, commented = [], False, False
+    for line in report.split("\n"):
+        if re.match(r"^\s*(```|~~~)", line):
+            fenced = not fenced
+            continue
+        if commented:
+            commented = "-->" not in line
+            continue
+        line = re.sub(r"<!--.*?-->", "", line)
+        if "<!--" in line:
+            line, commented = line.split("<!--", 1)[0], True
+        m = prreviews.FALSE_POSITIVES.match(line)
+        if not fenced and m and not line.lstrip().startswith(">") and not LINK_DEFINITION.match(line):
+            kept.append(line[m.end():])
+    return " ".join(kept)
+
+
+def name_pattern(name: str) -> re.Pattern:
+    """A check's name as `set_aside_checks` finds it: in any case, its words separated by any white space,
+    the leading "the" optional, and not inside a longer word."""
+    words = r"\s+".join(map(re.escape, name.removeprefix("the ").split()))
+    return re.compile(r"(?<![\w-])(?:the\s+)?" + words + r"(?![\w-])", re.IGNORECASE)
+
+
+def set_aside_checks(report: str) -> set[str]:
+    """The checks of `HARD_CHECKS` that the report's set-aside lines (`set_aside_text`) name, each by its name.
+    A line that describes a check in other words names nothing; whether a named check is set aside or only
+    mentioned ("the section check passed") cannot be told from the words, and counts as named. So, by
+    design, a line that names one of these checks at a head where it did not fail is refused (`check`),
+    whatever the verdict and even when no hard check failed at all."""
+    text = set_aside_text(report)
+    return {key for key, (name, _words) in HARD_CHECKS.items() if name_pattern(name).search(text)}
+
+
+def set_aside_reasonless(report: str) -> bool:
+    """Whether the set-aside lines (`set_aside_text`) name a check of `HARD_CHECKS` and say nothing else: with
+    the names taken out, no word is left but `NO_REASON`'s. A reason cannot be judged from its words; a line
+    of names alone gives none."""
+    text = set_aside_text(report)
+    if not any(name_pattern(name).search(text) for name, _w in HARD_CHECKS.values()):
+        return False
+    for name, _w in HARD_CHECKS.values():
+        text = name_pattern(name).sub(" ", text)
+    return not [w for w in re.findall(r"[^\W\d_]{2,}", text) if w.lower() not in NO_REASON]
 
 
 def section_check_unverified(cfg, gate: gates.GateResult | None) -> str:
@@ -307,21 +373,32 @@ def section_check_unverified(cfg, gate: gates.GateResult | None) -> str:
 
 GATE_PREAMBLE = """These are the results of automatic scanners, not findings. For each check below, look at what it \
 flagged and decide. A false positive is dropped; if you drop any, say so in one plain line of your report, \
-`Automatic checks set aside as false positives: …`, describing each in words. A real failure of a check about \
+`Automatic checks set aside as false positives: …`, describing each in words; a check below that prints its name is \
+named there by that name, with your reason, and only when it failed here. A real failure of a check about \
 substance becomes a finding in your own words (or a small correction, when it misleads a reader without touching a \
 stated result); a real failure of a check about form becomes a format note. The build failing, a cycle or an \
 upward supplier, or a blocking line of the section check, is always a finding when real. In the review, never name a check by a label and never cite this \
 file: say what the rule is and why it matters here."""
 
 
+HARD_CHECK_NOTE = ("Its name: “{name}”. A real failure is a finding, and the review then asks for changes. Only when "
+                   "you have checked that this failure is a false positive, write this name and your reason in the "
+                   "line `Automatic checks set aside as false positives: …`.")
+NO_OTHER_CHECK = ("The worker could not read the roadmap's README.md or Suggested.lean as a regular file of the tree, "
+                  "so no other check ran at this head: the targeted build, the dependency check, the section check "
+                  "and the scanners did not run, and that none of them is listed here is no pass. A review cannot "
+                  "accept this head: report it as a finding, and the review asks for changes.")
 INHERITED_GAPS = re.compile(r"^\d+ supplier gaps? inherited from main: ")
 
 
 def gate_document(result: gates.GateResult | None, head: str) -> str:
     """The worker's automatic checks at the head reviewed, for the agent: every failing check under the
     plain description of what it protects (`gates.GATE_RULES`), whether it is about substance or about
-    form (`gates.rule_kind`), and its hits. A failure is evidence for the reviewer, never a finding by
-    itself; the checks' labels are left out, so that the review is written in words."""
+    form (`gates.rule_kind`), and its hits; for a check an acceptance may not pass over in silence
+    (`HARD_CHECKS`), before its hits, its name and what a real failure means; for a roadmap whose README.md or
+    Suggested.lean the worker could not read (`missing-files`), that no other check ran (`NO_OTHER_CHECK`). A
+    failure is evidence for the reviewer, never a finding by itself; the checks' labels are left out, so that
+    the review is written in words."""
     if result is None:
         return f"# The worker's automatic checks at {head[:7]}\n\nNot run (a dry run).\n"
     lines = [f"# The worker's automatic checks at {head[:7]} (data)", ""]
@@ -343,8 +420,12 @@ def gate_document(result: gates.GateResult | None, head: str) -> str:
     for key in failing:
         what = gates.GATE_RULES.get(key, "a check of the worker")
         kind = "substance" if gates.rule_kind(key) == gates.SUBSTANCE else "form"
-        lines += [f"## {what[:1].upper()}{what[1:]}", "",
-                  f"About {kind}. {result.counts[key]} hit{'s' if result.counts[key] != 1 else ''}:", ""]
+        lines += [f"## {what[:1].upper()}{what[1:]}", ""]
+        if key in HARD_CHECKS:
+            lines += [HARD_CHECK_NOTE.format(name=HARD_CHECKS[key][0]), ""]
+        if key == "missing-files":
+            lines += [NO_OTHER_CHECK, ""]
+        lines += [f"About {kind}. {result.counts[key]} hit{'s' if result.counts[key] != 1 else ''}:", ""]
         lines += [f"- {getattr(h, 'text', h)}" if not getattr(h, "line", 0) else f"- line {h.line}: {h.text}"
                   for h in result.details.get(key, [])[:20]]
         lines.append("")
@@ -1261,9 +1342,10 @@ def plan_edit_problems(rel: str, before: str, after: str, readme: str = "") -> l
 
 
 def repaired_readme(ws: Workspace) -> str:
-    """The README of the folder reviewed as the worktree holds it (after the repair), '' when unread."""
+    """The README of the folder reviewed as the worktree holds it (after the repair), '' when unread (one
+    that `worktree_text` does not read included)."""
     try:
-        return Path(ws.extra["readme"]).read_text(encoding="utf-8", errors="replace")
+        return worktree_text(ws, Path(ws.extra["readme"])) or ""
     except (KeyError, OSError, TypeError):
         return ""
 
@@ -1819,7 +1901,7 @@ class PRReviewLane(Lane):
         prs = open_roadmap_prs(ctx)
         folder = wt / cfg.roadmap.active_dir / board.prreview_folder(job)
         owner = str(job.inputs.get("owner") or (data.get("user") or {}).get("login", ""))
-        leans = folder_leans(folder)
+        leans = folder_leans(folder, root=wt)
         ws.extra.update(pr=number, head=recorded, owner=owner, branch=branch,
                         pr_branch=(data.get("head") or {}).get("ref", ""),
                         head_repo=(((data.get("head") or {}).get("repo") or {}).get("full_name") or ""),
@@ -1827,7 +1909,7 @@ class PRReviewLane(Lane):
                         answerers=sorted(pr_answerers(cfg, owner)), prs=prs,
                         siblings=sibling_checkouts(ctx, prs, skip=job.name), folder=folder,
                         readme=folder / "README.md", lean=leans[0], leans=leans,
-                        odd_leans=len(folder_leans(folder, plain=False)))
+                        odd_leans=len(folder_leans(folder, plain=False, root=wt)))
         base = fetch_pr_base(ctx, ws)
         ws.extra["records"] = sorted(own_record_files(wt, base, recorded, "diff", "--raw", "-z", "-M",
                                                       f"{base}...{recorded}", project=project_ref(ctx)))
@@ -2002,8 +2084,7 @@ class PRReviewLane(Lane):
         folder: a review changes no merge order."""
         cfg = ctx.cfg
         path = gate_order_file(cfg, ws, name)
-        readme, lean = (p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
-                        for p in (ws.extra["readme"], ws.extra["lean"]))
+        readme, lean = (worktree_text(ws, p) or "" for p in (ws.extra["readme"], ws.extra["lean"]))
         if cfg.roadmap.merge_order_repo != "packages" or not path.is_file():
             return path
         merged = merged_for(ctx, ws)
@@ -2221,7 +2302,8 @@ class PRReviewLane(Lane):
         cfg, head = ctx.cfg, ws.extra["head"]
         active, own = cfg.roadmap.active_dir, board.prreview_folder(job)
         readme, leans = ws.extra["readme"], ws.extra.get("leans") or [ws.extra["lean"]]
-        items = sample_items(readme.read_text(encoding="utf-8")) if readme.is_file() else []
+        text = worktree_text(ws, readme, errors="strict")          # (a link is not read: the log says why)
+        items = sample_items(text) if text is not None else []
         sample = seeded_sample(items, SAMPLE_SIZE, job.id)
         folder = f"{active}/{own}"
         others, family, kin = other_folders(job), family_folders(own), other_families(job)
@@ -2325,18 +2407,42 @@ class PRReviewLane(Lane):
                 problems.append("report: an acceptance lists no finding (small corrections and format notes do not "
                                 "block, findings do), but it has " + "; ".join(listed[:5]))
             # The automatic checks whose real failure is always a finding: an acceptance does not pass
-            # over one in silence. The reviewer either reports it or says in words why it is a false positive.
+            # over one in silence. The reviewer either reports it or sets it aside by its name, saying why
+            # it is a false positive; every such check that failed is named, one set aside covers no other.
             gate = ws.extra.get("gate")
-            hard = [words for key, words in HARD_CHECKS.items() if gate is not None and gate.counts.get(key)]
-            if gate is not None and gate.counts.get("gaps"):    # counted under `[roadmap] supplier_gaps = "add"` only
-                hard.append("the change introduces a supplier gap (a P2 finding)")
-            if hard and not any(prreviews.FALSE_POSITIVES.match(line) for line in report.split("\n")):
-                problems.append("report: at this head " + " and ".join(hard) + ": an acceptance either reports that "
-                                "as a finding (and then asks for changes) or says why it is a false positive, in the "
-                                "line `Automatic checks set aside as false positives: …`")
+            named = set_aside_checks(report)
+            silent = [key for key in HARD_CHECKS if gate is not None and gate.counts.get(key) and key not in named]
+            if silent:
+                problems.append("report: at this head " + " and ".join(HARD_CHECKS[k][1] for k in silent)
+                                + ": an acceptance cannot stand on a real failure, which is a finding (and the "
+                                "review then asks for changes); only a failure checked to be a false positive is set "
+                                "aside, by its name and the reason, on one line `Automatic checks set aside as false "
+                                "positives: …`; not set aside there: "
+                                + ", ".join(f"“{HARD_CHECKS[k][0]}”" for k in silent))
+            # A roadmap file the worker could not read (missing, a link, not a regular file): no other check ran,
+            # and nothing may be set aside in its place.
+            unread = [str(getattr(h, "text", h)) for h in gate.details.get("missing-files", [])] if gate else []
+            if gate is not None and gate.counts.get("missing-files"):
+                problems.append("report: at this head the worker could not read the roadmap's README.md or "
+                                "Suggested.lean as a regular file (" + "; ".join(unread[:2]) + "), so the targeted "
+                                "build, the dependency check, the section check and the scanners did not run: an "
+                                "acceptance is not possible; report it as a finding, and the review asks for changes")
         elif status in ("needs_changes", "rejected") and not findings:
             problems.append("report: a verdict that asks for changes writes each finding as `## R01 (P1) — <the claim>`; "
                             "small corrections and format notes alone do not ask for changes")
+        # The set-aside line is about this head: it names only checks that failed here, and gives a reason.
+        gate = ws.extra.get("gate")
+        if not stopped and gate is not None:
+            named = set_aside_checks(report)
+            unfailed = [f"“{name}”" for key, (name, _w) in HARD_CHECKS.items()
+                        if key in named and not gate.counts.get(key)]
+            if unfailed:
+                problems.append("report: the line `Automatic checks set aside as false positives: …` names "
+                                + ", ".join(unfailed) + ", which did not fail at this head: name only the checks "
+                                "that failed here and that you set aside")
+            if set_aside_reasonless(report):
+                problems.append("report: the line `Automatic checks set aside as false positives: …` gives the names "
+                                "of the checks and nothing else: say for each why its failure is a false positive")
         # (2026-11-18) A finding is P1 or P2: a point below that bar is a small correction or a format note,
         # which never blocks, or it is left out.
         minor = [f"{fid} {title}" for fid, (severity, title, _b) in zip(prreviews.report_finding_ids(report), findings)
@@ -2393,7 +2499,7 @@ class PRReviewLane(Lane):
         if job.inputs.get("text_rereview") or job.inputs.get("text_check"):
             return []
         readme = ws.extra["readme"]
-        new = readme.read_text(encoding="utf-8") if readme.is_file() else ""
+        new = worktree_text(ws, readme, errors="strict") or ""
         rel = f"{ctx.cfg.roadmap.active_dir}/{board.prreview_folder(job)}/README.md"
         old = None
         try:

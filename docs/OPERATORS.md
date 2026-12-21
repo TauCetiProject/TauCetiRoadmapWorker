@@ -517,6 +517,25 @@ every round boundary it compares the installed build with the one it started on;
 it logs `installed build changed (old → new); exiting for restart` and exits 0, so run workers under
 a service that restarts them (`Restart=always`), or start them again by hand.
 
+**Upgrading to a build that changes what a review must hold.** A build that changes the review lane's
+checks of a report, or what its gate reads, meets two kinds of work kept from the old one; handle both
+when the workers stop for the upgrade.
+
+1. *Kept review runs.* A run whose submission stopped part-way is kept in the worker's
+   `pending-push.json` and finished at its next round, with the report checked again by the new build. Look
+   in each worker's file for jobs `PRREVIEW-…`. With none, nothing is to do. Otherwise let those workers
+   finish them (one more round) before the upgrade, or accept that each is refused once after it ("the
+   kept run no longer passes its checks") and runs again from its agent; a review comment already posted
+   is posted again only if the verdict changes.
+2. *Kept gate records.* A review keeps its gate's result at the head reviewed (`gate.json` in the job's
+   folder) and uses it again at that head. A record made by the old build differs from a new one only where
+   the change matters (for the reading of a checked-out tree without following links: a head where a
+   roadmap file is a symbolic link or not a regular file). With the workers stopped, look for symbolic links
+   below the snapshots of pull requests in the state directory (`rev/`, leaving out `.git` and `.lake`). If
+   none lies below a roadmap directory, keep the records. If one does, or to be safe without looking,
+   delete the review jobs' gate records (`workers/*/jobs/PRREVIEW-*/gate.json` in the state directory):
+   each review in flight then runs its gate once more, with its build.
+
 **A changed configuration.** A worker holds the configuration it loaded when it started. A looping
 worker therefore looks again at every round boundary, at most every five minutes: when the
 project's file or the operator's overlay differs from what it loaded, it logs
@@ -2126,10 +2145,39 @@ reviewer's list of failed checks (`gate.md` in the scratch folder) gives each fa
 words with its kind and its hits, and no label; the reviewer drops a false positive (and says so in
 one line, `Automatic checks set aside as false positives: …`, for the operator), turns a real failure
 of a substance rule into a finding or a small correction in its own words, and of a format rule into
-a format note. The build failing or a real cycle or upward supplier is always a finding. The lane
+a format note. The build failing or a real cycle or upward supplier is always a finding. Four checks
+are held so (`HARD_CHECKS`), each with one plain name used alike in the list, the brief and the refusals:
+"the targeted build", "the dependency check", "the section check" (its blocking lines) and, under
+`supplier_gaps = "add"`, "the supplier-gap check". The list prints the name under the failed check,
+before its hits, with what a real failure means. The lane refuses an acceptance at a head where one of
+them failed unless a set-aside line names it (the refusal lists those it does not name); refuses a
+set-aside line that names one that did not fail at this head (by design also where none failed: a line
+that only mentions one of the names is refused, whatever the verdict), or that gives the names and nothing else
+(no reason can be judged from its words; a line of names alone gives none); and reads only lines posted
+as written (not in a fenced block, an HTML comment, a link reference definition or a quotation), each on
+its own. A name mentioned
+without setting the check aside ("the section check passed") still counts as named. A head whose
+README.md or Suggested.lean the worker could not read as a regular file (missing, a symbolic link, not
+a regular file) has the gate's `missing-files` alone: the list says that no other check ran, and the
+lane refuses any acceptance there, with or without a set-aside line. The lane
 refuses a report whose posted parts name a check's label (`prnum`, `readme-ids-missing`, "gate:
 residue"), a file or folder of the worker, a job id or a local path, and asks for the sentence.
 The worker's own pushes (ports, repairs) still pass every rule, form included.
+
+The gate reads every file of the tree it checks through `gates.tree_file`, and so do the lanes for every
+file of a pull request's head or snapshot and of their own worktree, the snapshots of other pull requests
+included (`worktree_read`, `sibling_readmes`, `lake_pin`): each component below the tree is opened without
+following a symbolic link, and only a regular file of at most 16 MiB is read. A file of the board checkout,
+a job's folder or the content checkout is read the same way when it goes through `worktree_read` (a
+package's README, Suggested.lean or manifest read by the shared tools of the lanes); the package lanes'
+other reads of the board's package folder read it as it is. Whether a path is there is asked without
+following a link wherever the gate and these lanes ask it: a link is there, whatever it points at. A
+file that is not read is a problem in fixed words that name paths of the tree, never what a link points
+at: under `missing-files` for README.md and Suggested.lean (then nothing else runs), under `metadata` for
+the topic file, under `source-material` for any other file of the folder or a changed file outside it,
+and in a lane a line of the round's log. A gate round on a head whose README.md is not a regular file
+stops before its agent; a red-team pass with no finding on such a head is refused. A head whose pin file
+is a link gets a pin of its own, never its target's; the operator's own Lake checkout is read as it is.
 
 A README may carry section tags, which the roadmap repository's own tool assigns and checks
 (`.github/scripts/section_tags.py`): an anchor `<a id="7k2qxm"></a>` glued to a unit's heading or

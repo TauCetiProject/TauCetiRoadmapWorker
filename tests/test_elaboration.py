@@ -364,6 +364,16 @@ def test_on_a_pull_request_branch_the_build_elaborates_or_the_elaboration_runs(t
     assert fix.worktree_elaboration_problems(ctx, ws, "Alpha") == [
         "Suggested.lean: not elaborated — lake exe cache get exited 1"]
     assert gate.worktree_elaboration_problems is fix.worktree_elaboration_problems
+    # A Suggested.lean of the head that is a link is neither read nor elaborated: the problem says why.
+    ws.extra["lake"] = lake.LakeSetup(packages=tmp_path)
+    outside = tmp_path / "elsewhere.lean"
+    outside.write_text("import TauCeti.Marker.Q7x3\n")
+    lean.unlink()
+    lean.symlink_to(outside)
+    assert fix.worktree_elaboration_problems(ctx, ws, "Alpha") == [
+        (f"'{cfg.roadmap.active_dir}/Alpha/Suggested.lean' is a symbolic link: not read (the worker reads only "
+         "regular files of the tree, of at most 16 MiB, never through a symbolic link)")]
+    assert len(calls) == 1                                         # (the one run above, none for the link)
 
 
 

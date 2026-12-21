@@ -21,7 +21,7 @@ from ..gh import GHError, pr_writer
 from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, accepted_mode, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes,
-                   worktree_sign_problems)
+                   worktree_sign_problems, worktree_text)
 from .pr import fresh_worktree, release_branch
 
 PORTED_ALREADY = ("{name} has an open pull request already (#{pr}, at `{head}`), opened by an earlier run of this "
@@ -161,7 +161,7 @@ class PortLane(Lane):
         # The ported README may name a supplier the order lists after it: the port's submission
         # carries the board checkout's order, with the roadmap moved after its last supplier.
         folder = ws.workdir / ctx.cfg.roadmap.active_dir / job.name
-        texts = [(folder / f).read_text(encoding="utf-8") if (folder / f).is_file() else "" for f in ("README.md", "Suggested.lean")]
+        texts = [worktree_text(ws, folder / f, errors="strict") or "" for f in ("README.md", "Suggested.lean")]
         order = load_order(repair_order_file(ctx, ws, job.name, *texts, order_path(ctx.cfg, ws.board, ws.content),
                                              carry=True))
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
@@ -199,7 +199,7 @@ class PortLane(Lane):
             active = ws.workdir / ctx.cfg.roadmap.active_dir
             readme = active / job.name / "README.md"
             problems += bad + additions.worktree_record_problems(
-                records, job.name, readme.read_text(encoding="utf-8") if readme.is_file() else "", active)
+                records, job.name, worktree_text(ws, readme, errors="strict") or "", active)
         try:
             ws.extra["synopsis"] = extract_synopsis(ws.report.read_text(encoding="utf-8"))
         except LaneError as exc:
@@ -208,7 +208,7 @@ class PortLane(Lane):
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
         cfg, prs = ctx.cfg, ws.extra["prs"]
-        readme = (ws.workdir / cfg.roadmap.active_dir / job.name / "README.md").read_text(encoding="utf-8")
+        readme = worktree_text(ws, ws.workdir / cfg.roadmap.active_dir / job.name / "README.md", errors="strict") or ""
         order = load_order(order_path(cfg, ws.board, ws.content))
         from ..mergeorder import facts_for
         found = None if ctx.dry_run else facts_for(ctx, job.name, readme, prs, order)   # the chain, once

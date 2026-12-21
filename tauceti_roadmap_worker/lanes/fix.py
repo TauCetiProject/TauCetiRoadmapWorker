@@ -24,7 +24,7 @@ from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED,
                    Workspace, accepted_mode, board_reports, checkout_board_pr, count, dropped_names,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, owe, owes, readme_sign_problems, repair_order_file, scan_problems, settle,
-                   sibling_checkouts, sibling_readmes, worktree_sign_problems)
+                   sibling_checkouts, sibling_readmes, worktree_sign_problems, worktree_text)
 from .errata import pr_state
 from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
                       package_gate, package_scan)
@@ -430,7 +430,7 @@ class RedTeamFixLane(Lane):
         # A repair that names a supplier the order lists after the roadmap: the job's board submission
         # carries the board checkout's order, with the roadmap moved after its last supplier.
         folder = ws.workdir / ctx.cfg.roadmap.active_dir / job.name
-        texts = [(folder / f).read_text(encoding="utf-8") if (folder / f).is_file() else "" for f in ("README.md", "Suggested.lean")]
+        texts = [worktree_text(ws, folder / f, errors="strict") or "" for f in ("README.md", "Suggested.lean")]
         order = load_order(repair_order_file(ctx, ws, job.name, *texts, order_path(ctx.cfg, ws.board, ws.content),
                                              carry=True))
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),

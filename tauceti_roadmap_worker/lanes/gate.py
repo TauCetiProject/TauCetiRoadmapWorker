@@ -62,6 +62,7 @@ from .base import (
     sibling_readmes,
     submission_started,
     worktree_sign_problems,
+    worktree_text,
 )
 from .errata import pr_state
 from .fix import worktree_elaboration_problems
@@ -349,12 +350,14 @@ class GateLane(Lane):
         ws.workdir = wt
         base_ref = mine.get("base") or ctx.cfg.project.branch
         folder = roadmap_folder_for(ctx, wt, job.name, base_ref)
-        if not (wt / ctx.cfg.roadmap.active_dir / folder / "README.md").is_file():
+        if gates.tree_kind(wt, wt / ctx.cfg.roadmap.active_dir / folder / "README.md") != "file":
             # Nothing for the agent to repair and nothing the gate can pass (2026-11-10: a round for a
             # pull request that revises a completed roadmap in place ran its agent for 17 minutes, then
-            # failed on missing files).
-            raise LaneError(f"#{pr}: no `{ctx.cfg.roadmap.active_dir}/{folder}/README.md` at its head: "
-                            "this round cannot answer its review")
+            # failed on missing files). A README that is a link, or below one, is no README: the gate
+            # does not read it either.
+            raise LaneError(f"#{pr}: no `{ctx.cfg.roadmap.active_dir}/{folder}/README.md` at its head as a regular "
+                            "file (missing, a symbolic link or below one, or not a regular file): this round cannot "
+                            "answer its review")
         ws.extra.update(prs=prs, siblings=sibling_checkouts(ctx, prs, skip=job.name), pr=pr, branch=mine["branch"],
                         head=head, owner=mine["owner"], answerers=sorted(authors), base_ref=base_ref, folder=folder,
                         head_repo=mine.get("head_repo") or "", readme=wt / ctx.cfg.roadmap.active_dir / folder / "README.md")
@@ -378,7 +381,7 @@ class GateLane(Lane):
         if job.name not in load_order(order_path(ctx.cfg, ws.board, ws.content)):
             # An adopted author's new roadmap was never placed by the port lane: place it after its last
             # supplier now (in the board checkout, so the submission carries the change).
-            texts = [(folder / f).read_text(encoding="utf-8") if (folder / f).is_file() else "" for f in ("README.md", "Suggested.lean")]
+            texts = [worktree_text(ws, folder / f, errors="strict") or "" for f in ("README.md", "Suggested.lean")]
             ws.extra["order_notes"] = ensure_in_order_logged(ctx, ws, job.name, *texts)
         order = load_order(order_path(ctx.cfg, ws.board, ws.content))
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),

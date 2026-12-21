@@ -15,7 +15,7 @@ from ..board import Job
 from ..config import gap_mode
 from .base import (BUILD_WAIT, Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
                    open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes,
-                   unbuilt_reason)
+                   unbuilt_reason, worktree_read)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
 from .design import manifest_problems
 
@@ -145,7 +145,8 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
     packages hold Tau Ceti's sources without object files, and the build makes them, once per
     machine, for every worker. When the elaboration cannot run — no command configured by the
     operator is the one silent case — the problem says why, so it reaches the report and the repair
-    pass instead of being skipped. The way taken is a note:
+    pass instead of being skipped. A file below the lane's worktree that `worktree_read` does not read (a
+    symbolic link) is not elaborated: the problem is why, in its fixed words. The way taken is a note:
     `Elaborate Suggested.lean: lake env lean …` or `… targeted build … (built N Tau Ceti modules, M s)`."""
     cfg = ctx.cfg
     if not cfg.gates.elaborate:
@@ -157,11 +158,14 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
     else:
         where = where or ws.content
         try:
-            text = lean.read_text(encoding="utf-8", errors="replace")
+            text, refused = worktree_read(ws, lean)
         except OSError:
-            text = ""        # a missing file is the package scan's finding: no import to build for
+            text, refused = None, ""
+        text = text or ""    # a missing file is the package scan's finding: no import to build for
         modules = gates.tauceti_imports(text)
-        if modules and cfg.gates.build:
+        if refused:          # below the worktree and not read: Lean would read what a link points at
+            raw = [refused]
+        elif modules and cfg.gates.build:
             raw, how = targeted_build(ctx, ws, lean, where, name or lean.parent.name)
         else:
             command = cfg.gates.elaborate.format(file=str(lean.resolve()))
