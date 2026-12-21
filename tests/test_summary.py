@@ -122,6 +122,45 @@ def test_a_revision_gets_both_texts_and_their_differences_and_a_new_roadmap_its_
     assert "ADDS the roadmap Alpha" in summary.brief_for(new, "Alpha: roadmap", ["README.md"])
 
 
+END_GOAL = "OPENS with the end goal and the chain to it"
+
+
+def test_a_new_roadmaps_brief_asks_a_supplier_to_open_why_with_its_end_goal_and_a_revisions_does_not(tmp_path):
+    """A supplier roadmap's summary says what the end goal is, first in the paragraph on why Tau Ceti wants
+    it; a summary of a revision is about the change, and its brief has no such rule."""
+    briefs = {}
+
+    def agent(kind, text):
+        def run(brief, attempt):
+            briefs[kind] = brief
+            (tmp_path / summary.OUT_NAME).write_text(text)
+            return SimpleNamespace(limited=False)
+        return run
+
+    new = summary.classify([changed(f"{ACTIVE}/Alpha/README.md", "added")], ACTIVE)
+    rev = summary.classify([changed(f"{ACTIVE}/Alpha/README.md")], ACTIVE)
+    assert summary.write_summary(tmp_path, new, "Alpha", ["README.md"], agent("new", NEW_TEXT)) == (NEW_TEXT, [])
+    assert summary.write_summary(tmp_path, rev, "Alpha", [], agent("revision", REV_TEXT)) == (REV_TEXT, [])
+    why = briefs["new"].split("**Why Tau Ceti wants it.**", 1)[1].split("**Approach and generality.**", 1)[0]
+    assert END_GOAL in why and "the shortest chain first" in why
+    # Taken from the README, never supplied: the end goal, its roadmap and the chain alike.
+    assert "leave out what the README does not give" in why and "where the README names no end goal, name none" in why
+    assert "never guess any of the three from a roadmap's name" in why and "needs nothing more" in why
+    assert END_GOAL not in briefs["revision"] and "end goal" not in briefs["revision"]
+
+
+def test_a_reviews_repair_of_a_new_roadmaps_block_is_held_to_the_same_end_goal_rule(tmp_path):
+    def repair_brief(kind):
+        return lane_prreview.summary_brief(SimpleNamespace(extra={"pr_summary": kind}, scratch=tmp_path))
+
+    new, rev = repair_brief("new"), repair_brief("revision")
+    assert summary.SUPPLIER_WHY in new and END_GOAL in new and "a supplier roadmap's end goal it does not name" in new
+    assert "also one your repair adds to the README" in new     # the block follows the README the repair leaves
+    assert "end goal" not in rev
+    assert summary.FORM_RULES in new and summary.FORM_RULES in rev                # the form rules stand for both
+    assert repair_brief("other") == ""
+
+
 def test_a_renamed_file_is_compared_with_its_text_under_the_old_name(tmp_path):
     seen = []
 

@@ -213,7 +213,8 @@ maintainers' decision.
 
 ## Roadmap READMEs, and bringing open pull requests into line
 
-A roadmap README opens with an overview a mathematician can read cold (what it builds, its headline
+A roadmap README opens with an overview a mathematician can read cold (for a roadmap that serves
+another's headline, first the end goal and the roadmaps that lead to it; what it builds, its headline
 theorems with their hypotheses, the few neighbours that place it in Tau Ceti, a guide to the layers),
 then its conventions and layers, with scope and ownership and the exact supplier contracts at the end,
 before the references. Checks are sanity checks for key definitions and theorems, with no quota.

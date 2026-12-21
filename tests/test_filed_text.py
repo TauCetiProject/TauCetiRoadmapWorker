@@ -1021,6 +1021,8 @@ def test_the_section_is_in_every_brief_that_writes_or_judges_the_roadmap_text_an
                        "choosing its hypotheses, its generality and the layers it needs is no departure",
                        "It is not rewritten as conditional, conjectural or \"asserted by\" a source",
                        "it is never re-pointed to a different roadmap that covers similar ground",
+                       "**The end goal as filed.**", "never replaced by the roadmap's next consumer",
+                       "a description that leaves it out is a small correction, not a departure",
                        "its row reads `cited: <where>`", "`NOT CARRIED: absent from the accepted design`",
                        "is listed in your report under `## Beyond the filed text`",
                        "For a target that is one paragraph this list is one line",
