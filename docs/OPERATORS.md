@@ -1638,10 +1638,19 @@ is given the material as files and whose text is checked (three headed paragraph
 pull-request number, date, file name or review history) before anything is written. What it
 summarises depends on the pull request's files. One that adds a roadmap's README gets a summary of
 the roadmap, read from the README at its head (**What this roadmap builds.**, **Why Tau Ceti wants
-it.**, **Approach and generality.**). One that changes the README or `Suggested.lean` of a roadmap
-already on its base branch gets a summary of the revision, read from the two texts, their
-differences against the merge base and the author's description (**What this revision changes.**,
-**Why the change is made.**, **What the roadmap keeps.**). A pull request that changes no roadmap
+it.**, **Approach and generality.**). For a supplier roadmap (its own headline is not the result its
+programme is after: a base text, a framework, a general roadmap written for a family, a part below
+the top of a roadmap in several parts, one that says it serves another), the agent is asked to open
+**Why Tau Ceti wants it.** with the end goal: its first sentence names the headline theorem or
+theorems the roadmap ultimately serves, by the name of the roadmap that states them and in one plain
+clause of mathematics, and the roadmaps between; then what the theory unlocks. The end goal is taken
+from the README (its **Summary.**, downstream consumers and supplier statements), and none is named
+when the README names none. A review's repair of such a block is held to the same rule
+(`summary.SUPPLIER_WHY`); a summary of a revision has no such rule. One that changes the README or
+`Suggested.lean` of a roadmap already on its base branch gets a summary of the revision, read from
+the two texts, their differences against the merge base and the author's description (**What this
+revision changes.**, **Why the change is made.**, **What the roadmap keeps.**). A pull request
+that changes no roadmap
 text, or that adds several unrelated roadmaps without a marker naming one, gets none. A block of the
 right kind is left alone (`--force` rewrites it); a block of the other kind, such as a summary of the
 whole roadmap on a revision, is replaced; a description without a block gets one for a pull request
@@ -3101,12 +3110,13 @@ the suggestion (…)`; `--again` asks all the same). Without such a reply the su
 
 ### Rewriting the opening overview (`overview`)
 
-The README-shape brief opens a roadmap with an overview a mathematician can read cold: what it builds,
-its two to four headline theorems in ordinary language with their real hypotheses, the two to five
-neighbours in Tau Ceti that place it (one clause each, never the full supplier list), and a short
-guide to the layers. `tauceti-roadmap overview` writes it for the READMEs of open pull requests, with
-the agent and model of the `summary` command (`--agent`, `--model`; run it with the fix model, not a
-review model), from `prompts/overview.md`:
+The README-shape brief opens a roadmap with an overview a mathematician can read cold: for a
+roadmap written for a result it does not itself state, first that end goal and the roadmaps
+between; what it builds, its two to four headline theorems in ordinary language with their real
+hypotheses, the two to five neighbours in Tau Ceti that place it (one clause each, never the full
+supplier list), and a short guide to the layers. `tauceti-roadmap overview` writes it for the
+READMEs of open pull requests, with the agent and model of the `summary` command (`--agent`,
+`--model`; run it with the fix model, not a review model), from `prompts/overview.md`:
 
     tauceti-roadmap overview --pr 1201 [--pr 1187] [--list] [--force]       # proposals only
     tauceti-roadmap overview --pool [--accepted-only] --yes [--pace 2] [--limit N]

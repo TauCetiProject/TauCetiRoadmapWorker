@@ -104,6 +104,41 @@ def test_readme_api_bullets_and_checks_are_prose_and_a_lean_name_is_a_claim(lane
     assert "a Check never names or claims a Lean counterpart" in text
 
 
+# A supplier roadmap says what its end goal is and through what it is reached, first in its README's opening;
+# a review asks for a missing one as a small correction, never a finding by itself.
+END_GOAL_SHAPE = "says in the first two sentences of its Summary what its end goal is and through what it is reached"
+
+
+@pytest.mark.parametrize("lane", ["design", "package", "port", "fix", "gate", "review", "review-web", "prreview"])
+def test_briefs_that_write_or_review_a_readme_ask_a_supplier_for_its_end_goal(lane):
+    text = " ".join(prompts.render(lane, all_values()).split())
+    assert text.count(END_GOAL_SHAPE) == 1, lane
+    assert "never one guessed from a name" in text and "what they do not give is left out" in text
+    assert "The result it serves is the subject the opening begins with, and what the roadmap builds follows." in text
+    if lane in ("design", "package", "port"):                 # the brief's own account of the opening says so too
+        assert "end goal and the chain to it" in " ".join((PROMPTS / f"{lane}.md").read_text(encoding="utf-8").split())
+    if lane in ("review", "review-web", "prreview"):
+        assert "small correction that asks for the sentence the files support, never a finding by itself" in text
+        assert "an end goal the files contradict is weighed as any other false sentence of the opening" in text
+
+
+def test_the_pull_request_review_and_the_overview_pass_carry_the_end_goal():
+    text = " ".join(prompts.render("prreview", all_values()).split())
+    assert "the block's paragraph **Why Tau Ceti wants it.** opens with the end goal and the chain to it" in text
+    # What a review asks of the block is what its repair can write: what the README gives.
+    assert ("a block that does not name what the README gives is a small correction, which the repair answers with "
+            "a new block") in text
+    assert "Where the README gives no end goal, nothing is asked of the block" in text
+    assert "when neither gives one, the block names none and that is no remark" in text
+    overview = " ".join(prompts.template("overview").split())
+    assert "the first two sentences say what that end goal is" in overview
+    assert "a part below the top of a roadmap in several parts" in overview and "later part" not in overview
+    assert "The result it serves is the subject the opening begins with (the first rule of the voice" in overview
+    assert "the result it serves is the subject the opening begins with: those sentences name it" in overview
+    assert "leave out what it does not give" in overview and "where it names no such goal, name none" in overview
+    assert "never guess any of the three from a roadmap's name" in overview
+
+
 def test_the_package_brief_lists_the_headline_theorems_first():
     text = prompts.render("package", all_values())
     step = text.index("**Headline theorems first.** Before writing `Suggested.lean`, list the roadmap's headline")

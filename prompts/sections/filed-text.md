@@ -30,6 +30,12 @@ followed, except a statement a repair corrected after a finding (the last rule b
   that text under another name, the citation follows that text to the name it has now, and its row
   under `## Filed text` says so; it is never re-pointed to a different roadmap that covers similar
   ground.
+- **The end goal as filed.** When the filed "Why it matters for the library" opens with an end goal
+  (the headline result the roadmap ultimately serves, and the roadmaps through which it is reached),
+  that sentence specifies the end goal the README's `**Summary.**` names (the section on the README's
+  shape, where this brief has it) and the pull request's description carries: in the README's own
+  words, never copied, and never replaced by the roadmap's next consumer. It is not a filed
+  statement: a Summary or a description that leaves it out is a small correction, not a departure.
 - **Where another rule of this brief meets a filed statement**, that rule keeps its force in the form
   that lets the statement stay. *Cite, do not restate:* a filed statement that Mathlib, the pinned Tau
   Ceti or another roadmap already states is carried as the citation of it, by exact name or by

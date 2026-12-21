@@ -309,7 +309,8 @@ Agents fetch what they need themselves, within rules:
   member's reply counts as the author's, and the repair is pushed onto the PR's own branch in
   its head repository. Reviews and red-team passes run under any other operator.
 - What a README looks like (the owner's rule of 2026-11-18): it opens with an overview a
-  mathematician can read cold (what the roadmap builds, its two to four headline theorems with their
+  mathematician can read cold (for a supplier roadmap, first in two sentences the end goal it serves
+  and the roadmaps between; what the roadmap builds, its two to four headline theorems with their
   real hypotheses, the two to five neighbours that place it in Tau Ceti, a guide to the layers),
   then the conventions and the layers, then scope and ownership and the exact supplier contracts,
   and the references last (`prompts/sections/readme-shape.md`). Checks are sanity checks for key

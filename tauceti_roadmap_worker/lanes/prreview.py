@@ -1464,12 +1464,15 @@ def summary_brief(ws: Workspace) -> str:
     subject = ("the roadmap the pull request adds, as it stands at the head you leave" if kind == "new" else
                "what the pull request changes relative to the branch it merges into, as of the head you leave "
                "(the whole revision, not what this repair changed)")
+    # A new roadmap's block is held to the rule its writer follows (`summary.SUPPLIER_WHY`); a revision's is not.
+    goal, why = ((", a supplier roadmap's end goal it does not name (also one your repair adds to the README)",
+                  f" In **{summary.HEADS['new'][1]}**: {summary.SUPPLIER_WHY}") if kind == "new" else ("", ""))
     return (f"The summary block that opens the description as well (`{summary.MARK_OPEN}` … `{summary.MARK_CLOSE}` "
             f"in `{ws.scratch / PULL_REQUEST_TEXT}`), for findings about it only: a summary of an earlier head, a "
-            f"sentence the files contradict, a change it leaves out. Write `{ws.scratch / summary.OUT_NAME}`: the "
-            f"block's text anew, without its two marker comments, as exactly three paragraphs separated by blank "
+            f"sentence the files contradict, a change it leaves out{goal}. Write `{ws.scratch / summary.OUT_NAME}`: "
+            f"the block's text anew, without its two marker comments, as exactly three paragraphs separated by blank "
             f"lines, each opening with its bold heading, in this order: {heads}. It summarises {subject}; what it "
-            f"says of roadmap folders other than yours stays unless a finding is about it. "
+            f"says of roadmap folders other than yours stays unless a finding is about it.{why} "
             f"{summary.FORM_RULES} Check every sentence against the head, as you would a README line. The worker "
             f"puts the text in place of the present block. With no finding about the summary, do not write the file.")
 

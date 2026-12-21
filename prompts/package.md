@@ -57,7 +57,8 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 
 1. Generate the README skeleton from `plan.json` (layers, targets, statements, hypotheses, API,
    tests, locators, prerequisites) and then write it into prose in the shape below: the opening
-   overview first (what the roadmap builds, its headline theorems with their hypotheses, its two to
+   overview first (for a supplier roadmap, its end goal and the chain to it in the first two
+   sentences; what the roadmap builds, its headline theorems with their hypotheses, its two to
    five nearest neighbours, a guide to the layers), then conventions and the layers, and the scope
    and the supplier contracts at the end. Every target, Check and worked example of the design
    stays; size is whatever the content needs.
