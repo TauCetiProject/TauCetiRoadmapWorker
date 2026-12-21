@@ -1076,7 +1076,7 @@ def validation_sentence(head7: str, gate) -> str:
     dep = c.get("depcheck")
     order = ("the merge order was not checked" if dep is None else
              "every supplier comes earlier in the merge order" if dep == 0 else
-             f"the merge-order check reported {dep} problem{'s' if dep != 1 else ''}")
+             f"the dependency check reported {dep} problem{'s' if dep != 1 else ''}")
     failing = sum(1 for v in c.values() if v)
     return (f"At `{head7}`: {build}; {names}; {order}; "
             + ("every automatic check passed." if gate.ok else

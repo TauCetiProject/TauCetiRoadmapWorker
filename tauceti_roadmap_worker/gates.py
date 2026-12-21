@@ -23,7 +23,9 @@ Differences from gate.sh, deliberately:
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 import subprocess
 import unicodedata
 from dataclasses import dataclass, field, replace as _replace
@@ -1166,16 +1168,87 @@ def scan_long_fences(text: str, limit: int = FENCE_LIMIT) -> list[Hit]:
     return hits
 
 
+# --- reading a checked-out tree --------------------------------------------------------------------
+# The tree a gate reads may be the head of somebody else's pull request, whose paths are its own: a
+# README.md that is a symbolic link to a file elsewhere would have that file scanned and its hits quoted.
+# Every file of the tree the gate reads is read through `tree_file`, which follows no link, and so is every
+# file of a pull request's tree the lanes read (`lanes.base.worktree_read`, `sibling_readmes`, `lake_pin`).
+
+TREE_READ_LIMIT = 16 * 1024 * 1024     # bytes: the most a read of a tree's file returns (a roadmap file is far less)
+NOT_FOLLOWED = "the worker reads only regular files of the tree, of at most 16 MiB, never through a symbolic link"
+
+
+def tree_file(root: Path, path: Path) -> tuple[bytes | None, str]:
+    """(the bytes of the file `path` of the checkout `root`, ''); (None, '') when it does not exist; (None,
+    why it is not read) when a component of `path` below `root` is a symbolic link or, short of the last,
+    not a directory, the last is not a regular file (a directory, a FIFO), the file holds more than
+    `TREE_READ_LIMIT` bytes, or `path` is not below `root` as written. Each component is opened without
+    following a link and the file read is the one found regular (`fprecords.read_inside`). The words are
+    fixed and name paths of the tree, never what a link points at: `'<path>' is a symbolic link: not read
+    (…)`, or, for a component above the file, `'<path>' is not read: '<component>' is a symbolic link (…)`.
+    An error of the file system (a file it may not read) is raised as OSError."""
+    # (here: fprecords imports relayout, the intake and the lanes, which import this module)
+    from . import fprecords
+    if not Path(path).is_relative_to(root):
+        return None, f"a path outside the tree is not read ({NOT_FOLLOWED})"
+    rel = Path(path).relative_to(root).as_posix()
+    try:
+        return fprecords.read_inside(Path(root), rel, limit=TREE_READ_LIMIT), ""
+    except fprecords.UnsafePath as exc:
+        why, own = str(exc), fprecords.shown(rel)
+        lead = f"{why}: not read" if why.startswith(own + " ") else f"{own} is not read: {why}"
+        return None, f"{lead} ({NOT_FOLLOWED})"
+
+
+def tree_kind(root: Path, path: Path) -> str:
+    """What `path` of the checkout `root` is, looked at without following a link (`lstat`, component by
+    component below `root`): "file" (a regular file), "dir", "link" (it, or a component above it, is a
+    symbolic link), "other" (a FIFO, a socket, a component short of the last that is not a directory, or a
+    path not below `root` as written, `..` included, as `tree_file` refuses it), or "" when it does not
+    exist. The answer never depends on what a link points at, nor on whether that exists. Nothing is read:
+    a read goes through `tree_file`."""
+    if not Path(path).is_relative_to(root) or ".." in Path(path).relative_to(root).parts:
+        return "other"
+    parts, at = Path(path).relative_to(root).parts, Path(root)
+    try:
+        mode = os.stat(at).st_mode            # the root itself may be reached through a link
+        for n, part in enumerate(parts, 1):
+            at = at / part
+            mode = os.lstat(at).st_mode
+            if stat.S_ISLNK(mode):
+                return "link"
+            if n < len(parts) and not stat.S_ISDIR(mode):
+                return "other"
+    except FileNotFoundError:
+        return ""
+    return "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
+
+
+def tree_text(root: Path, path: Path, errors: str = "replace") -> tuple[str | None, str]:
+    """`tree_file` as `Path.read_text` reads a file: UTF-8, a byte that is not replaced (`errors`), and
+    every line ending a line feed."""
+    data, refused = tree_file(root, path)
+    if data is None:
+        return None, refused
+    return data.decode("utf-8", errors=errors).replace("\r\n", "\n").replace("\r", "\n"), ""
+
+
 def tree_source_problems(root: Path, folder: str) -> list[str]:
-    """Every file under `folder` of a checkout, through the source-material and manifest checks."""
+    """Every file under `folder` of a checkout, through the source-material and manifest checks; a path
+    below it that is a symbolic link or neither a directory nor a regular file is not read, and is a
+    problem of its own (`tree_file`)."""
     problems = []
     for path in sorted((root / folder).rglob("*")):
-        if path.is_file() and ".git" not in path.relative_to(root).parts:
-            rel = str(path.relative_to(root))
-            data = path.read_bytes()
-            problems += source_material_problems(rel, data)
-            if path.name == "sources.toml":
-                problems += manifest_text_problems(rel, data.decode("utf-8", errors="replace"))
+        if ".git" in path.relative_to(root).parts or (path.is_dir() and not path.is_symlink()):
+            continue
+        data, refused = tree_file(root, path)
+        if refused or data is None:
+            problems += [refused] if refused else []
+            continue
+        rel = str(path.relative_to(root))
+        problems += source_material_problems(rel, data)
+        if path.name == "sources.toml":
+            problems += manifest_text_problems(rel, data.decode("utf-8", errors="replace"))
     return problems
 
 
@@ -1565,7 +1638,8 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
     drop a declaration a sibling roadmap imports, and the main branch breaks on merge. A file whose
     path has a component that is no plain module name (`MODULE_PART`) is no consumer: a tree chooses
     its paths, and a module's name goes into the command line of the build, which briefs give to
-    agents as text and the worker splits on white space."""
+    agents as text and the worker splits on white space. Nor is a file `tree_file` does not read (a
+    symbolic link, or one below a link)."""
     prefix = re.escape(f"{active_dir}.{folder.strip('/').replace('/', '.')}")
     pattern = re.compile(rf"^[ \t]*{IMPORT_KEYWORD}[ \t]+(?:all[ \t]+)?{prefix}(?:\.[\w«».]+)?\s*$", re.M)
     base, own = Path(root) / active_dir, Path(root) / active_dir / folder.strip("/")
@@ -1574,8 +1648,10 @@ def consumer_modules(root: Path, active_dir: str, folder: str) -> list[str]:
         if own in path.parents or ".lake" in path.parts:
             continue
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            text = tree_text(root, path)[0]
         except OSError:
+            continue
+        if text is None:
             continue
         parts = path.relative_to(root).with_suffix("").parts
         if pattern.search(strip_lean_comments(text)) and all(MODULE_PART.fullmatch(part) for part in parts):
@@ -1594,28 +1670,35 @@ def metadata_problems(root: Path, active_dir: str, folder: str) -> list[str]:
     directory's topic, so a `metadata.toml` of its own, or of a folder between the two, fails the check.
     When the directory above a nested roadmap has no README in the tree, its roadmap arrives with another
     pull request and brings the topic with it: nothing is missing here, and a file added to the nested
-    folder to fill the gap is the error the check rejects once the two meet."""
+    folder to fill the gap is the error the check rejects once the two meet. Whether a file is there is asked
+    without following a link (`tree_kind`): a link is there, whatever it points at, and `core_problems`
+    reports that it is not read."""
     base = active_dir.strip("/")
     rel = folder.removeprefix(base + "/").strip("/").split("/")
     top = root / base / rel[0]
     if len(rel) == 1:
-        return core_problems(top, folder) if (top / "metadata.toml").is_file() else [f"{folder}/metadata.toml missing"]
+        return (core_problems(root, top, folder) if tree_kind(root, top / "metadata.toml")
+                else [f"{folder}/metadata.toml missing"])
     out = [f"{base}/{'/'.join(rel[:k])}/metadata.toml: a nested roadmap is filed under the topic of {base}/{rel[0]} "
            "and carries no metadata.toml"
-           for k in range(len(rel), 1, -1) if (root / base / Path(*rel[:k]) / "metadata.toml").is_file()]
-    if (top / "README.md").is_file() and not (top / "metadata.toml").is_file():
+           for k in range(len(rel), 1, -1) if tree_kind(root, root / base / Path(*rel[:k]) / "metadata.toml")]
+    if tree_kind(root, top / "README.md") and not tree_kind(root, top / "metadata.toml"):
         out.append(f"{base}/{rel[0]}/metadata.toml missing")
-    return out + core_problems(top, f"{base}/{rel[0]}")
+    return out + core_problems(root, top, f"{base}/{rel[0]}")
 
 
-def core_problems(top: Path, folder: str) -> list[str]:
-    """`core` in the topic file is `true` or absent, as the content repository's topic check requires:
-    a roadmap outside the core areas leaves the key out."""
+def core_problems(root: Path, top: Path, folder: str) -> list[str]:
+    """`core` in the topic file `top/metadata.toml` of the checkout `root` is `true` or absent, as the
+    content repository's topic check requires: a roadmap outside the core areas leaves the key out. The
+    file is read through `tree_file`: one it does not read (a symbolic link) is a problem of its own."""
     import tomllib
     try:
-        data = tomllib.loads((top / "metadata.toml").read_text(encoding="utf-8"))
+        text, refused = tree_text(root, top / "metadata.toml", errors="strict")
+        data = tomllib.loads(text) if text is not None else {}
     except (OSError, tomllib.TOMLDecodeError):
-        return []          # absent, or invalid TOML, which the content repository's check reports
+        return []          # invalid TOML, which the content repository's check reports
+    if refused:
+        return [refused]
     if data.get("core", True) is True:
         return []
     return [f"{folder}/metadata.toml: `core` is `true` or absent; a roadmap outside the core areas leaves it out"]
@@ -1625,12 +1708,13 @@ def stray_files(root: Path, folder: str, allowed: list[str]) -> list[str]:
     """What sits directly in a roadmap folder of a checkout besides the `allowed` files (`[gates]
     roadmap_files`) and `*.lean` files: every other file, and every subfolder that is not a nested
     roadmap (a folder named like a roadmap with a README.md of its own), each as `<path>: not a
-    roadmap file`."""
+    roadmap file`. What an entry is is asked without following a link (`tree_kind`): a link is a file here,
+    whatever it points at."""
     base = Path(root) / folder
     out = []
-    for path in sorted(base.iterdir()) if base.is_dir() else ():
-        if path.is_dir():
-            if not (re.fullmatch(NAME_RE, path.name) and (path / "README.md").is_file()):
+    for path in sorted(base.iterdir()) if tree_kind(root, base) == "dir" else ():
+        if tree_kind(root, path) == "dir":
+            if not (re.fullmatch(NAME_RE, path.name) and tree_kind(root, path / "README.md") == "file"):
                 out.append(f"{folder}/{path.name}/: not a roadmap file")
         elif path.name not in allowed and not path.name.endswith(".lean"):
             out.append(f"{folder}/{path.name}: not a roadmap file")
@@ -1640,16 +1724,19 @@ def stray_files(root: Path, folder: str, allowed: list[str]) -> list[str]:
 def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build_cmd: str = "") -> GateResult:
     """The full gate on a worktree: text scanners, dirty tree, outside-folder diff against the
     merge-base with `base`, and (if given) the targeted build, which must succeed with `sorry` as
-    the only warning. The roadmap is `<active_dir>/<name>/`, or `<active_dir>/<opts.folder>/`."""
+    the only warning. The roadmap is `<active_dir>/<name>/`, or `<active_dir>/<opts.folder>/`. Every
+    file of the tree is read through `tree_file`: a README.md or Suggested.lean that it does not read (a
+    symbolic link, one below a link, a directory) is missing, with why in fixed words, and nothing else runs."""
     folder = f"{opts.active_dir}/{opts.folder.strip('/') or name}"
     root = Path(worktree)
     readme_path, lean_path = root / folder / "README.md", root / folder / "Suggested.lean"
-    missing = [str(p.relative_to(root)) for p in (readme_path, lean_path) if not p.is_file()]
+    (readme, no_readme), (lean, no_lean) = tree_text(root, readme_path), tree_text(root, lean_path)
+    missing = [why or str(p.relative_to(root)) for p, text, why in ((readme_path, readme, no_readme),
+                                                                    (lean_path, lean, no_lean)) if text is None]
     if missing:
         r = GateResult(name)
         r.add("missing-files", missing)
         return r
-    lean = lean_path.read_text(encoding="utf-8", errors="replace")
     if opts.tauceti_sources is None:
         opts = _replace(opts, tauceti_sources=tauceti_sources(root))
     if opts.mathlib_sources is None:
@@ -1662,7 +1749,7 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
             opts = _replace(opts, base_readme=base_readme(root, at, folder, opts.active_dir) or "")
         except (RuntimeError, OSError, subprocess.SubprocessError):
             pass                              # the git count below reports it
-    r = scan_folder(name, readme_path.read_text(encoding="utf-8", errors="replace"), lean, opts)
+    r = scan_folder(name, readme, lean, opts)
     r.add("metadata", metadata_problems(root, opts.active_dir, folder))
     r.add("stray-files", stray_files(root, folder, opts.roadmap_files))
     material = tree_source_problems(root, folder)
@@ -1688,11 +1775,19 @@ def run_gate(worktree: Path, name: str, opts: GateOptions, base: str = "", build
             # (the names are read as git stores them, `gitops.names`; the gate's record holds them as they print)
             r.add("outside-folder", [gitops.printable_name(p) for p in outside])
             for p in changed:
-                if not p.startswith(folder.rstrip("/") + "/") and (root / p).is_file():
-                    # (the test reads the name as git stores it, its suffix included; the line says it printable)
-                    printed = gitops.printable_name(p)
-                    material += [printed + hit[len(p):] if hit.startswith(p) else hit
-                                 for hit in source_material_problems(p, (root / p).read_bytes())]
+                path = root / p
+                # (a path gone from the tree, or a directory there, holds nothing to read; a link is not read)
+                if (p.startswith(folder.rstrip("/") + "/") or not os.path.lexists(path)
+                        or (path.is_dir() and not path.is_symlink())):
+                    continue
+                data, refused = tree_file(root, path)
+                if refused or data is None:
+                    material += [refused] if refused else []
+                    continue
+                # (the test reads the name as git stores it, its suffix included; the line says it printable)
+                printed = gitops.printable_name(p)
+                material += [printed + hit[len(p):] if hit.startswith(p) else hit
+                             for hit in source_material_problems(p, data)]
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         r.add("git", [str(exc)])
     r.add("source-material", material)
@@ -1757,7 +1852,8 @@ def supplier_additions(root: Path, base: str, outside: list[str], active_dir: st
     (`additions.supplier_addition`) is no hit, and neither is one whose README alone changes, in section
     tags added and nothing else (`additions.tags_only_change`: a tag removed or moved is a change). Every path
     of another folder stays a hit, with the first reason it is not an addition (the line changed or removed,
-    the unit misplaced, ...)."""
+    the unit misplaced, ...). The folder's files in the checkout are read through `tree_file`: one it does
+    not read (a symbolic link) makes every path of its folder a hit, with why."""
     prefix = active_dir.strip("/") + "/"
     groups: dict[str, list[str]] = {}
     for p in outside:
@@ -1766,16 +1862,16 @@ def supplier_additions(root: Path, base: str, outside: list[str], active_dir: st
     hits, found = [p for p in outside if not any(p in g for g in groups.values())], []
     for folder, paths in groups.items():
         files = {p.rsplit("/", 1)[1] for p in paths}
-
-        def read(file: str) -> tuple[str | None, str | None]:
-            path = root / active_dir / folder / file
-            return (file_at(root, base, f"{prefix}{folder}/{file}"),
-                    path.read_text(encoding="utf-8", errors="replace") if path.is_file() else None)
-        old_readme, new_readme = read("README.md")
+        new = {f: tree_text(root, root / active_dir / folder / f) for f in ("README.md", "Suggested.lean")}
+        refused = next((why for _text, why in new.values() if why), "")
+        if refused:
+            hits += [f"{p}: not a supplier addition ({refused})" for p in paths]
+            continue
+        old_readme, new_readme = file_at(root, base, f"{prefix}{folder}/README.md"), new["README.md"][0]
         if files == {"README.md"} and old_readme is not None and additions.tags_only_change(old_readme,
                                                                                          new_readme or ""):
             continue                          # section tags added and nothing else: no change
-        old_lean, new_lean = read("Suggested.lean")
+        old_lean, new_lean = file_at(root, base, f"{prefix}{folder}/Suggested.lean"), new["Suggested.lean"][0]
         result = additions.supplier_addition(
             name, old_readme, new_readme if new_readme is not None else "", old_lean, new_lean,
             others=sorted(files - {"README.md", "Suggested.lean"}), folder=f"{prefix}{folder}")
