@@ -1200,8 +1200,11 @@ class Lane:
         """`scratch/needs.md`: for each numbered subsection of the README, the sections of the README its
         text cites and its `*Needs:*` line does not list (`needs.report`). Computed from the text alone."""
         try:
+            own = worktree_text(ws, readme, errors="strict")
+            if own is None:
+                return                      # (not read: `worktree_text` logged why)
             rel = readme.relative_to(ws.board) if readme.is_relative_to(ws.board) else readme.name
-            text, count = needs_lines.report(readme.read_text(encoding="utf-8"), str(rel))
+            text, count = needs_lines.report(own, str(rel))
         except Exception as exc:  # noqa: BLE001 - a tool for the agent: its failure must never fail the round
             print(f"{ws.job_dir.name}: the `*Needs:*` lines were not compared ({type(exc).__name__}: {str(exc)[:160]})")
             return
@@ -1229,9 +1232,11 @@ class Lane:
                 print(f"{ws.job_dir.name}: the library's main branch was not compared with the pin "
                       f"(the pin is not a full commit ID: {pin[:80]!r})")
                 return
+            own = worktree_text(ws, readme, errors="strict")
+            if own is None:
+                return                      # (not read: `worktree_text` logged why)
             text, count = librarymain.report(
-                ctx.gh, repo, pin, "main",
-                readme.read_text(encoding="utf-8") + (lean.read_text(encoding="utf-8") if lean.is_file() else ""),
+                ctx.gh, repo, pin, "main", own + (worktree_text(ws, lean, errors="strict") or ""),
                 ctx.state / "library-trees")
         except Exception as exc:  # noqa: BLE001 - as above
             print(f"{ws.job_dir.name}: the library's main branch was not compared with the pin "

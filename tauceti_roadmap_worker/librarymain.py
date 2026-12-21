@@ -15,6 +15,8 @@ import json
 import re
 from pathlib import Path
 
+from . import gates
+
 RARE = 80             # a path word counts when at most this many files of the main tree carry it
 MIN_LEN = 5
 LISTED = 30
@@ -31,9 +33,12 @@ COMMON = {"layer", "layers", "theorem", "lemma", "check", "checks", "definition"
 
 
 def pinned_rev(content: Path, package: str) -> str:
-    """The commit `lake-manifest.json` of the checkout pins `package` at ('' when it does not say)."""
+    """The commit `lake-manifest.json` of the checkout pins `package` at ('' when it does not say). The
+    checkout may be a pull request's head: the manifest is read through `gates.tree_text`, which follows no
+    link, and one it does not read says nothing."""
     try:
-        manifest = json.loads((content / "lake-manifest.json").read_text(encoding="utf-8"))
+        text, _refused = gates.tree_text(Path(content), Path(content) / "lake-manifest.json", errors="strict")
+        manifest = json.loads(text) if text is not None else None
     except (OSError, ValueError):
         return ""
     packages = manifest.get("packages") if isinstance(manifest, dict) else None

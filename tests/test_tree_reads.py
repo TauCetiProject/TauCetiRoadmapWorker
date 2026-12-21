@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import additions, gates, gitops, libsearch, openroadmaps, overlaps, signatures
+from tauceti_roadmap_worker import (additions, gates, gitops, librarymain, libsearch, openroadmaps, overlaps,
+                                    signatures)
 from tauceti_roadmap_worker.board import new_job
 from tauceti_roadmap_worker.lanes import Context, LaneError, lane_for
 from tauceti_roadmap_worker.lanes import base as lane_base
@@ -163,6 +164,16 @@ def site_library_matches(t, mp):
     lane_base.Lane().prepare_library_matches(new_job("PKG-Foo"), t.ctx, t.ws, t.folder / "Suggested.lean")
 
 
+def site_library_main(t, mp):
+    """The lead on the library past the pin, which reads the head's manifest for the pin as well."""
+    package = t.ctx.cfg.repositories.library.rsplit("/", 1)[-1]
+    (t.head / "lake-manifest.json").write_text('{"packages": [{"name": "%s", "rev": "%s"}]}' % (package, H1))
+    t.ctx.gh = object()
+    mp.setattr(librarymain, "report", lambda *a, **k: ("", 0))
+    lane_base.Lane().prepare_library_main(t.ctx, t.ws, t.folder / "README.md", t.folder / "Suggested.lean")
+    assert t.head / "lake-manifest.json" in t.asked
+
+
 def site_overlaps(t, mp):
     mp.setattr(overlaps, "report", no_report)
     lane_base.Lane().prepare_overlaps(new_job("PKG-Foo"), t.ctx, t.ws, {"prs": []}, t.folder / "README.md")
@@ -241,7 +252,8 @@ SITES = [(site_gate, ["README.md", "Suggested.lean", "metadata.toml"]), (site_re
          (site_order_for_review, ["README.md", "Suggested.lean"]), (site_review_values, ["README.md"]),
          (site_review_citations, ["README.md"]), (site_gate_round_order, ["README.md", "Suggested.lean"]),
          (site_sign_problems, ["README.md"]), (site_tools, ["README.md", "Suggested.lean"]),
-         (site_library_matches, ["Suggested.lean"]), (site_overlaps, ["README.md"]),
+         (site_library_matches, ["Suggested.lean"]), (site_library_main, ["README.md", "Suggested.lean"]),
+         (site_overlaps, ["README.md"]),
          (site_signatures, ["Suggested.lean"]), (site_elaboration, ["Suggested.lean"]),
          (site_redteam_sections, ["README.md"]), (site_redteam_citations, ["README.md"]),
          (site_redteam_unread, ["README.md", "Suggested.lean"]), (site_fix_order, ["README.md", "Suggested.lean"]),
@@ -464,3 +476,17 @@ def test_an_errata_round_takes_no_manifest_through_a_link(tree):
     (tree.folder / "sources.toml").symlink_to(tree.tmp / "elsewhere.toml")
     assert lane.manifest_file(job, tree.ctx, tree.ws) == tree.ws.package(tree.ctx.cfg, "Foo") / "sources.toml"
     assert "sources.toml` at" not in str(tree.ws.extra.get("manifest"))
+
+
+def test_the_pin_of_the_library_is_taken_from_no_manifest_through_a_link(tmp_path):
+    """`librarymain.pinned_rev` reads a head's `lake-manifest.json` only as a regular file of that head: a link
+    there pins nothing, whatever it points at."""
+    (tmp_path / "elsewhere.json").write_text('{"packages": [{"name": "Lib", "rev": "%s"}]}' % H1)
+    head = tmp_path / "head"
+    head.mkdir()
+    (head / "lake-manifest.json").symlink_to(tmp_path / "elsewhere.json")
+    assert librarymain.pinned_rev(head, "Lib") == ""
+    assert librarymain.pinned_rev(tmp_path, "Lib") == ""          # (no manifest there)
+    (head / "lake-manifest.json").unlink()
+    (head / "lake-manifest.json").write_text((tmp_path / "elsewhere.json").read_text())
+    assert librarymain.pinned_rev(head, "lib") == H1
