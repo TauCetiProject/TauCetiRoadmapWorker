@@ -50,14 +50,15 @@ import subprocess
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import combinations, pairwise
 from pathlib import Path
 from urllib.parse import unquote
 
-from . import additions, depgraph, sectiontags
+from . import additions, depgraph, sections, sectiontags
 from . import openroadmaps as o
 from .gates import IMPORT_KEYWORD
+from .mergeorder import dropped_numbers
 
 NEIGHBOURS = 5          # closest open roadmaps listed for a README
 MIN_SIMILARITY = 0.08   # below this cosine two READMEs share only the house style
@@ -190,13 +191,7 @@ def _batch(state: Path, specs: list[str], strip: bool = True) -> list[str | None
     if not specs:
         return []
     git = ["git", "-C", str(o.mirror(state)), "cat-file"]
-    named = subprocess.run([*git, "--batch-check"], input="\n".join(specs).encode() + b"\n", capture_output=True,
-                           check=True).stdout.split(b"\n")
-    blobs: list[bytes | None] = []
-    for line in named[:len(specs)]:
-        header = line.split()
-        blobs.append(header[0] if len(header) == 3 and header[1] == b"blob" else None)
-    blobs += [None] * (len(specs) - len(blobs))
+    blobs = [found[0] if found else None for found in _named(state, specs)]
     distinct = list(dict.fromkeys(b for b in blobs if b is not None))
     by_blob: dict[bytes, str] = {}
     if distinct:
@@ -223,6 +218,27 @@ def _batch(state: Path, specs: list[str], strip: bool = True) -> list[str | None
     return out_texts
 
 
+def _named(state: Path, specs: list[str]) -> list[tuple[bytes, int] | None]:
+    """The blob each `<tree-ish>:<path>` of the mirror names and its size in bytes (`git cat-file
+    --batch-check`), None when the path is not there or is no blob; nothing is read."""
+    if not specs:
+        return []
+    named = subprocess.run(["git", "-C", str(o.mirror(state)), "cat-file", "--batch-check"],
+                           input="\n".join(specs).encode() + b"\n", capture_output=True, check=True).stdout.split(b"\n")
+    out: list[tuple[bytes, int] | None] = []
+    for line in named[:len(specs)]:
+        header = line.split()
+        out.append((header[0], int(header[2])) if len(header) == 3 and header[1] == b"blob" else None)
+    return out + [None] * (len(specs) - len(out))
+
+
+def _blob_text(state: Path, blob: str) -> str:
+    """The text of the blob `blob` of the mirror. Raises subprocess.CalledProcessError when it is not there."""
+    out = subprocess.run(["git", "-C", str(o.mirror(state)), "cat-file", "blob", blob], capture_output=True,
+                         check=True, timeout=120)
+    return out.stdout.decode("utf-8", errors="replace")
+
+
 def _merge_base(state: Path, a: str, b: str) -> str:
     result = subprocess.run(["git", "-C", str(o.mirror(state)), "merge-base", a, b], capture_output=True, text=True,
                             check=False)
@@ -240,6 +256,46 @@ def readmes(state: Path, index: dict) -> list[tuple[str, str, str]]:
     folders = {folder for _w, _r, _n, folder in places}
     return [(where, name, named_links(text, folder, folders))
             for (where, _r, name, folder), text in zip(places, texts, strict=True) if text]
+
+
+def added_suppliers(state: Path, index: dict, skip: int = 0, ours: dict[str, int] | None = None
+                    ) -> dict[str, sections.Supplier]:
+    """Roadmap -> `sections.Supplier` for every roadmap an open pull request adds (its `adds`: on main
+    neither in the active nor in the completed folder), at the head of the pull request the merge order
+    records as adding it. A roadmap the pool's own pull request adds (`ours`, `mergeorder.pool_adders`)
+    is read there, draft or not, and nowhere else: another author's folder of the same name never stands
+    in for it. Of the others that add a roadmap with a README, a ready one before a draft, then the
+    lowest number, as `mergeorder.survey` chooses, never one the operator lists in `dropped-external.txt`
+    (`mergeorder.dropped_numbers`). Never `skip`, the pull request of the roadmap checked (its own
+    folders are in the tree checked, as its head has them now). The other pull requests that add a
+    roadmap of that name are named with it (`Supplier.others`).
+
+    The READMEs are named and sized here (`_named`), never read: a supplier's text is read from its
+    blob only when the check needs it (`Supplier.read`), and never from a checkout of a head. A folder
+    whose path holds a line break (a head chooses its paths) would be two lines of git's batch input,
+    and is left out."""
+    ours, dropped = ours or {}, dropped_numbers(state)
+    adding: dict[str, list[int]] = {}
+    found = []
+    for p in index.get("prs", []):
+        number = int(p["pr"])
+        if number == skip:
+            continue
+        for name in p.get("adds") or []:
+            adding.setdefault(name, []).append(number)
+            folder = (p.get("folders") or {}).get(name) or ""
+            eligible = number == ours[name] if name in ours else number not in dropped
+            if eligible and folder and "\n" not in folder:
+                found.append((name, bool(p.get("draft")), number, str(p.get("head") or ""), folder))
+    found.sort()
+    named = _named(state, [f"{o.pr_ref(number)}:{folder}/README.md" for _n, _d, number, _h, folder in found])
+    out: dict[str, sections.Supplier] = {}
+    for (name, _draft, number, head, _folder), blob in zip(found, named, strict=True):
+        if blob is not None and name not in out:
+            out[name] = sections.Supplier(number, head, blob[0].decode(), blob[1],
+                                          partial(_blob_text, state, blob[0].decode()),
+                                          tuple(sorted(n for n in adding[name] if n != number)))
+    return out
 
 
 # A nested roadmap's link to the README of the roadmap it sits in names no folder: `](../README.md#id)`, or

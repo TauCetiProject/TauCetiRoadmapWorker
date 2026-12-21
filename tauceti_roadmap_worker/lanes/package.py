@@ -52,7 +52,7 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
     if ctx.cfg.gates.require_section_check:
-        gates.record_section_check(result, package_section_check(ctx, ws, name, readme))
+        gates.record_section_check(result, package_section_check(ctx, ws, name, readme, opts.open_suppliers))
     problems = [f"missing {', '.join(missing)}"] if missing else []
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
@@ -62,14 +62,18 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
 
 
-def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str) -> sections.SectionCheck:
+def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str,
+                          suppliers: dict[str, sections.Supplier] | None = None) -> sections.SectionCheck:
     """The content repository's section check of a package README, over the round's content checkout
-    (`sections.check_overlay`), once per README text in a round: a fix checks the package before its
-    agent and again after it."""
+    (`sections.check_overlay`), with the roadmaps open pull requests add (`suppliers`,
+    `GateOptions.open_suppliers`), once per README text and supplier READMEs (their blobs) in a round: a
+    fix checks the package before its agent and again after it."""
     done = ws.extra.setdefault("section_checks", {})
-    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest())
+    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest(),
+           tuple(sorted((supplier, s.pr, s.blob) for supplier, s in (suppliers or {}).items())))
     if key not in done:
-        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir)
+        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir, suppliers,
+                                           ctx.cfg.roadmap.completed_dir)
     return done[key]
 
 

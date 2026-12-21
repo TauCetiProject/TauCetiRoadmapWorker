@@ -392,6 +392,71 @@ def test_an_id_a_pull_requests_own_revision_defines_is_its_own(tmp_path, monkeyp
                                                                                    (40, "Lattices", "zed")]
 
 
+def test_the_roadmaps_open_pull_requests_add_at_the_pull_request_the_merge_order_records(tmp_path, monkeypatch):
+    """Each roadmap an open pull request adds, at the head of the one the merge order records as adding it (a
+    ready one before a draft, then the lowest number; never one the operator dropped, nor the pull request of
+    the roadmap checked), its README named and sized and read only when asked, as it is there (its section tags
+    kept); the others that add it named with it. A revision of a roadmap on main adds none."""
+    from tauceti_roadmap_worker.lanes.base import open_cycle_inputs
+    spectral = tagged("# Roadmap: spectral\n\n## Layer 1: prices\n\n### 1.1 Prices\n")
+    cfg, index = build(tmp_path, monkeypatch, [MAIN],
+                       [(7, "alice", 0, {"TauCetiRoadmap/Spectral/README.md": "# an older draft\n"}),
+                        (9, "carol", 0, {"TauCetiRoadmap/Spectral/README.md": spectral,
+                                         "TauCetiRoadmap/Other/README.md": "# other\n"}),
+                        (8, "bob", 0, RENUMBER)])
+    state = cfg.state_dir()
+    next(p for p in index["prs"] if p["pr"] == 7)["draft"] = True
+    got = overlaps.added_suppliers(state, index)
+    assert sorted(got) == ["Other", "Spectral"]
+    assert (got["Spectral"].pr, got["Spectral"].others, got["Spectral"].read()) == (9, (7,), spectral)
+    assert got["Spectral"].size == len(spectral.encode())
+    assert got["Spectral"].head == next(p["head"] for p in index["prs"] if p["pr"] == 9)
+    assert got["Spectral"].label("Spectral") == f"Spectral (#9 at {got['Spectral'].head[:7]}; also added by #7)"
+    assert overlaps.added_suppliers(state, index, skip=9)["Spectral"].read() == "# an older draft\n"
+    (state / "dropped-external.txt").write_text("#9\n")
+    assert sorted((n, s.pr, s.others) for n, s in overlaps.added_suppliers(state, index).items()) == [
+        ("Spectral", 7, (9,))]                     # (the dropped one is still named as adding it)
+    assert mergeorder.dropped_numbers(state) == {9}
+    # The pool's own pull request that adds a roadmap is the supplier, draft or not, dropped or not, as in the
+    # merge order's chain; no other author's folder of that name stands in for it, not even when it is skipped.
+    assert overlaps.added_suppliers(state, index, ours={"Spectral": 9})["Spectral"].pr == 9
+    (state / "dropped-external.txt").unlink()
+    pooled = overlaps.added_suppliers(state, index, ours={"Spectral": 7})
+    assert (pooled["Spectral"].pr, pooled["Spectral"].others) == (7, (9,))
+    assert pooled["Spectral"].read() == "# an older draft\n"
+    assert "Spectral" not in overlaps.added_suppliers(state, index, skip=7, ours={"Spectral": 7})
+    assert "Spectral" not in overlaps.added_suppliers(state, index, ours={"Spectral": 5})        # (not open)
+    assert overlaps.added_suppliers(state, {}) == {}
+    ctx = SimpleNamespace(cfg=cfg, gh=None, dry_run=False, state=state)
+    ws = SimpleNamespace(extra={"pr": 9}, job_dir=tmp_path / "job")
+    inputs = open_cycle_inputs(ctx, ws)           # the job's own pull request is no supplier
+    assert {n: s.pr for n, s in inputs["open_suppliers"].items()} == {"Spectral": 7} and inputs["pull_request"] == 9
+    # the port's draft pull request whose marker names the roadmap, as the round listed them
+    ws = SimpleNamespace(extra={"prs": [{"pr": 7, "name": "Spectral"}]}, job_dir=tmp_path / "job")
+    assert open_cycle_inputs(ctx, ws)["open_suppliers"]["Spectral"].pr == 7
+    # a mirror the suppliers cannot be read from leaves the cycle check as it was
+    def broken(*a, **k):
+        raise subprocess.CalledProcessError(128, "git")
+    monkeypatch.setattr(overlaps, "added_suppliers", broken)
+    kept = open_cycle_inputs(ctx, ws)
+    assert kept["open_suppliers"] == {} and kept["open_readmes"] == inputs["open_readmes"] != []
+    cfg.gates.require_depcheck = False
+    assert open_cycle_inputs(ctx, ws) == {}
+
+
+def test_the_pools_own_pull_requests_are_the_merge_orders():
+    """The port's pull request by its marker, a later one of the same name winning; else one an operator or a
+    pool member opened that adds a roadmap of the merge order and is not dropped, the lowest number first."""
+    prs = [{"pr": 7, "name": "Spectral"}, {"pr": 8, "name": "Family/Nested"}, {"pr": 9, "name": "Spectral"}]
+    index = {"prs": [{"pr": 12, "author": "Dave", "adds": ["Other", "Unlisted"]},
+                     {"pr": 11, "author": "dave", "adds": ["Other", "Spectral"]},
+                     {"pr": 13, "author": "erin", "adds": ["Third"]},
+                     {"pr": 14, "author": "dave", "adds": ["Fourth"]}]}
+    order = ["Spectral", "Nested", "Other", "Third", "Fourth"]
+    assert mergeorder.pool_adders(prs, index, {"dave"}, order, {14}) == {"Spectral": 9, "Nested": 8, "Other": 11}
+    assert mergeorder.pool_adders([], index, {"dave"}, [], set()) == {}
+
+
 def test_report_all_and_the_command(world, capsys):
     cfg, index = world
     text = overlaps.report_all(cfg.state_dir(), index)
