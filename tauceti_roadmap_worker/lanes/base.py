@@ -301,10 +301,11 @@ def readme_sign_problems(ctx: Context, ws: Workspace, name: str, readme: Path, b
     `roadmap_definitions`, worded by `depgraph.sign_refusal`: the rule, then each citation with its line and its
     corrected form). A new README (`before` None) is checked in full; a changed one only on the lines the change
     added or changed, `before` being its text before the agent ran, so that the backlog of an older README
-    never blocks an unrelated repair. Nothing when the README is missing: the lane's other checks say so."""
-    if not readme.is_file():
+    never blocks an unrelated repair. Nothing when the README is missing, or below the worktree and not read
+    (`worktree_text`): the lane's other checks say so."""
+    text = worktree_text(ws, readme, errors="strict")
+    if text is None:
         return []
-    text = readme.read_text(encoding="utf-8")
     if before is not None and before == text:
         return []
     return depgraph.sign_refusal(depgraph.sign_problems(text, name.rsplit("/", 1)[-1], known_roadmaps(ctx, ws), before,
@@ -401,23 +402,41 @@ def sibling_readmes(state: Path, active_dir: str, prs: list[dict] | None = None)
     roadmap (`RepresentationTheory/SchurWeyl`) is found below the active directory whatever name the
     pull request was adopted under; a pull request adopted under its family's name contributes the
     nested roadmaps it touches (2026-10-30: cycles through SmoothBanachRepresentations were invisible
-    because the family index README stood in for the nested roadmap's)."""
+    because the family index README stood in for the nested roadmap's). A snapshot is the tree of a pull
+    request: each README is read through `gates.tree_text`, and one it does not read (a symbolic link) is
+    left out, with a line saying why in its fixed words, printed once a process; whether a file is there is
+    asked without following a link (`gates.tree_kind`)."""
     out = {}
     for p in prs if prs is not None else cached_prs(state):
-        root = rev_dir(state, p["pr"]) / active_dir
+        tree = rev_dir(state, p["pr"])
+        root = tree / active_dir
         name = p["name"]
         direct = root / name / "README.md"
-        found = [direct] if direct.is_file() else sorted(root.glob(f"**/{name}/README.md")) if root.is_dir() else []
+        found = ([direct] if gates.tree_kind(tree, direct) else sorted(root.glob(f"**/{name}/README.md"))
+                 if gates.tree_kind(tree, root) == "dir" else [])
+        readmes = []
         for path in found:
             folder = path.parent
             nested = [q for q in folder.glob("*/README.md") if q.parent != folder]
-            if nested and (folder / "metadata.toml").is_file() and not (folder / "Suggested.lean").is_file():
+            if (nested and gates.tree_kind(tree, folder / "metadata.toml")
+                    and not gates.tree_kind(tree, folder / "Suggested.lean")):
                 # a family index: its nested roadmaps are the siblings (the pull request's own folder among them)
-                for q in nested:
-                    out.setdefault(q.parent.name, q.read_text(encoding="utf-8", errors="replace"))
+                readmes += [(q.parent.name, q) for q in nested]
             else:
-                out.setdefault(folder.name, path.read_text(encoding="utf-8", errors="replace"))
+                readmes.append((folder.name, path))
+        for roadmap, path in readmes:
+            text, refused = gates.tree_text(tree, path)
+            if refused:
+                line = f"the snapshot of #{p['pr']}: {refused}"
+                if line not in SNAPSHOT_REFUSALS:            # (once a process: the helper runs at every gate)
+                    SNAPSHOT_REFUSALS.add(line)
+                    print(line)
+            elif text is not None:
+                out.setdefault(roadmap, text)
     return out
+
+
+SNAPSHOT_REFUSALS: set[str] = set()       # the lines `sibling_readmes` printed
 
 
 OPEN_CYCLE_INDEX_AGE = 600      # seconds: the oldest index of open pull requests the gate's cycle check reads
@@ -766,6 +785,42 @@ def note_line(ws: Workspace, line: str) -> None:
         pass
 
 
+def lane_tree(ws: Workspace, path: Path) -> Path | None:
+    """The tree of the lane that holds `path` as written: the worktree of the content repository
+    (`ws.workdir`, in the pull-request lanes a head somebody else wrote), else the board checkout, the job's
+    folder or the content checkout; None for a path below none of them."""
+    path = Path(path)
+    return next((root for root in (ws.workdir, ws.board, ws.job_dir, ws.content) if path.is_relative_to(root)), None)
+
+
+def worktree_read(ws: Workspace, path: Path, errors: str = "replace") -> tuple[str | None, str]:
+    """(the text of the file `path`, ''); (None, '') when there is none; (None, why it is not read). Every
+    file is read through `gates.tree_text` from the lane's tree that holds it (`lane_tree`), which follows
+    no link and reads only a regular file; a path below none of the lane's trees is not read. Why a file is
+    not read is also a line of the round's log, once, in fixed words that name paths of the tree and nothing
+    of what a link points at."""
+    root = lane_tree(ws, path)
+    if root is None:
+        text, refused = None, f"a path outside the lane's trees is not read ({gates.NOT_FOLLOWED})"
+    else:
+        text, refused = gates.tree_text(root, Path(path), errors=errors)
+    if refused and refused not in ws.extra.get("notes", []):
+        note_line(ws, refused)
+    return text, refused
+
+
+def worktree_text(ws: Workspace, path: Path, errors: str = "replace") -> str | None:
+    """`worktree_read`'s text: None when the file is missing or not read (the log says why)."""
+    return worktree_read(ws, path, errors)[0]
+
+
+def worktree_kind(ws: Workspace, path: Path) -> str:
+    """`gates.tree_kind` of `path` in the lane's tree that holds it (`lane_tree`): what it is, asked without
+    following a link; "other" for a path below none of the lane's trees."""
+    root = lane_tree(ws, path)
+    return "other" if root is None else gates.tree_kind(root, Path(path))
+
+
 def repair_order_file(ctx: Context, ws: Workspace, name: str, readme: str, lean: str, path: Path,
                       carry: bool = False) -> Path:
     """The merge-order file a gate checks the roadmap against, once its UPWARD edges are repaired
@@ -1094,10 +1149,12 @@ class Lane:
 
     def citation_target(self, job: Job, ctx: Context, ws: Workspace) -> Path | None:
         """The README whose citations the worker resolves before the agent runs: the one the lane
-        works on (`readme`), else the package's, else the design's; None when there is none yet."""
+        works on (`readme`), else the package's, else the design's; None when there is none yet. Whether a
+        README is there is asked without following a link (`worktree_kind`): a link is there, and its read
+        is refused."""
         pkg = ws.package(ctx.cfg, job.name)
         for path in (ws.extra.get("readme"), pkg / "README.md", pkg / "design" / "README.md"):
-            if path and Path(path).is_file():
+            if path and worktree_kind(ws, Path(path)):
                 return Path(path)
         return None
 
@@ -1122,9 +1179,11 @@ class Lane:
         self.prepare_overlaps(job, ctx, ws, index, readme)
         lean = readme.parent / "Suggested.lean"
         try:
+            text = worktree_text(ws, readme, errors="strict")
+            if text is None:
+                return                      # (not read: `worktree_text` logged why)
             citations, names, why = openroadmaps.resolve(
-                ctx.state, index, readme.read_text(encoding="utf-8"), own=job.name,
-                lean=lean.read_text(encoding="utf-8") if lean.is_file() else "",
+                ctx.state, index, text, own=job.name, lean=worktree_text(ws, lean, errors="strict") or "",
                 packages=openroadmaps.packages_dir(ws.content))
         except Exception as exc:  # noqa: BLE001 - as above
             print(f"{ws.job_dir.name}: the citations were not resolved ({type(exc).__name__}: {str(exc)[:160]})")
@@ -1190,7 +1249,10 @@ class Lane:
         if not getattr(ctx.cfg.prreview, "library_search", True) or ctx.dry_run or not lean.is_file():
             return
         try:
-            found, note = libsearch.search(lean.read_text(encoding="utf-8"))
+            source = worktree_text(ws, lean, errors="strict")
+            if source is None:
+                return                      # (not read: `worktree_text` logged why; nothing is searched)
+            found, note = libsearch.search(source)
             rel = lean.relative_to(ws.board) if lean.is_relative_to(ws.board) else lean.name
             text, strong = libsearch.report(found, note, str(rel))
         except Exception as exc:  # noqa: BLE001 - a tool for the agent: its failure must never fail the round
@@ -1213,8 +1275,11 @@ class Lane:
         adding = self.gap_mode(job, ctx, ws) == "add"
         try:
             packages = board_additions(ctx, ws, job.name) if adding and not pr else None
-            text, facts = overlaps.report(ctx.state, index, job.name, readme.read_text(encoding="utf-8"), pr=pr,
-                                          adding=adding, packages=packages or None)
+            own = worktree_text(ws, readme, errors="strict")
+            if own is None:
+                return                      # (not read: `worktree_text` logged why)
+            text, facts = overlaps.report(ctx.state, index, job.name, own, pr=pr, adding=adding,
+                                          packages=packages or None)
         except Exception as exc:  # noqa: BLE001 - a tool for the agent: its failure must never fail the round
             print(f"{ws.job_dir.name}: the overlaps were not computed ({type(exc).__name__}: {str(exc)[:160]})")
             return
@@ -1304,9 +1369,12 @@ class Lane:
         if setup is None or not setup.ready:
             return
         # The project's forbidden patterns are read before anything is elaborated (`signatures.elaborate`
-        # itself refuses a file that runs code at elaboration).
-        forbidden = gates.scan_forbidden(lean.read_text(encoding="utf-8", errors="replace"),
-                                         list(getattr(ctx.cfg.gates, "forbidden_patterns", []) or []))
+        # itself refuses a file that runs code at elaboration). A file below the worktree that is not read
+        # (`worktree_text`, which logs why) is not elaborated either: Lean would read what a link points at.
+        source = worktree_text(ws, lean)
+        if source is None:
+            return
+        forbidden = gates.scan_forbidden(source, list(getattr(ctx.cfg.gates, "forbidden_patterns", []) or []))
         if forbidden:
             found = signatures.Transcript([], [], f"the file matches the project's forbidden patterns (line "
                                                   f"{forbidden[0].line}), so the worker does not elaborate it")
@@ -1315,7 +1383,11 @@ class Lane:
             ws.extra["signatures"] = (path, 0, 0, found.reason)
             return
         try:
-            found = signatures.elaborate(ctx.cfg.gates.elaborate, lean, ws.scratch / "signatures", ws.content)
+            strict = worktree_text(ws, lean, errors="strict")
+            if strict is None:
+                return
+            found = signatures.elaborate(ctx.cfg.gates.elaborate, lean, ws.scratch / "signatures", ws.content,
+                                         text=strict)
         except Exception as exc:  # noqa: BLE001 - a tool for the agent: its failure must never fail the round
             print(f"{ws.job_dir.name}: the signatures were not elaborated ({type(exc).__name__}: {str(exc)[:160]})")
             return
@@ -1459,7 +1531,8 @@ class Lane:
             request.replace(ws.scratch / "needs-references.previous.toml")
         manifest_path = self.manifest_file(job, ctx, ws)
         try:
-            own = tomllib.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else None
+            text = worktree_text(ws, manifest_path, errors="strict")        # (the lane's trees, no link followed)
+            own = tomllib.loads(text) if text is not None else None
         except tomllib.TOMLDecodeError as exc:
             ws.extra["source_texts"] = f"none: the manifest does not parse ({exc})"
             return

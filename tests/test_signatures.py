@@ -107,8 +107,9 @@ def test_a_lane_writes_the_transcript_and_lists_it(tmp_path, monkeypatch):
     ws.scratch.mkdir(parents=True)
     calls = []
 
-    def fake(command, lean, out_dir, cwd):
+    def fake(command, lean, out_dir, cwd, text=None):
         calls.append((command, lean, cwd))
+        assert text == lean.read_text()                  # (the lane hands over the text it read)
         decls = sig.declarations(lean.read_text())
         return sig.transcript(lean.read_text(), TEXT_OUTPUT, decls, sig.augmented(lean.read_text(), decls)[1])
     monkeypatch.setattr(sig, "elaborate", fake)
@@ -158,7 +159,7 @@ def test_a_pass_uses_ready_packages_without_fetching_and_skips_forbidden_files(t
         fetches.append(fetch)
         return LakeSetup(tmp_path) if ready["value"] else LakeSetup(tmp_path, reason="not fetched yet")
     monkeypatch.setattr(base, "prepare_lake", fake_lake)
-    monkeypatch.setattr(sig, "elaborate", lambda command, lean, out_dir, cwd: sig.transcript(
+    monkeypatch.setattr(sig, "elaborate", lambda command, lean, out_dir, cwd, text=None: sig.transcript(
         T, TEXT_OUTPUT, sig.declarations(T), sig.augmented(T, sig.declarations(T))[1]))
 
     class Ctx:

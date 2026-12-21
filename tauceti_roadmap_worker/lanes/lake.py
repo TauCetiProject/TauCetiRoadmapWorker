@@ -24,6 +24,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import gates
+
 PIN_FILES = ("lake-manifest.json", "lean-toolchain", "lakefile.lean", "lakefile.toml")
 CACHE_GET = ("lake", "exe", "cache", "get")
 CACHE_GET_TIMEOUT = 3600
@@ -59,12 +61,19 @@ def lake_on_path() -> str | None:
     return shutil.which("lake")
 
 
-def lake_pin(worktree: Path) -> str:
-    """What decides a checkout's Lake packages (its manifest, toolchain and lakefile), as a short hash."""
+def lake_pin(worktree: Path, own: bool = False) -> str:
+    """What decides a checkout's Lake packages (its manifest, toolchain and lakefile), as a short hash. The
+    checkout may be a pull request's head: each file is read through `gates.tree_file`, and one it does not
+    read (a symbolic link) counts as the fixed words saying why, never as what the link points at. `own`: the
+    operator's own Lake checkout (`external_packages`), whose files are read as they are, links followed."""
     h = hashlib.sha256()
     for name in PIN_FILES:
-        path = worktree / name
-        h.update(name.encode() + b"\0" + (path.read_bytes() if path.is_file() else b"") + b"\0")
+        path = Path(worktree) / name
+        if own:
+            data, refused = (path.read_bytes() if path.is_file() else b""), ""
+        else:
+            data, refused = gates.tree_file(Path(worktree), path)
+        h.update(name.encode() + b"\0" + (data if data is not None else refused.encode()) + b"\0")
     return h.hexdigest()[:16]
 
 
@@ -102,7 +111,7 @@ def external_packages(checkout: Path) -> tuple[Path | None, str]:
         why = "is not a directory"
     elif tree.name != "packages" or tree.parent.name != ".lake" or not (root / "lake-manifest.json").is_file():
         why = "is not the `.lake/packages` of a Lake checkout, so the pin it was built for cannot be verified"
-    elif lake_pin(root) != lake_pin(checkout):
+    elif lake_pin(root, own=True) != lake_pin(checkout):
         why = f"was built for {root}, whose manifest, toolchain or lakefile differ from those of {checkout}"
     else:
         return tree.resolve(), ""

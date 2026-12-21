@@ -3027,6 +3027,94 @@ def test_the_brief_gets_a_value_for_every_placeholder(dry_ctx):  # noqa: F811
     assert "# Review of Foo (pull request #905 at abc1234)" in text and "independent-review-PRREVIEW-Foo~1" in text
 
 
+LINK_REFUSED = " (the worker reads only regular files of the tree, of at most 16 MiB, never through a symbolic link)"
+
+
+def test_a_head_whose_readme_is_a_link_gets_none_of_its_target_into_the_brief(dry_ctx, tmp_path):  # noqa: F811
+    """The brief's values read the head's README through no link: a README that is a link to a file outside
+    the tree gives the brief nothing of that file (no sampled target), and the round's log says once, in
+    fixed words, that it was not read."""
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": "abc1234" + "0" * 33, "owner": "carol", "name": "Foo"})
+    lane = lane_for(job)
+    ws = lane.prepare(job, dry_ctx)
+    outside = tmp_path / "elsewhere.md"
+    outside.write_text("# Roadmap: elsewhere\n\n## Layer 1: hidden\n\n### 1.1 The target q7x3\n\nProve q7x3.\n")
+    readme = ws.extra["readme"]
+
+    def values():
+        return {**lane.common_values(job, dry_ctx, ws), **lane.values(job, dry_ctx, ws)}
+    readme.write_text(outside.read_text())
+    assert "q7x3" in values()["SAMPLE"]                     # as a regular file, the README is sampled
+    readme.unlink()
+    readme.symlink_to(outside)
+    linked = values()
+    assert not any("q7x3" in str(v) for v in linked.values())
+    assert "q7x3" not in prompts.render("prreview", linked)
+    values()
+    refused = "'TauCetiRoadmap/Foo/README.md' is a symbolic link: not read" + LINK_REFUSED
+    assert ws.extra["notes"].count(refused) == 1 and not any("q7x3" in n for n in ws.extra["notes"])
+
+
+def test_the_lanes_read_a_pull_requests_tree_through_no_link(tmp_path, capsys, monkeypatch):
+    """Every file a lane reads is read through no link from the lane's tree that holds it (`worktree_read`:
+    the worktree, the board checkout, the job's folder, the content checkout), and a path below none of them
+    is not read; a snapshot of another pull request leaves a linked README out, saying so once
+    (`sibling_readmes`); a pin file that is a link counts as the refusal's words, a regular one as it always
+    did, and the operator's own Lake checkout is read as it is (`lake_pin`)."""
+    import hashlib
+    import os
+
+    from tauceti_roadmap_worker.lanes import lake
+    outside = tmp_path / "elsewhere" / "file.md"
+    outside.parent.mkdir()
+    outside.write_text("# Roadmap: q7x3\n")
+    wt, board_dir, content = tmp_path / "wt", tmp_path / "board", tmp_path / "content"
+    (wt / "TauCetiRoadmap" / "Foo").mkdir(parents=True)
+    board_dir.mkdir()
+    content.mkdir()
+    (wt / "TauCetiRoadmap" / "Foo" / "README.md").symlink_to(outside)
+    (board_dir / "notes.md").symlink_to(outside)
+    (board_dir / "plain.md").write_text("plain\n")
+    ws = Workspace(job_dir=tmp_path / "job", scratch=tmp_path / "job" / "s", board=board_dir, content=content,
+                   workdir=wt, report=board_dir / "r.md", branch="b")
+    ws.job_dir.mkdir()
+    assert lane_base.worktree_read(ws, wt / "TauCetiRoadmap" / "Foo" / "README.md") == (
+        None, "'TauCetiRoadmap/Foo/README.md' is a symbolic link: not read" + LINK_REFUSED)
+    assert lane_base.worktree_text(ws, wt / "TauCetiRoadmap" / "Foo" / "README.md") is None
+    assert len(ws.extra["notes"]) == 1                                  # (once)
+    assert lane_base.worktree_text(ws, board_dir / "notes.md") is None and lane_base.worktree_text(
+        ws, board_dir / "plain.md") == "plain\n"
+    assert lane_base.worktree_read(ws, outside) == (None, "a path outside the lane's trees is not read" + LINK_REFUSED)
+    assert lane_base.worktree_kind(ws, wt / "TauCetiRoadmap" / "Foo" / "README.md") == "link"
+    assert not any("q7x3" in n for n in ws.extra["notes"])
+    # another pull request's snapshot
+    monkeypatch.setattr(lane_base, "SNAPSHOT_REFUSALS", set())
+    state = tmp_path / "state"
+    for pr, name in ((906, "Bar"), (907, "Baz")):
+        (lane_base.rev_dir(state, pr) / "TauCetiRoadmap" / name).mkdir(parents=True)
+    (lane_base.rev_dir(state, 906) / "TauCetiRoadmap" / "Bar" / "README.md").symlink_to(outside.parent / "gone.md")
+    (lane_base.rev_dir(state, 907) / "TauCetiRoadmap" / "Baz" / "README.md").write_text("# Roadmap: baz\n")
+    prs = [{"pr": 906, "name": "Bar"}, {"pr": 907, "name": "Baz"}]
+    capsys.readouterr()
+    assert lane_base.sibling_readmes(state, "TauCetiRoadmap", prs) == {"Baz": "# Roadmap: baz\n"}
+    assert lane_base.sibling_readmes(state, "TauCetiRoadmap", prs) == {"Baz": "# Roadmap: baz\n"}
+    printed = capsys.readouterr().out
+    assert printed.count("the snapshot of #906: 'TauCetiRoadmap/Bar/README.md' is a symbolic link: not read") == 1
+    # (a link to nothing is said to be a link, as one to a file is: its target is never looked at)
+    # the pin files
+    (wt / "lean-toolchain").write_text("leanprover/lean4:v4.0.0\n")
+    old = hashlib.sha256(b"".join(n.encode() + b"\0" + ((wt / n).read_bytes() if (wt / n).is_file() else b"") + b"\0"
+                                  for n in lake.PIN_FILES)).hexdigest()[:16]
+    assert lake.lake_pin(wt) == old
+    (tmp_path / "manifest.json").write_text("{}\n")
+    (wt / "lake-manifest.json").symlink_to(tmp_path / "manifest.json")
+    linked = lake.lake_pin(wt)
+    assert lake.lake_pin(wt, own=True) != linked                         # the operator's own: the link followed
+    os.unlink(wt / "lake-manifest.json")
+    (wt / "lake-manifest.json").write_text("{}\n")
+    assert linked not in (old, lake.lake_pin(wt)) and lake.lake_pin(wt) == lake.lake_pin(wt, own=True)
+
+
 class LabelGH(ContentGH):
     """Content pull request #905: its comments and labels; a comment write may be lost or crash."""
 
@@ -3192,7 +3280,7 @@ def test_an_acceptance_with_a_failing_check_set_aside_and_with_small_corrections
         "## C01 — Example 2 is labelled with the wrong group\n\nIt is the dihedral group of order 8.\n\n"
         "## N01 — A link points at a pull request\n\nName the roadmap instead.\n\n## Verified sound")).replace(
         "## Not verifiable\n\n- none\n", "## Not verifiable\n\n- none\n\nAutomatic checks set aside as false "
-        "positives: the merge-order check counts a consumer named in the scope as a supplier.\n"))
+        "positives: the dependency check counts a consumer named in the scope as a supplier.\n"))
     assert [p for p in lane.check(job, ctx, ws) if "provenance" not in p and "Overlap" not in p] == []
     body = lane.comment_body(job, ctx, ws)
     assert "## Small corrections (non-blocking)\n\n1. **C01** Example 2 is labelled with the wrong group" in body
@@ -3208,14 +3296,174 @@ def test_an_acceptance_does_not_pass_over_a_failing_build_or_merge_order_in_sile
     ctx = lane_ctx(review_env, gh=LabelGH())
     job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
     lane, ws = finished_ws(review_env, ctx, job, "accepted", gate_ok=False)
-    silent = [p for p in lane.check(job, ctx, ws) if "merge-order check" in p]
+    silent = [p for p in lane.check(job, ctx, ws) if "dependency check" in p]
     assert len(silent) == 1 and "Automatic checks set aside as false positives" in silent[0]
     ws.report.write_text(ws.report.read_text().replace(
         "## Not verifiable\n\n- none\n", "## Not verifiable\n\n- none\n\nAutomatic checks set aside as false "
-        "positives: the merge-order check counts a consumer named in the scope as a supplier.\n"))
-    assert [p for p in lane.check(job, ctx, ws) if "merge-order check" in p] == []
+        "positives: the dependency check counts a consumer named in the scope as a supplier.\n"))
+    assert [p for p in lane.check(job, ctx, ws) if "dependency check" in p] == []
     passing, ws2 = finished_ws(review_env, ctx, job, "accepted")
-    assert [p for p in passing.check(job, ctx, ws2) if "merge-order check" in p] == []
+    assert [p for p in passing.check(job, ctx, ws2) if "dependency check" in p] == []
+
+
+NOT_FAILED = ("the line `Automatic checks set aside as false positives: …` names “the targeted build”, which did not "
+              "fail at this head")
+
+
+@pytest.mark.parametrize("line,silent,more", [
+    (None, ["the dependency check", "the section check"], []),
+    ("the targeted build counts a warning of a consumer's own file.", ["the dependency check", "the section check"],
+     [NOT_FAILED]),
+    ("the dependency check counts a consumer named in the scope as a supplier.", ["the section check"], []),
+    (("the dependency check counts a consumer named in the scope as a supplier; The Section  Check reads a "
+      "cycle through a roadmap this pull request does not change."), [], []),
+])
+def test_an_acceptance_sets_aside_every_failed_check_by_its_name(review_env, monkeypatch, line, silent, more):
+    """A set-aside line covers only the checks it names, by the name the list of automatic checks gives
+    each: an acceptance at a head where two such checks failed stands only when the line names both, the
+    refusal names those it leaves out, and a name of a check that did not fail here is refused."""
+    monkeypatch.setattr(lane_prreview.gitops, "git", lambda cwd, *args, **kw: H1 + "\n" if args[0] == "rev-parse" else "")
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane, ws = finished_ws(review_env, ctx, job, "accepted")
+    ws.extra["gate"] = gates.GateResult("Foo", counts={"build": 0, "depcheck": 1, "section-needs": 2})
+    if line is not None:
+        ws.report.write_text(ws.report.read_text().replace(
+            "## Not verifiable\n\n- none\n",
+            f"## Not verifiable\n\n- none\n\nAutomatic checks set aside as false positives: {line}\n"))
+    problems = [p for p in lane.check(job, ctx, ws) if "provenance" not in p and "Overlap" not in p]
+    if not silent:
+        assert problems == []                    # the names are plain words: the posted line names no label
+        return
+    refused = [p for p in problems if "not set aside there" in p]
+    assert len(refused) == 1 and "Automatic checks set aside as false positives" in refused[0]
+    assert refused[0].endswith("not set aside there: " + ", ".join(f"“{name}”" for name in silent))
+    assert ("the dependency check reports a cycle" in refused[0]) == ("the dependency check" in silent)
+    assert [p for p in problems if p not in refused] == [f"report: {m}: name only the checks that failed here and "
+                                                         "that you set aside" for m in more]
+
+
+@pytest.mark.parametrize("line,refused", [
+    ("the dependency check, the section check.", "gives the names of the checks and nothing else"),
+    ("the dependency check and the section check", "gives the names of the checks and nothing else"),
+    ("the dependency check, the section check, the targeted build: each reads the scope as a supplier.",
+     "names “the targeted build”, which did not fail at this head"),
+    ("the dependency check and the section check read the scope's consumer as a supplier.", None),
+])
+def test_a_set_aside_line_names_only_this_heads_failures_and_gives_a_reason(review_env, monkeypatch, line, refused):
+    """The line is about this head: a name of a check that did not fail here is refused, and so is a line of
+    names alone; a reason, any words besides the names, is not judged."""
+    monkeypatch.setattr(lane_prreview.gitops, "git", lambda cwd, *args, **kw: H1 + "\n" if args[0] == "rev-parse" else "")
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane, ws = finished_ws(review_env, ctx, job, "accepted")
+    ws.extra["gate"] = gates.GateResult("Foo", counts={"build": 0, "depcheck": 1, "section-needs": 2})
+    ws.report.write_text(ws.report.read_text().replace(
+        "## Not verifiable\n\n- none\n",
+        f"## Not verifiable\n\n- none\n\nAutomatic checks set aside as false positives: {line}\n"))
+    problems = [p for p in lane.check(job, ctx, ws) if "provenance" not in p and "Overlap" not in p]
+    assert [p for p in problems if refused and refused in p] == problems and len(problems) == (1 if refused else 0)
+
+
+@pytest.mark.parametrize("wrap", [
+    "```text\n{line}\n```\n", "~~~\n{line}\n~~~\n", "<!--\n{line}\n-->\n", "<!-- {line} -->\n",
+    "[//]: # ({line})\n", "[note]: <{line}>\n", "> {line}\n",
+])
+def test_a_set_aside_line_counts_only_as_a_visible_line_of_the_review(wrap):
+    """A set-aside line inside a fenced block, inside an HTML comment, as a link reference definition (which
+    renders as nothing) or in a quotation is no visible line of the review: it names nothing."""
+    line = "Automatic checks set aside as false positives: the dependency check reads the scope as a supplier."
+    assert lane_prreview.set_aside_checks(line + "\n") == {"depcheck"}
+    assert lane_prreview.set_aside_checks(wrap.format(line=line)) == set()
+
+
+def test_the_supplier_gap_check_is_named_in_the_brief_only_in_the_mode_that_runs_it():
+    """Under "contract" the brief names three checks and says nothing of a supplier-gap check, whose failure
+    would contradict its own section on declared gaps; under "add" it names the fourth."""
+    texts = {}
+    for mode in ("contract", "add"):
+        values = {k: f"<{k}>" for k in prompts.placeholders("prreview", mode=mode)}
+        texts[mode] = " ".join(prompts.render("prreview", values, mode=mode).split())
+    assert "Those three checks carry a name" in texts["contract"] and "supplier-gap check" not in texts["contract"]
+    assert "“the supplier-gap check”" in texts["add"]
+    assert "A new supplier gap it reports is always a finding" in texts["add"]
+
+
+@pytest.mark.parametrize("status,counts", [
+    ("needs_changes", {"build": 0, "depcheck": 1}),     # whatever the verdict
+    ("accepted", {"build": 0, "depcheck": 0}),          # and where no hard check failed at all
+])
+def test_a_set_aside_line_never_names_a_check_that_did_not_fail_here(review_env, monkeypatch, status, counts):
+    monkeypatch.setattr(lane_prreview.gitops, "git", lambda cwd, *args, **kw: H1 + "\n" if args[0] == "rev-parse" else "")
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane, ws = finished_ws(review_env, ctx, job, status)
+    ws.extra["gate"] = gates.GateResult("Foo", counts=counts)
+    ws.report.write_text(ws.report.read_text().replace(
+        "## Not verifiable\n\n- none\n", "## Not verifiable\n\n- none\n\nAutomatic checks set aside as false "
+        "positives: a process word in a quoted title; the targeted build agrees with it.\n"))
+    assert [p for p in lane.check(job, ctx, ws) if "which did not fail at this head" in p] == [
+        "report: " + NOT_FAILED + ": name only the checks that failed here and that you set aside"]
+
+
+def test_the_list_of_automatic_checks_gives_each_name_before_the_hits():
+    """Each hard check's name is printed under its heading, before the hits a pull request controls, with what
+    a real failure means first; the names are whole words, never part of another."""
+    hits = {"build": ["error: x"] * 25, "depcheck": ["UPWARD: Foo -> Later"], "section-needs": ["CYCLE: §2.1 -> §2.1"],
+            "gaps": ["gap:cog"], "prnum": ["#12"]}
+    document = lane_prreview.gate_document(gates.GateResult("Foo", counts={k: len(v) for k, v in hits.items()},
+                                                            details=hits), H1)
+    for key, (name, _words) in lane_prreview.HARD_CHECKS.items():
+        note = lane_prreview.HARD_CHECK_NOTE.format(name=name)
+        heading = gates.GATE_RULES[key][:1].upper() + gates.GATE_RULES[key][1:]
+        assert document.count(note) == 1
+        assert document.index(heading) < document.index(note) < document.index(hits[key][0])
+    assert document.count("Its name: “") == 4 and "A real failure is a finding" in document
+    assert lane_prreview.set_aside_checks(
+        "Automatic checks set aside as false positives: the section\tcheck reads a cycle that is not there.\n"
+        "The section check is named outside the line, the dependency check too.\n") == {"section-needs"}
+    assert lane_prreview.set_aside_checks(
+        "Automatic checks set aside as false positives: the subsection check, the pre-dependency check and the "
+        "section checker.\n") == set()
+
+
+@pytest.mark.parametrize("unread", ["README.md", "Suggested.lean"])
+@pytest.mark.parametrize("how", ["link", "missing"])
+def test_an_acceptance_is_refused_at_a_head_whose_roadmap_file_was_not_read(review_env, monkeypatch, tmp_path,
+                                                                           unread, how):
+    """A README.md or Suggested.lean the worker could not read as a regular file (a link, or missing) leaves the
+    gate with that alone: the list says that no other check ran, and no acceptance stands, with a set-aside
+    line or without one."""
+    import os
+    monkeypatch.setattr(lane_prreview.gitops, "git", lambda cwd, *args, **kw: H1 + "\n" if args[0] == "rev-parse" else "")
+    root = tmp_path / "head"
+    folder = root / "TauCetiRoadmap" / "Foo"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text("# Roadmap: foo\n\nNeeds: Later §1.\n")
+    (folder / "Real.lean").write_text("import Mathlib\n")
+    (folder / "Suggested.lean").write_text("import Mathlib\n")
+    os.unlink(folder / unread)
+    if how == "link":
+        (folder / unread).symlink_to(folder / ("Real.lean" if unread.endswith(".lean") else "README.md.orig"))
+        (folder / "README.md.orig").write_text("# Roadmap: foo\n")
+    gate = gates.run_gate(root, "Foo", gates.GateOptions(order=["Foo", "Later"], sibling_readmes={"Later": "# x\n"}))
+    assert [k for k, v in gate.counts.items() if v] == ["missing-files"]
+    document = lane_prreview.gate_document(gate, H1)
+    assert lane_prreview.NO_OTHER_CHECK in document
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    job = new_job("PRREVIEW-Foo~1", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo"})
+    lane, ws = finished_ws(review_env, ctx, job, "accepted")
+    ws.extra["gate"] = gate
+    for line in ("", "\nAutomatic checks set aside as false positives: the README is a link in this tree.\n"):
+        ws.report.write_text(ws.report.read_text().replace("## Not verifiable\n\n- none\n",
+                                                           "## Not verifiable\n\n- none\n" + line))
+        refused = [p for p in lane.check(job, ctx, ws)
+                   if "could not read the roadmap's README.md or Suggested.lean" in p]
+        assert len(refused) == 1 and "an acceptance is not possible" in refused[0]
+        assert f"TauCetiRoadmap/Foo/{unread}" in refused[0]
+    lane, ws = finished_ws(review_env, ctx, job, "needs_changes")
+    ws.extra["gate"] = gate
+    assert not any("could not read the roadmap's" in p for p in lane.check(job, ctx, ws))
 
 
 def test_a_verdict_must_name_the_pull_request_and_head_of_its_job():

@@ -63,8 +63,9 @@ def test_a_roadmap_on_main_is_never_placed_or_moved_and_never_decides_a_place(ct
 def test_a_review_of_an_edit_to_a_roadmap_on_main_checks_it_against_the_order_as_it_is(ctx, tmp_path):
     from tauceti_roadmap_worker.lanes.prreview import PRReviewLane
     ws = order_ws(tmp_path, {"Foo"})
-    ws.extra.update(readme=tmp_path / "README.md", lean=tmp_path / "Suggested.lean")
-    (tmp_path / "README.md").write_text("*Needs:* Omega §1.\n")
+    ws.extra.update(readme=ws.workdir / "README.md", lean=ws.workdir / "Suggested.lean")
+    ws.workdir.mkdir()
+    (ws.workdir / "README.md").write_text("*Needs:* Omega §1.\n")
     assert PRReviewLane().order_for_review(ctx, ws, "Foo") == ws.board / "merge-order" / "ORDER.txt"
     assert ws.extra["notes"] == ["Foo is on main; the merge order does not list it"] and "order_file" not in ws.extra
 

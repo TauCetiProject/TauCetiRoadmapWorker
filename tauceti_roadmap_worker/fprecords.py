@@ -400,16 +400,63 @@ def inside(tree: Path, relative: str) -> Path:
     return path
 
 
-def read_inside(tree: Path, relative: str) -> bytes | None:
-    """The bytes of the regular file `relative` of `tree` (`inside`), opened without following a link;
-    None when it does not exist."""
-    path = inside(tree, relative)
+def read_inside(tree: Path, relative: str, limit: int | None = None) -> bytes | None:
+    """The bytes of the regular file `relative` of `tree`; None when it, or a component above it, does not
+    exist. Nothing is checked before it is opened: each component below `tree` is opened in turn, relative
+    to the one above it (`dir_fd`), without following a link (`O_NOFOLLOW`; a directory with `O_DIRECTORY`,
+    the file with `O_NONBLOCK`, so that a FIFO never blocks), and the file read is the one `fstat` found a
+    regular file. A link put in place of a component at any moment is never followed. UnsafePath, in the
+    words of `inside`: a path not written as git writes one, a component that is a symbolic link or, short
+    of the last, not a directory, a last one that is not a regular file; with `limit`, a file of more than
+    `limit` bytes (`is larger than ...`), of which no more than `limit` + 1 bytes are read."""
+    parts = PurePosixPath(relative).parts
+    if (not parts or PurePosixPath(relative).is_absolute() or ".." in parts
+            or PurePosixPath(relative).as_posix() != relative):
+        raise UnsafePath(f"{shown(relative)} is not a path inside the tree")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(tree, os.O_RDONLY | os.O_DIRECTORY)
     except FileNotFoundError:
         return None
-    with os.fdopen(fd, "rb") as handle:
-        return handle.read()
+    try:
+        for n, part in enumerate(parts, 1):
+            last = n == len(parts)
+            try:
+                inner = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | (os.O_NONBLOCK if last else os.O_DIRECTORY),
+                                dir_fd=fd)
+            except FileNotFoundError:
+                return None
+            except OSError as exc:
+                raise _refusal(fd, part, "/".join(parts[:n]), last) or exc
+            os.close(fd)
+            fd = inner
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UnsafePath(f"{shown(relative)} is not a regular file")
+        chunks, size = [], 0
+        while chunk := os.read(fd, 1 << 20 if limit is None else min(1 << 20, limit + 1 - size)):
+            chunks.append(chunk)
+            size += len(chunk)
+            if limit is not None and size > limit:
+                raise UnsafePath(f"{shown(relative)} is larger than {limit:,} bytes")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _refusal(fd: int, part: str, where: str, last: bool) -> UnsafePath | None:
+    """Why the component `part` (the path `where`) of the directory open as `fd` could not be opened, in the
+    words of `inside`, from what it is (`lstat`, never followed); None when it is none of those (a file the
+    worker may not read: the error stands)."""
+    try:
+        mode = os.stat(part, dir_fd=fd, follow_symlinks=False).st_mode
+    except OSError:
+        return None
+    if stat.S_ISLNK(mode):
+        return UnsafePath(f"{shown(where)} is a symbolic link")
+    if not last and not stat.S_ISDIR(mode):
+        return UnsafePath(f"{shown(where)} is not a directory")
+    if last and not stat.S_ISREG(mode):
+        return UnsafePath(f"{shown(where)} is not a regular file")
+    return None
 
 
 def write_inside(tree: Path, relative: str, data: bytes | None) -> None:

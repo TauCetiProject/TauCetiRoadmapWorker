@@ -16,10 +16,21 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from .. import board, gitops, prreviews, references
+from .. import board, gates, gitops, prreviews, references
 from ..board import Job
 from ..gh import GHError
-from .base import TEMP_ROOTS, Context, Lane, LaneBlocked, LaneError, Workspace, rev_dir, same_job_and_head
+from .base import (
+    TEMP_ROOTS,
+    Context,
+    Lane,
+    LaneBlocked,
+    LaneError,
+    Workspace,
+    rev_dir,
+    same_job_and_head,
+    worktree_kind,
+    worktree_text,
+)
 
 QUOTE_LIMIT = 40        # words a quoted span may run to (the reviews' rule: describe, never copy)
 QUOTED = re.compile(r"“([^”]*)”|\"([^\"\n]*)\"")
@@ -118,7 +129,7 @@ def roadmap_folder(ctx: Context, job: Job, checkout: Path) -> str:
     cfg = ctx.cfg.roadmap
     places = (given, f"{cfg.active_dir}/{job.name}", f"{cfg.completed_dir}/{job.name}")
     for rel in dict.fromkeys(x for x in places if x):
-        if (checkout / rel / "README.md").is_file():
+        if gates.tree_kind(checkout, checkout / rel / "README.md"):     # (a link is there: its read is refused)
             return rel
     raise LaneError(f"{job.id}: no README.md at {given or cfg.active_dir + '/' + job.name} in the checkout (the "
                     "roadmap was moved or removed)")
@@ -173,9 +184,11 @@ class ErrataLane(Lane):
         return "- The sources service above is the one tool this job needs."
 
     def manifest_file(self, job: Job, ctx: Context, ws: Workspace) -> Path:
-        """The roadmap's own sources manifest at the head read, else its package's on the board."""
+        """The roadmap's own sources manifest at the head read, else its package's on the board. The own one
+        counts only as a regular file of the tree (`worktree_kind`): a link there is none, whatever it points
+        at; the manifest is then read as every file of the tree is (`Lane.prepare_sources`)."""
         own = Path(ws.extra["folder"]) / "sources.toml"
-        path = own if own.is_file() else super().manifest_file(job, ctx, ws)
+        path = own if worktree_kind(ws, own) == "file" else super().manifest_file(job, ctx, ws)
         if path.is_file() and path == own:
             ws.extra["manifest"] = f"`{ws.extra['rel_folder']}/sources.toml` at `{ws.extra['head'][:7]}`"
         elif path.is_file():
@@ -194,11 +207,11 @@ class ErrataLane(Lane):
                     + ("\n\nThe worker holds these copies (and the citations settled without a text):" + held if held
                        else f"\n\nThe worker holds no copy of its texts yet ({texts})."))
         folder, rel = Path(ws.extra["folder"]), ws.extra["rel_folder"]
-        readme = Path(ws.extra["readme"]).read_text(encoding="utf-8", errors="replace")
+        readme = worktree_text(ws, Path(ws.extra["readme"])) or ""
         heading = re.search(r"^#{2,3}\s+References\b", readme, re.MULTILINE)
         places = ["the README's `## References` section"] if heading else []
-        places += [f"`{rel}/references.md`"] if (folder / "references.md").is_file() else []
-        places += [f"the notes in `{rel}/references/`"] if (folder / "references").is_dir() else []
+        places += [f"`{rel}/references.md`"] if worktree_kind(ws, folder / "references.md") == "file" else []
+        places += [f"the notes in `{rel}/references/`"] if worktree_kind(ws, folder / "references") == "dir" else []
         return ("The roadmap has no sources manifest: its sources are the works cited in "
                 + (" and ".join(places) or "the README") + "." + fetch
                 + ("\n\nThe worker holds:" + held if held else ""))

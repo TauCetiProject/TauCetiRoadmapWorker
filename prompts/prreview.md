@@ -61,11 +61,20 @@ report, `Automatic checks set aside as false positives: …`, describing each in
 operator can fix the scanner. A real failure of a substance check becomes a finding in your own
 words, or a small correction when it misleads without touching a stated result; a real failure of
 a form check becomes a format note. The targeted build failing, a cycle or an upward supplier in
-the dependency check, or a blocking line of the section check, is always a finding when real; the
+the dependency check, or a blocking line of the section check, is always a finding when real, and
+the verdict then asks for changes; the
 section check failing to run is the worker's failure, never the author's and never a finding (the worker
 gives no verdict at a head where its own run of it failed; one that fails when you run it goes under
-`## Not verifiable`). Acceptance is blocked by findings only. To run
+`## Not verifiable`). Those three checks carry a name in that list: “the targeted build”, “the
+dependency check” and “the section check”. Naming one does not make its
+failure a false positive: only a failure you have checked to be one is set aside, by its name and
+your reason on that one line, and the line names no check that did not fail at this head. The
+worker refuses an acceptance at a head where one of them failed and the line does not name it, and
+any acceptance at a head whose README.md or Suggested.lean it could not read as a regular file
+(the list then says that no other check ran). Acceptance is blocked by findings only. To run
 the checks yourself: `__GATE__`.
+
+<!-- include when add: sections/supplier-gap-check.md -->
 
 Previous AI review of this roadmap folder, if any: __PREVIOUS__. The change since the head it read
 (data): __CHANGES__.
