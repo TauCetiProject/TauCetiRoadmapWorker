@@ -264,7 +264,12 @@ python3 -m compileall -q tauceti_roadmap_worker
 ```
 
 The package uses the standard library only; the optional extras are `pdf` (pypdf, when poppler's
-`pdftotext` is missing) and `ocr` (RapidOCR with pypdfium2). The tests never touch the network.
+`pdftotext` is missing) and `ocr` (RapidOCR with pypdfium2). The tests never touch the network. Two
+groups of tests compare the worker with the content repository's own scripts and are skipped unless
+an environment variable names them in a content checkout: `TAUCETI_ROADMAP_READER` (its
+`.github/scripts/gen_umbrella.py`, `tests/test_citereader.py`) and `TAUCETI_ROADMAP_SCRIPTS` (its
+`.github/scripts` directory, which the section check's tests copy and run); see "Citations of other
+roadmaps on supplier lines" in [docs/OPERATORS.md](docs/OPERATORS.md).
 Briefs live in `prompts/`, one per lane plus shared `sections/`; every brief carries the principles
 of DESIGN.md section 1, and the tests enforce it. The evidence behind the review checklists, and the
 alternatives rejected, is [docs/REVIEW-EVIDENCE.md](docs/REVIEW-EVIDENCE.md).
