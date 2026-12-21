@@ -192,7 +192,15 @@ filed text is not `none`: `__PACKAGE__/reports/`.
    text. Each is a small correction: quote the sentence, or name the change it leaves out, and give
    the text that would be right. The summary block that opens the description (`<!-- roadmap-summary -->`) is read
    with the prose, as a summary of what its headings name; the other generated blocks are outside
-   this step.
+   this step. When the pull request adds a supplier roadmap (the section on the README's shape says
+   which roadmaps are), the block's paragraph **Why Tau Ceti wants it.** opens with the end goal and
+   the chain to it as the README gives them, since the block is written from the README alone: a
+   block that does not name what the README gives is a small correction, which the repair answers
+   with a new block. Where the README gives no end goal, nothing is asked of the block: when the
+   filed text gives one, the one small correction asks the README's `**Summary.**` to say it (the
+   repair that adds it there writes the block anew from it); when neither gives one, the block names
+   none and that is no remark. An end goal the files contradict is weighed as the downstream-use
+   check weighs a false one in the README's opening.
 9. **Copyright, licences and scope** (the section of that name below). The wording against the
    sources, the arrangement against the table of contents of the source cited most, and reuse: each
    is a finding as that section says. Close with the line `Source independence:`, the line

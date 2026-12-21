@@ -20,6 +20,20 @@ Shape (headings as upstream uses them), in this order:
      contracts at the end and is not reproduced here;
    - a short guide to the layers, one line per layer or one paragraph. A long guide may stand under
      `## How to read the build` directly after the overview instead.
+   A supplier roadmap, one whose own headline theorems are not the result its programme is after (a
+   base text, a framework, a general roadmap written for a family, a Part below the top of a roadmap
+   in several Parts, a roadmap whose target says it serves another), says in the first two sentences
+   of its Summary what its end goal is and through what it is reached: the headline theorem or
+   theorems it ultimately serves, in one plain clause of mathematics and by the name of the roadmap
+   that states them, and the roadmaps that stand between. The result it serves is the subject the
+   opening begins with, and what the roadmap builds follows. A roadmap that serves several headlines
+   names them all, the shortest chain first; one that is general mathematics in its own right still
+   names the result it was written for, where the files say so; one whose own headline is the result
+   needs nothing more. The end goal, the roadmap that states it and the roadmaps between are the ones
+   the filed text, the downstream consumers and the supplier statements give, never one guessed from
+   a name: what they do not give is left out (an end goal with no roadmap named for it is stated as
+   mathematics alone), and where they give no end goal, the Summary names none and the report of the
+   lane that writes it says so.
    No Lean identifiers are needed here, no locators, no `(§x.y)` lists, no ownership bookkeeping, no
    inventory of carriers: the rest of the README carries those.
 3. `## Conventions`: standing hypotheses, notation, normalisations, universe and coefficient choices.

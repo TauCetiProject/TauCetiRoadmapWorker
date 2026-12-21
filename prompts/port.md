@@ -53,7 +53,8 @@ open roadmap pull requests at their heads, read-only: __SIBLINGS__.
 - **README.md** keeps the full detail of the package (every target with exact hypotheses and a
   locator, every definition with its API and the Checks the package gives it, worked examples,
   exact supplier contracts) in the shape below: the opening overview first (beginning
-  `**Summary.**`: what the roadmap builds, its headline theorems with their hypotheses, its two to
+  `**Summary.**`: for a supplier roadmap, its end goal and the chain to it in the first two
+  sentences; what the roadmap builds, its headline theorems with their hypotheses, its two to
   five nearest neighbours, a guide to the layers), then conventions and layers, with scope and
   ownership and the supplier contracts at the end before the references. A package README in the
   old order is brought into this order as a pure reordering (each section moved whole), and its
@@ -100,8 +101,10 @@ Then commit everything on `__BRANCH__` with the message `__ROADMAP__: roadmap (R
 
 Write `__REPORT__` with: the branch and the head commit; the exact build outcome line and the
 warning count; the gate summary line; a section `## Draft pull request body` whose first paragraph
-describes, in the style of the existing roadmap pull requests, what the roadmap builds and why (the
-worker adds the folder line, the dependencies, the merge order and the validation paragraph); the
+describes, in the style of the existing roadmap pull requests, what the roadmap builds and why, the
+why of a supplier roadmap opening with its end goal and the chain to it as the README's
+`**Summary.**` gives them (the worker adds the folder line, the dependencies, the merge order and
+the validation paragraph); the
 roadmaps this one depends on that are still pull requests (by name); what moved from the Lean to the
 README; the supplier replacements and duplication removals; anything unresolved; and the sections the
 section on the filed text asks for.
