@@ -1517,9 +1517,9 @@ read as an instruction.
 
 | Kind | Reads | Writes | Who may take it | Checked before submission |
 | --- | --- | --- | --- | --- |
-| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
-| design | `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml` | daily cap | plan.json schema, sources manifest, residue, dependency check |
-| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
+| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml`; the worker writes `filed.md` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
+| design | `filed.md`, `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml`; the worker writes `filed.md` | daily cap | plan.json schema, sources manifest, residue, dependency check |
+| package | `filed.md`, accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml`; the worker writes `filed.md` when the package has none | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
 | fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
@@ -1542,6 +1542,57 @@ backticked Lean name only for a declaration of `Suggested.lean`. The text gates 
 the roadmap's own the README claims exists in the file, a name on a completed item's `*In Tau Ceti:*`
 line being a library declaration and not such a claim); none counts declarations or examples, and
 there is no minimum size.
+
+**The filed text.** What was filed for a target (its form: statement, why it matters, known sources,
+suggested name, licence class) is the specification of the roadmap made from it. The worker writes it
+whole to `packages/<Name>/filed.md`, one section per target (its job and board issue, a line saying
+where its text was read, then each field under a fixed heading, every line quoted and neutralised as
+data): the target lane when it triages the target (its brief quotes the text up to 20,000 characters
+and, where it cuts, says so and names the file), and the design lane into its own package, with every
+target merged into it (`absorbed`). Each target's text is read from its own board issue as it stands
+when the file is written, split only at the form's own five field headings (`board.split_target_form`:
+a filer's own `### ` lines stay in their field), so the file follows an edit of the issue until the
+design has written it. The board's record of a target, the form in the job's spec that `board sync`
+appends to the issue and that the design job and every job a target is merged into carry, is bounded:
+each field keeps at most 4,000 characters, less when the issue body would pass GitHub's limit of 65,536
+characters (`board.fit_spec`), and none at all when even that does not fit, and says where it stops; the
+record is only the fallback, and the issue number the pointer. No body is sent over the limit: a target
+merged into one whose issue has no room left is parked for a person, with a note on the merged target's
+issue. A filed form too long to leave room for the record (more than 64,534 characters once its comment
+marks are written out) is left unsynced, with a line in `board sync`'s output; `targets file` and
+`targets file-many` measure a form the same way before filing it, and file none that long, each with a line
+saying so. When an issue is not on the board, or was deleted, the record is used, and the file and every
+brief that names it (the brief pinned for a browser model included) say that a field may be cut; a file
+written so is rebuilt from the issues at the next round that can read them all, when its headings name at
+most 21 issues, its roadmap's own target among them. Any other failed read ends the round, to be tried
+again. A target imported from an intention is named as such (split at the intention form's own headings),
+with each field its import or the board's record cut marked; a target the explorer's queue moved here has
+no filed text. Every brief that writes or judges the roadmap text (design, package, port, the fixes, the
+gate rounds, the reviews, the red-team passes, the pull-request reviews and the brief pinned for a browser
+model) names the file and includes `prompts/sections/filed-text.md`: each filed statement is carried as
+filed, with its status and its citations (where a standing rule meets it, in the form that lets it stay:
+a citation of its owner, a precise statement of an informal one); what an agent adds is listed apart; its
+own doubts are reported, never acted on; but a review's finding that a statement is false stands, the
+repair that answers it records the change (`corrected: <finding id>`), and every later round carries the
+corrected statement and repeats the row (the reports are under the package's `reports/`, which the
+pull-request review is also given). The report of a design, package or port maps each numbered section of
+the filed text to its place in the roadmap (a one-paragraph target gets one line). The reviews hold the
+roadmap to it in a step of their own: a filed headline dropped or replaced, or a status made weaker than
+filed, is P1; any other filed statement dropped, weakened, strengthened or re-pointed is P2. A package
+made before the file existed gets it from the next lane that needs it, rebuilt from the board issue of
+the target its jobs name as their origin (`target:<issue>`, recorded by `board sync`): the package lane
+writes it into the package, every other lane into its scratch folder (`the filed text, rebuilt from board
+issue #N, is in …` in the round log). A pull-request review holds a roadmap to the filed text only when
+the board's port opened that pull request; another author's roadmap of the same name gets none. A roadmap
+with no filed text (an import, another author's pull request, a target issue that is not on the board)
+gets a brief that says so in fixed words, each starting with `none`, and its reviews make no remark about
+fidelity. The file is the worker's alone: after every agent run it is put back as the worker wrote or
+found it (written beside and moved into place, never through a link or a hard link), and whatever an
+agent puts in its place, or creates where there is none (a file, a link, a folder), is removed; a failed
+round's work in progress never brings it back. The file repeats what the filer wrote in the public issue.
+Deploy the intake before the workers: an intake of an older version refuses `filed.md` in a triage or
+design submission. A known limit: a target merged into a design after the design ran is in the design
+job's inputs, but not in the `filed.md` that design wrote, nor in a copy rebuilt from the origin target.
 
 Before the agent of a package fix (or of a red-team fix on a board pull request) runs, the lane runs
 the package gate on the package as it stands. It removes `<a id>` anchor tags itself (internal links

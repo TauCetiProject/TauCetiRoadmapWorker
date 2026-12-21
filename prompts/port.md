@@ -40,7 +40,8 @@ First check that `git status --short` is empty and that `git rev-parse --short=7
 The source package, read-only: `__PACKAGE__/` (`README.md`, `Suggested.lean`, `metadata.toml`,
 `sources.toml`, the accepted review `review.json` and the reports under `reports/`; keep the review's
 decisions and apply its non-blocking remarks: the small corrections, and the format notes where they
-make the text clearer). The target folder is
+make the text clearer). The filed text, the specification of this roadmap (the section on the filed
+text below), read-only: __FILED__. The target folder is
 `__ACTIVE_DIR__/__ROADMAP__/{README.md,Suggested.lean,metadata.toml}`. Do not edit the top-level
 README's roadmap list (it is regenerated after merge) or anything outside the folder.
 
@@ -78,7 +79,8 @@ open roadmap pull requests at their heads, read-only: __SIBLINGS__.
 - **metadata.toml** follows the folders on main (compare one), with `core = true` only as "Core
   roadmaps" below says.
 - Read the whole README once more as an upstream reviewer would, and fix anything a mathematician
-  would flag as wrong, vacuous or unsourced; report each such fix.
+  would flag as wrong, vacuous or unsourced (a filed statement stays as filed, with the doubt in your
+  report: the section on the filed text); report each such fix.
 
 ## Checks, then commit
 
@@ -101,7 +103,10 @@ warning count; the gate summary line; a section `## Draft pull request body` who
 describes, in the style of the existing roadmap pull requests, what the roadmap builds and why (the
 worker adds the folder line, the dependencies, the merge order and the validation paragraph); the
 roadmaps this one depends on that are still pull requests (by name); what moved from the Lean to the
-README; the supplier replacements and duplication removals; and anything unresolved.
+README; the supplier replacements and duplication removals; anything unresolved; and the sections the
+section on the filed text asks for.
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/readme-shape.md -->
 

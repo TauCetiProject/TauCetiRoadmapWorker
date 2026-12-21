@@ -61,7 +61,10 @@ For each finding:
 
 1. **Verify it** against the cited sources (legal sources only, as below), the roadmap's own
    definitions, the sibling roadmaps (read-only: the roadmap repository at main `__CONTENT__`, open
-   roadmap pull requests __SIBLINGS__) and the pinned libraries (__LIBRARY__).
+   roadmap pull requests __SIBLINGS__) and the pinned libraries (__LIBRARY__). The roadmap's filed
+   text, its specification (read-only; the section on the filed text below): __FILED__. A repair
+   departs from a filed statement only to correct what a finding has shown false, and says so in its
+   `## Filed text` row.
 2. **If it is right**, repair it as asked, or in the mathematically correct way if the suggested
    repair is itself flawed (say why): restate the target with the missing hypotheses, replace a
    false statement by the true one, assign an unowned prerequisite to a named supplier or state it as
@@ -108,6 +111,8 @@ that settles overlapping findings once names each of them, comma-separated
 each check above, what you changed for each gate failure listed above (if any), and anything the
 maintainer should know (consequences for other roadmaps, names
 other roadmaps cite that changed).
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/lean-form.md -->
 

@@ -84,6 +84,10 @@ __MODE__
 Context, read-only: the roadmap repository at its main branch `__CONTENT__`; open roadmap pull
 requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
 
+The filed text, the specification this roadmap is held to (the section on the filed text below, and
+step 10), read-only: __FILED__. The reports of the board's rounds on this roadmap, read-only, when the
+filed text is not `none`: `__PACKAGE__/reports/`.
+
 ## The review, in this order
 
 0. **Scope and fit, first.** __SCOPE_GATE__Before any other step, check that this roadmap belongs in
@@ -197,6 +201,28 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    refused, and any report without the third. What a human must decide (whether the subject is
    mainstream research mathematics, a licence) is not a finding: it goes under
    `## For the human reviewers`, and a report without that section is refused.
+10. **Fidelity to the filed text** (the section of that name below). Compare the roadmap with the
+   filed text, section by section: every filed statement is carried as filed, with its status and
+   its citations. Each departure is a finding: P1 when a filed headline statement is dropped or
+   replaced by another form of the result, or a status is made weaker than filed (a statement filed
+   as proved made conditional, conjectural or "asserted by" a source); P2 when any other filed
+   statement is dropped, weakened or strengthened, or a citation is re-pointed to another roadmap.
+   What the roadmap adds beyond the filed text is reviewed like the rest of it: an addition that is
+   untrue or unsourced is a remark by the rules below.
+   A departure is a finding although no stated result becomes false (rule 6 of the section on
+   writing remarks does not apply to it). A statement carried as a citation of its owner, or stated
+   precisely where the filed text is informal, is carried. A filed statement you find false is a
+   finding by the rules below, whatever the filed text says; a row `corrected: <finding id>`, in a repair's report or
+   repeated in the report of the package or the port (the reports of the earlier rounds are under
+   the package's `reports/`), is checked against that finding and is no departure. Name a place in the filed text as
+   the filed text, by its section and its board issue written as `board issue 12` (never `#12`,
+   which GitHub links to an issue of another repository), never by a file or a job id.
+   In an incremental re-review and in a review of a change, this step reads the passages the diff
+   adds or changes; a departure in untouched text is a remark as that mode says. A review that
+   step 0 stops writes no `Filed text:` line.
+   One of the bullets of `## Verified sound` is `Filed text: <n> sections compared (or: one
+   paragraph); departures: <the finding ids, or none>`; when the brief has no filed text, it is
+   `Filed text: none found.` and no remark is about fidelity to it.
 
 ## Deliverables
 
@@ -262,6 +288,8 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
   60,000 characters; address the mathematics, not the person.
 
 <!-- include: sections/remarks.md -->
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/gaps-and-order.md -->
 
