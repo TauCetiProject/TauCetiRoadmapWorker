@@ -15,10 +15,12 @@ import copy
 import dataclasses
 import datetime as dt
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 import tomllib
 from dataclasses import dataclass, field
@@ -32,6 +34,7 @@ from .. import (
     claims,
     depgraph,
     fetcher,
+    filed,
     gates,
     gitops,
     openroadmaps,
@@ -51,7 +54,7 @@ from .. import (
 from ..board import Board, Job
 from ..config import Config, adds_to_suppliers, gap_mode, held_mode, review_identities, stamp, stamped
 from ..depgraph import read_order
-from ..gh import GH, GHError, check_fence, pr_writer, transient
+from ..gh import GH, GHError, check_fence, not_found, pr_writer, transient
 from ..paths import sanitize_worker_id
 from .lake import (MIN_FREE_GB_BUILD, MIN_FREE_GB_WARN, LakeSetup, free_gb, lake_pin,  # noqa: F401 (re-exports)
                    prepare_lake, ready_pin, shown_gb, wire_packages)
@@ -821,6 +824,88 @@ def worktree_kind(ws: Workspace, path: Path) -> str:
     return "other" if root is None else gates.tree_kind(root, Path(path))
 
 
+GONE = re.compile(r"\bHTTP 410\b")       # GitHub's answer for an issue deleted from a repository one can read
+
+
+def not_on_board(exc: BaseException) -> bool:
+    """Whether GitHub answered that it has no such issue (404, `gh.not_found`) or no longer has it (410: deleted),
+    judged like `gh.not_found` by the answer."""
+    detail = getattr(exc, "detail", None)
+    return not_found(exc) or (isinstance(exc, GHError) and bool(GONE.search(str(exc) if detail is None else detail)))
+
+
+def board_issue(ctx: Context, ws: Workspace, number: int) -> dict | None:
+    """The board issue #number, for the filed text it holds; None when GitHub answers that it has no such issue or
+    no longer has it (`not_on_board`), with a line in the round's log: the record is used, and the file and the brief
+    say so. Any other failure (a moment's, a refusal, a network that is down) ends the round (`LaneError`): it is
+    tried again, rather than run on a filed text the worker did not get. The error's own words go to the round's
+    log only, never into a file."""
+    try:
+        return ctx.board.issue(number) or {}
+    except GHError as exc:
+        why = (str(exc).splitlines() or [type(exc).__name__])[0][:160]
+        if not not_on_board(exc):
+            raise LaneError(f"the filed text: board issue #{number} could not be read ({why}); tried again later") from exc
+        note_line(ws, f"the filed text: board issue #{number} is not on the board ({why})")
+        return None
+
+
+def write_new(path: Path, text: str) -> None:
+    """`text` as the file `path`: written to a new file beside it and moved into place (`os.replace`), so that
+    nothing is written through a link or a hard link that stands at `path`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def remove_path(path: Path, kind: str) -> None:
+    """Whatever stands at `path` (`kind`, as `worktree_kind` says, its parent a real directory): a folder with
+    what is in it, else the file, link or FIFO itself."""
+    if kind == "dir":
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def restore_filed(ws: Workspace) -> list[Path]:
+    """The roadmap's filed text as the worker left it this round (`Lane.filed_file`), put back after an agent's
+    run: the file is the worker's alone. `filed_own` is what the package's `filed.md` in the board checkout must
+    be (the text the worker wrote, or found there and left, or None: no file at all), `filed_scratch` the scratch
+    copy. A file an agent changed or deleted is written again (`write_new`: never through a link or a hard link);
+    whatever an agent put in its place (a link, a folder, a FIFO) is removed first; and a file, link or folder an
+    agent created where none belongs is removed. A path below a link or a file is left alone: nothing is written
+    or removed through it. Returns the paths put back or removed."""
+    done = []
+    for kept in (ws.extra.get("filed_own"), ws.extra.get("filed_scratch")):
+        if not kept:
+            continue
+        path, text = kept
+        kind = worktree_kind(ws, path)
+        if kind and worktree_kind(ws, path.parent) != "dir":
+            continue                    # below a link or a file
+        if text is None:
+            if kind:
+                remove_path(path, kind)
+                note_line(ws, f"{path.name} removed: only the worker writes the filed text")
+                done.append(path)
+            continue
+        if kind == "file" and worktree_text(ws, path) == text:
+            continue
+        if kind not in ("", "file"):
+            remove_path(path, kind)
+        write_new(path, text)
+        note_line(ws, f"{path.name} restored as the worker wrote it: no agent edits the filed text")
+        done.append(path)
+    return done
+
+
 def repair_order_file(ctx: Context, ws: Workspace, name: str, readme: str, lean: str, path: Path,
                       carry: bool = False) -> Path:
     """The merge-order file a gate checks the roadmap against, once its UPWARD edges are repaired
@@ -1143,7 +1228,126 @@ class Lane:
             "FETCH": self.fetch_command(job, ctx, ws),
             "TOOLS": self.tools_text(ctx, ws),
             **scope_decision_values(cfg),
+            **({"FILED": self.filed_text(job, ctx, ws)} if "filed" in ws.extra or self.reads_filed() else {}),
         }
+
+    # -- the roadmap's filed text (`filed`) --
+    def reads_filed(self) -> bool:
+        """Whether the lane's brief names the roadmap's filed text (its template has `__FILED__`)."""
+        try:
+            return bool(self.prompt) and "FILED" in prompts.placeholders(self.prompt)
+        except prompts.PromptError:
+            return False
+
+    def filed_found(self, job: Job, ctx: Context, ws: Workspace) -> Path | None:
+        """The file that holds the roadmap's filed text this round (`filed_file`), found or written once a round;
+        its line in the brief is `filed_text`."""
+        if "filed" not in ws.extra:
+            path = self.filed_file(job, ctx, ws)
+            ws.extra["filed_path"] = path
+            ws.extra["filed"] = ((f"`{path}` (each target's form under fixed headings, every line quoted as data)"
+                                  + (filed.CUT if ws.extra.get("filed_cut") else "")) if path
+                                 else ws.extra.get("filed_none") or filed.NONE)
+        return ws.extra["filed_path"]
+
+    def filed_text(self, job: Job, ctx: Context, ws: Workspace) -> str:
+        """The brief's FILED: the file that holds the roadmap's filed text (`filed_found`), with the fixed words
+        `filed.CUT` when part of it may be cut short; or, without one, the fixed words that say why (`filed.NONE`,
+        `filed.NONE_UNREAD`, `filed.NOT_PORTED`), each starting with `none`."""
+        self.filed_found(job, ctx, ws)
+        return ws.extra["filed"]
+
+    def filed_file(self, job: Job, ctx: Context, ws: Workspace) -> Path | None:
+        """The file that holds the roadmap's filed text this round. A job whose inputs name the targets it was
+        made from (a target, a design: `filed.entries`) writes their texts whole into its package, its
+        deliverable, each read from its target's board issue as it stands (`read_filed_issues`). Any other job
+        reads the package's `filed.md` in the board checkout (the board's main, or the head of the board pull
+        request it works on) without following a link (`worktree_read`). A file that holds a target's record in
+        place of its issue's text (`filed.from_record`: the issue could not be read when it was written) is
+        rebuilt, every target of it read from its issue again (`filed.sections`), when they can all be read now;
+        a package without the file gets it rebuilt from the board issue of the target the roadmap came from
+        (`filed.origin_issue`). A rebuilt file goes into the package when the job delivers it, else into the
+        job's scratch folder; so does the text when the package's file is a link or no regular file, or when the
+        board would refuse it in a submission (`board.file_problems`: a machine path the filer quoted). What the
+        package's file must be after an agent's run is kept in `filed_own` (the text the worker wrote there, or
+        found there and left, or None: no file at all), the scratch copy in `filed_scratch`, and `restore_filed`
+        holds both to it after every run. `filed_cut` says that part of the text is not the whole of what was
+        filed (the brief says so, `filed.CUT`). None when no filed text is found: the brief then says why in
+        fixed words, and the lane proceeds as without one."""
+        rel, own, kind, held = self.hold_filed(job, ctx, ws)
+        found, how = filed.entries(job), ""
+        if found:
+            found = self.read_filed_issues(ctx, ws, found)
+        elif held is not None:
+            if not filed.from_record(held):
+                ws.extra["filed_cut"] = filed.is_cut(held)
+                return own
+            listed = filed.sections(held, filed.origin_issue(job))
+            found = self.read_filed_issues(ctx, ws, listed or [])
+            if not found or any(entry.source == "record" for entry in found):
+                ws.extra["filed_cut"] = True                # not every target can be read yet: the file stays
+                return own
+            how = "rebuilt from its targets' board issues"
+        else:
+            number = filed.origin_issue(job)
+            issue = board_issue(ctx, ws, number) if number else None
+            if issue is None:
+                ws.extra["filed_none"] = filed.NONE_UNREAD if number else filed.NONE
+                return None
+            own_entry, merged = filed.from_issue(issue)
+            found, how = ([own_entry] if own_entry else []) + self.read_filed_issues(ctx, ws, merged), \
+                f"rebuilt from board issue #{number}"
+        if not found:
+            return None
+        text = filed.document(job.name, found)
+        ws.extra["filed_entries"], ws.extra["filed_cut"] = found, any(entry.cut for entry in found)
+        refused = board.file_problems(rel, text, {rel})
+        if rel in deliverables(job, ctx) and kind in ("", "file") and not refused:
+            path = own
+            ws.extra["filed_own"] = (own, text)
+        else:
+            path = ws.scratch / filed.FILE
+            ws.extra["filed_scratch"] = (path, text)
+        write_new(path, text)
+        if how or refused:
+            note_line(ws, "the filed text" + (f", {how}," if how else "") + " is in "
+                      + (f"`{rel}`" if path == own else "the job's scratch folder")
+                      + (f" ({refused[0]}: not in the package)" if refused else ""))
+        return path
+
+    def hold_filed(self, job: Job, ctx: Context, ws: Workspace) -> tuple[str, Path, str, str | None]:
+        """(the package's `filed.md` relative to the board checkout, its path, what stands there (`worktree_kind`),
+        its text when it is a regular file the worker reads); and, until the worker writes it, the file held to
+        what stands there now (`filed_own`: no file where there is none, the text found where there is one)."""
+        rel = board.filed_path(ctx.cfg.board.packages_dir, job.name)
+        own = ws.board / rel
+        kind = worktree_kind(ws, own)
+        held = worktree_text(ws, own) if kind == "file" else None
+        ws.extra["filed_own"] = (own, None) if kind == "" else (own, held) if held is not None else None
+        return rel, own, kind, held
+
+    def read_filed_issues(self, ctx: Context, ws: Workspace, found: list[filed.Entry]) -> list[filed.Entry]:
+        """Each target of `found` that the board recorded, completed from its board issue (`filed.complete`: its
+        issue's text, an intention's assembled form, or no filed text for a target the explorer's queue moved
+        here), with a line in the round's log when the record differs from the text. A target whose issue is not
+        on the board keeps its record, and the file says so."""
+        out = []
+        for entry in found:
+            if entry.source != "record" or not entry.issue:
+                out.append(entry)
+                continue
+            issue = board_issue(ctx, ws, entry.issue)
+            if issue is None:
+                out.append(entry)
+                continue
+            done, differs = filed.complete(entry, issue)
+            if done is None:
+                continue
+            if differs:
+                note_line(ws, f"the filed text of {done.target or 'a target'} is read from board issue #{done.issue}: "
+                              "the board's record of its form differs from it")
+            out.append(done)
+        return out
 
     transcribes_if_ready = False    # a lane that does not elaborate still gets the signature transcript
 
@@ -1615,8 +1819,9 @@ class Lane:
 
     def scrub_outputs(self, job: Job, ctx: Context, ws: Workspace) -> list[Path]:
         """Rewrite machine paths in the job's hand-off files (its report, the triage, verdicts, the
-        manifest) before any check reads them; returns the files changed. The privacy gate stays as
-        the backstop, and README and Lean content is never rewritten."""
+        manifest) before any check reads them, and hold the roadmap's filed text to what the worker
+        left (`restore_filed`); returns the files changed or removed. The privacy gate stays as the backstop,
+        and README and Lean content is never rewritten."""
         pkg = ws.package(ctx.cfg, job.name)
         files = [ws.report] + [p for name in SCRUBBED for p in pkg.rglob(name) if "reports" not in p.parts]
         changed = []
@@ -1628,7 +1833,7 @@ class Lane:
             if clean != text:
                 path.write_text(clean, encoding="utf-8")
                 changed.append(path)
-        return changed
+        return changed + restore_filed(ws)
 
     def manifests(self, job: Job, ctx: Context, ws: Workspace) -> list[dict]:
         """The roadmap's sources manifest as the job sees it, and as the board's main records it
@@ -1729,7 +1934,7 @@ class Lane:
 
     def run_once(self, ctx: Context, ws: Workspace, brief: str, label: str, model: str) -> agents.AgentResult:
         """One run of the agent on `brief`, logged as the job's next `run-N` and recorded in the
-        usage logs."""
+        usage logs; the roadmap's filed text is then put back as the worker left it (`restore_filed`)."""
         attempt = len(list(ws.job_dir.glob("run-*.out"))) + 1
         stem = f"run-{attempt}" + (f"-{label}" if label else "")
         result = agents.run_agent(agents.AgentRun(
@@ -1741,6 +1946,7 @@ class Lane:
         usage.record(ctx.wdir, ws.job_dir, usage.entry(
             job=ws.job_id or ws.job_dir.name, kind=self.kind, lane=type(self).__name__, run=stem, label=label,
             agent=ctx.agent, model=model, worker=ctx.worker_id, result=result, brief_chars=len(brief)))
+        restore_filed(ws)           # the next run (a section pass, a repair, a further try) reads the worker's text
         return result
 
     def park(self, job: Job, ctx: Context, missing: list[references.MissingReference]) -> LaneResult:
@@ -1946,7 +2152,9 @@ class Lane:
         and open the submission pull request that names the job (or, for a job on a board pull
         request, push to it or comment on it). From before the push the pending record holds the
         commit, its files and then the pull request, so a later attempt does only what is still owed
-        (an earlier attempt's pull request whose answer was lost is found by its head)."""
+        (an earlier attempt's pull request whose answer was lost is found by its head). The filed text is put
+        back once more first (`restore_filed`): nothing an agent left running changes what is committed."""
+        restore_filed(ws)
         if self.board_pr(job):
             return self.submit_on_board_pr(job, ctx, ws, summary)
         repo = ctx.cfg.repositories.packages_repo()
@@ -2108,8 +2316,8 @@ class Lane:
         allowed = deliverables(job, ctx)
         restored = []
         for rel in wip.get("files", []):
-            if rel not in allowed:
-                continue
+            if rel not in allowed or rel == board.filed_path(ctx.cfg.board.packages_dir, job.name):
+                continue            # (the filed text is the worker's: written again each round, never an agent's)
             text = gitops.git(ws.board, "show", f"FETCH_HEAD:{rel}", check=False)
             if text:
                 (ws.board / rel).parent.mkdir(parents=True, exist_ok=True)

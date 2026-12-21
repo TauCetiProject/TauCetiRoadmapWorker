@@ -25,6 +25,9 @@ from .board import Job
 
 PREFIX = re.compile(r"^\s*\[\s*intention\s*\]\s*:?\s*", re.I)
 FIELDS = {"roadmap area": "area", "items in scope": "items", "notes": "notes"}
+# The intention form's fields in its order, split at its own headings only (`board.split_form`): a filer's own
+# `### ` lines stay in their field.
+FORM = (("area", "Roadmap area"), ("items", "Items in scope"), ("notes", "Notes"))
 MAX_CHARS = 6000
 
 
@@ -63,7 +66,7 @@ def intention_title(issue: dict) -> str:
 
 def intention_form(issue: dict) -> dict[str, str]:
     """The target form for an intention: statement (title, area, items in scope), why (notes)."""
-    fields = {FIELDS[k]: v for k, v in board.form_fields(issue.get("body") or "").items() if k in FIELDS}
+    fields = board.form_values(board.split_form(issue.get("body") or "", FORM))
     title = intention_title(issue)
     parts = [title]
     if fields.get("area"):

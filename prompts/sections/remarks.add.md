@@ -8,8 +8,9 @@ write within the hour. It has three kinds of remark, numbered apart so that no t
   or misstated theorem, a wrong or missing hypothesis, a definition that is not the intended object,
   a source that does not prove what is claimed, copied passages, a cyclic or upward dependency, a
   build failure, `sorry` in the body of a definition, a `set_option`, a `Suggested.lean` statement
-  that does not say what the README says, private material (machine paths) in the files, a file
-  that does not belong in the folder, a change outside the folder (other than a supplier addition,
+  that does not say what the README says, a departure from the filed text (the section on the filed
+  text), private material (machine paths) in the files, a file that does not belong in the folder,
+  a change outside the folder (other than a supplier addition,
   which is part of the work and is reviewed like the rest of it). So is any sentence that asserts
   false mathematics, wherever it stands (a Check, an example, a proof sketch, a remark, a line of
   commentary): an accepted text says nothing untrue, beside its results as well as in them. P1:

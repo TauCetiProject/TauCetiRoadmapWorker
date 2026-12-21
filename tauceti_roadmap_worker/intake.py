@@ -1049,12 +1049,20 @@ def absorb(ctx, job: Job, into: str, jobs: list[Job]) -> str:
         ctx.board.comment(job.number, f"Parked for a human: the triage merges `{job.id}` into `{into}`, which is not an "
                                       "open target or design on the board.")
         return f"parked: {into} is not an open target or design"
-    entry = {"target": job.id, "issue": job.number, "form": job.inputs.get("form", {})}
+    # (the merged target's record, bounded as `board sync` bounds it: the survivor's spec and the note below stay
+    # within GitHub's limit, and its whole form stays in its own issue, which the lanes read)
+    entry = {"target": job.id, "issue": job.number, "form": board.bound_form(job.inputs.get("form", {}), board.RECORD_BOUND)}
     absorbed = [a for a in survivor.inputs.get("absorbed", []) if a.get("target") != job.id] + [entry]
     seen = {a["target"] for a in absorbed}
     absorbed += [a for a in job.inputs.get("absorbed", []) if a.get("target") not in seen]   # what it had absorbed
     survivor.inputs["absorbed"] = absorbed
-    ctx.board.update_spec(survivor)
+    try:
+        ctx.board.update_spec(survivor)
+    except board.SpecTooLong:
+        # The survivor's issue has no room left for another merged target's record: nothing is written there.
+        ctx.board.comment(job.number, f"Parked for a human: the triage merges `{job.id}` into `{survivor.id}`, whose "
+                                      "issue has no room left for the record of another merged target.")
+        return f"parked: no room left in the issue of {survivor.id}"
     if survivor.kind == "design":
         statement = board.neutralise(str(entry["form"].get("statement", ""))).strip()
         sources = board.neutralise(str(entry["form"].get("sources", ""))).strip()
@@ -1811,8 +1819,18 @@ def sync_targets(ctx) -> list[str]:
         if not form.get("statement") or not name:
             out.append(f"#{issue['number']}: target form incomplete (statement and a usable name are needed)")
             continue
-        job = board.new_job(board.make_id("target", name), inputs={"form": form, "issue": issue["number"]})
-        body = board.neutralise(issue.get("body") or "") + "\n\n" + board.encode_spec(job)
+        # The record is bounded (`board.fit_spec`): the issue keeps the filer's text whole, and the body, that text
+        # and the spec, stays within GitHub's limit; the lanes read the form from the text (`filed`).
+        job = board.new_job(board.make_id("target", name),
+                            inputs={"form": board.bound_form(form, board.RECORD_BOUND), "issue": issue["number"]})
+        text = board.neutralise(issue.get("body") or "") + "\n\n"
+        room = board.BODY_LIMIT - len(text)
+        if room < board.SPEC_ROOM or not board.fit_spec(job, room):
+            out.append(f"#{issue['number']}: the target form is too long for the board to add its record to the issue "
+                       f"(at most {board.BODY_LIMIT - board.SPEC_ROOM - 2:,} characters once its comment marks are "
+                       "written out); left as it is")
+            continue
+        body = text + board.encode_spec(job)
         ctx.gh.write("PATCH", f"repos/{repo}/issues/{issue['number']}", {"body": body})
         job.number, job.labels = issue["number"], [label["name"] for label in issue.get("labels", [])]
         ctx.board.set_state(job, "available")

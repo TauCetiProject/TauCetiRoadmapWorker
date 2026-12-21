@@ -79,7 +79,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import (additions, board, depgraph, gates, gitops, prbatch, prompts, prreviews, references, replies,
+from .. import (additions, board, depgraph, filed, gates, gitops, prbatch, prompts, prreviews, references, replies,
                sectiontags, sources, summary)
 from ..board import Job
 from ..config import STAMP, adds_to_suppliers, gap_mode, review_identities, stamp, stamped
@@ -1821,6 +1821,15 @@ def load_gate(path: Path, head: str, mode: str = "contract",
                             notes=list(data.get("notes") or []), additions=list(data.get("additions") or []))
 
 
+def board_port(cfg, pr: dict, operator: str, name: str) -> bool:
+    """Whether the board's port opened the pull request `pr` (GitHub's object) for the roadmap `name`: the port
+    opened it (`ported_by_worker`: its marker, its label, an operator's or a pool member's login) and its marker
+    names that roadmap. Only such a pull request is held to the board's filed text (`PRReviewLane.filed_file`):
+    another author's roadmap of the same name is not the one the target asked for."""
+    named = str((port_marker(pr.get("body") or "") or {}).get("roadmap") or "")
+    return ported_by_worker(cfg, pr, operator) and named.rsplit("/", 1)[-1] == name
+
+
 class PRReviewLane(Lane):
     kind = "prreview"
     prompt = "prreview"
@@ -1868,6 +1877,16 @@ class PRReviewLane(Lane):
         # ... and nothing outside the active directory moved (a merge of the base branch): `carry` would
         # refuse the repair of such a round.
         return outside_unchanged(ctx, repo, {(recorded, live)}, batch).get((recorded, live), False)
+
+    def filed_file(self, job: Job, ctx: Context, ws: Workspace):
+        """The roadmap's filed text (`Lane.filed_file`) for a pull request the board's port opened for this
+        roadmap (`board_port`, read in `prepare`); any other pull request is held to none (`filed.NOT_PORTED`),
+        whatever the board holds under its roadmap's name."""
+        if not ws.extra.get("board_port"):
+            self.hold_filed(job, ctx, ws)              # (the board's file stays as it is all the same)
+            ws.extra["filed_none"] = filed.NOT_PORTED
+            return None
+        return super().filed_file(job, ctx, ws)
 
     # -- the workspace --
     def prepare(self, job: Job, ctx: Context) -> Workspace:
@@ -1922,6 +1941,7 @@ class PRReviewLane(Lane):
         ws.extra["pr_text"] = str(ws.scratch / PULL_REQUEST_TEXT)
         ws.extra["pr_prose"] = description_prose(data.get("body") or "")
         ws.extra["pr_body"] = data.get("body") or ""
+        ws.extra["board_port"] = board_port(cfg, data, ctx.operator, job.name)
         if adds_to_suppliers(cfg):
             ws.extra["pr_mode"] = pr_mode(cfg, data, ctx.operator)
             if ported_by_worker(cfg, data, ctx.operator):

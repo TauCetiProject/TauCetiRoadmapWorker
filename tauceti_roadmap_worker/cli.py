@@ -420,7 +420,12 @@ def targets(args) -> int:
     if not args.statement or not args.why:
         raise SystemExit("targets file needs --statement and --why")
     fields = {k: getattr(args, k) for k in target_files.FIELDS}
-    created = gh.write("POST", f"repos/{cfg.repositories.board_repo()}/issues", target_files.issue_payload(cfg, fields))
+    payload = target_files.issue_payload(cfg, fields)
+    refused = target_files.too_long(target_files.target_name(fields), payload)
+    if refused:                  # as `file-many` refuses it: `board sync` could not take it in
+        print(refused)
+        return 0
+    created = gh.write("POST", f"repos/{cfg.repositories.board_repo()}/issues", payload)
     print(created["html_url"] if created else "(dry run)")
     return 0
 

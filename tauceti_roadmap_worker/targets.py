@@ -13,8 +13,9 @@ file of `[[target]]` tables or a JSON Lines file of objects, with the fields `st
 
 `file-many` is a dry run unless `--yes`, and files each target once: an entry whose roadmap name
 (the suggested name, else one built from the title or the statement) matches a target issue of
-the board (open or closed) or a job of the board is skipped. An entry whose issue body would pass
-GitHub's limit of 65,536 characters is reported and skipped, in the dry run as well.
+the board (open or closed) or a job of the board is skipped. An entry whose issue body would leave no room for
+the record `board sync` adds to it under GitHub's limit of 65,536 characters (`board.SPEC_ROOM`) is reported and
+skipped, in the dry run as well; `targets file` refuses such a target with the same line (`too_long`).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from pathlib import Path
 from . import board
 
 FIELDS = ("statement", "why", "sources", "name", "licence", "title")
-BODY_LIMIT = 65536  # GitHub refuses a longer issue body
+BODY_LIMIT = board.BODY_LIMIT  # GitHub refuses a longer issue body
 
 
 def issue_payload(cfg, fields: dict) -> dict:
@@ -67,6 +68,17 @@ def known_names(ctx) -> dict[str, str]:
     return out
 
 
+def too_long(name: str, payload: dict) -> str:
+    """The line that refuses to file `payload` (`issue_payload`) when its issue body, measured as `board sync`
+    writes it back with the job's record after it (`intake.sync_targets`), would leave no room for that record;
+    "" when it fits. `targets file` and `targets file-many` both file nothing it refuses."""
+    size, most = len(board.neutralise(payload["body"])) + 2, BODY_LIMIT - board.SPEC_ROOM
+    if size <= most:
+        return ""
+    return (f"{name}: the issue body would be {size} characters as the board writes it, over the {most} "
+            "it can take in with the target's record; shorten it or split the target; skipped")
+
+
 def file_many(ctx, entries: list[dict], yes: bool = False) -> list[str]:
     known, out = known_names(ctx), []
     for k, fields in enumerate(entries, 1):
@@ -78,9 +90,9 @@ def file_many(ctx, entries: list[dict], yes: bool = False) -> list[str]:
             out.append(f"{name}: already on the board ({known[name]}); skipped")
             continue
         payload = issue_payload(ctx.cfg, fields)
-        if len(payload["body"]) > BODY_LIMIT:
-            out.append(f"{name}: the issue body would be {len(payload['body'])} characters, over the limit of "
-                       f"{BODY_LIMIT}; shorten it or split the target; skipped")
+        refused = too_long(name, payload)
+        if refused:
+            out.append(refused)
             continue
         known[name] = "this list"
         if not yes:
