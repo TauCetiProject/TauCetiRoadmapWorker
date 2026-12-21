@@ -52,11 +52,27 @@ def validation_paragraph(gate: gates.GateResult) -> str:
             f"{c.get('depcheck', 'no')} problem(s) for this roadmap; the outside-folder diff has {c.get('outside-folder', 0)} path(s).")
 
 
+def model_name(model: str) -> str:
+    """A model's name as a description prints it, from its id. An id that ends in a word is named by that
+    word (`fable` and `gpt-6-astra` are Fable and Astra); one that ends in a version is named by the word
+    before the version, with the version (`claude-opus-5-6` is Opus 5.6, not 6). A variant in brackets and a
+    snapshot date at the end are not part of the name (`claude-opus-5-6[1m]`, `claude-opus-4-5-20251101`)."""
+    parts = [p for p in re.sub(r"\[[^\]]*\]$", "", model).split("-") if p]
+    if len(parts) > 1 and re.fullmatch(r"\d{8}", parts[-1]):
+        parts.pop()
+    last = len(parts)
+    while last and parts[last - 1][:1].isdigit():
+        last -= 1
+    if not last:
+        return model
+    return " ".join([parts[last - 1].capitalize(), ".".join(parts[last:])]).strip()
+
+
 def model_names(cfg) -> str:
-    """`Fable and Astra`: the review and red-team models, by their last name part."""
+    """`Fable and Astra`: the review and red-team models, each named once (`model_name`)."""
     models = [cfg.lane_models("review").get(a, "") for a in sorted(cfg.lane_models("review"))]
     models += [p.model for p in sorted(cfg.redteam.passes, key=lambda p: p.agent)]
-    names = list(dict.fromkeys(m.rsplit("-", 1)[-1].capitalize() for m in models if m))
+    names = list(dict.fromkeys(model_name(m) for m in models if m))
     return " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
