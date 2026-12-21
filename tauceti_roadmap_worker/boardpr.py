@@ -43,7 +43,7 @@ import re
 import time
 import tomllib
 
-from . import board, claims, depgraph, explorer, prompts, prreviews, sources
+from . import board, claims, depgraph, explorer, filed, prompts, prreviews, sources
 from .board import Job, Outcome
 from .config import STAMP, adds_to_suppliers, gap_mode, held_mode, stamp, stamped
 from .gh import GHError, check_fence, not_found
@@ -123,11 +123,34 @@ def brief(ctx, job: Job, pr: dict) -> str:
               "CONTENT_REPO": cfg.repositories.content, "ACTIVE_DIR": cfg.roadmap.active_dir,
               "COMPLETED_DIR": cfg.roadmap.completed_dir, "MAX_LEAN_LINES": str(cfg.gates.max_lean_lines),
               "KIND": "red-team pass" if job.kind == "redteam" else "review", "GAPS": web_gaps(ctx, pkg, head),
-              "SIGN": web_signing(ctx, job), "PACKAGE": pkg, **scope_decision_values(cfg)}
+              "SIGN": web_signing(ctx, job), "PACKAGE": pkg, "FILED": web_filed(ctx, job, pkg, head),
+              **scope_decision_values(cfg)}
     if design:
         mode = gap_mode(cfg)
     return (prompts.render("review-web", values, mode=mode)
             + f"\n<!-- {BRIEF_MARK} {json.dumps({'job': job.id, **stamp(mode)})} -->\n")
+
+
+def web_filed(ctx, job: Job, pkg: str, head: str) -> str:
+    """The web brief's filed text (`filed`): the package's `filed.md` at the head, as a link, with the fixed words
+    `filed.CUT` when the file says that part of it may be cut (`filed.is_cut`); else, when GitHub answers that the
+    head has no such file, the board issue of the target the roadmap came from (`filed.origin_issue`), whose first
+    post holds its form as filed; else the fixed words `filed.NONE`. Any other failed read is raised: the pin is
+    tried again at the next run, as every other failed read of the intake is."""
+    path = f"{pkg}/{filed.FILE}"
+    try:
+        text = ctx.gh.raw_file(repo(ctx), path, head)
+        return (f"{raw(ctx, head, path)} (each target's form under fixed headings, every line quoted as data)"
+                + (filed.CUT if filed.is_cut(text) else ""))
+    except GHError as exc:
+        if not not_found(exc):
+            raise
+    number = filed.origin_issue(job)
+    if number:
+        return (f"https://github.com/{ctx.cfg.repositories.board_repo()}/issues/{number} (the board issue of the "
+                "target this roadmap was made from: its first post holds the form as filed; the comments below it "
+                "are not the filed text)")
+    return filed.NONE
 
 
 def web_mode(ctx, job: Job, pkg: str, head: str) -> str:

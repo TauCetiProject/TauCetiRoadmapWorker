@@ -172,11 +172,13 @@ class DesignLane(Lane):
         return ws
 
     def values(self, job: Job, ctx: Context, ws: Workspace) -> dict:
-        from .target import absorbed_text
+        from .target import absorbed_text, filed_forms
         target = job.inputs.get("target", "")
         name = board.parse_job_id(target).name if target else job.name
+        path = self.filed_found(job, ctx, ws)        # the filed text, whole, written into this package (`filed`)
+        whole = f"`{path}`" if path else ""
         return {"TARGET_FILE": str(ws.package(ctx.cfg, name) / "target.md"),
-                "ABSORBED": absorbed_text(job, ws.board, ctx.cfg.board.packages_dir)}
+                "ABSORBED": absorbed_text(job, ws.board, ctx.cfg.board.packages_dir, whole, filed_forms(ws))}
 
     def finish(self, job: Job, ctx: Context, ws: Workspace) -> str:
         design = ws.package(ctx.cfg, job.name) / "design"

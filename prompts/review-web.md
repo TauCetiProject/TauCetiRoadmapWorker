@@ -49,6 +49,9 @@ Context: the roadmap repository `__CONTENT_REPO__` at its main branch (roadmaps 
 `__ACTIVE_DIR__/`, completed ones under `__COMPLETED_DIR__/`), its open roadmap pull requests, and
 the merge order __ORDER__ (suppliers before consumers, one roadmap per line).
 
+The filed text, the specification this __SUBJECT__ is held to (the section on the filed text below,
+and step 9): __FILED__.
+
 ## The review, in this order
 
 1. **Principles.** Hold the __SUBJECT__ to every principle above. A route-specific shortcut, a
@@ -88,6 +91,25 @@ the merge order __ORDER__ (suppliers before consumers, one roadmap per line).
    mathematics) and the line `Scope:` (mainstream mathematics, or possibly out of scope). What a
    human must decide (whether the subject is mainstream research mathematics, a licence) is not a
    finding: it goes under `## For the human reviewers`.
+9. **Fidelity to the filed text** (the section of that name below). Compare the __SUBJECT__ with
+   the filed text, section by section: every filed statement is carried as filed, with its status
+   and its citations. Each departure is a finding: P1 when a filed headline statement is dropped or
+   replaced by another form of the result, or a status is made weaker than filed (a statement filed
+   as proved made conditional, conjectural or "asserted by" a source); P2 when any other filed
+   statement is dropped, weakened or strengthened, or a citation is re-pointed to another roadmap.
+   What the __SUBJECT__ adds beyond the filed text is reviewed like the rest of it: an addition that
+   is untrue or unsourced is a remark by the rules below.
+   A departure is a finding although no stated result becomes false (rule 6 of the section on
+   writing remarks does not apply to it). A statement carried as a citation of its owner, or stated
+   precisely where the filed text is informal, is carried. A filed statement you find false is a
+   finding by the rules below, whatever the filed text says; a row `corrected: <finding id>`, in a repair's report or
+   repeated in the report of the package or the port (the reports of the earlier rounds are under
+   the package's `reports/`), is checked against that finding and is no departure. Name a place in the filed text as
+   the filed text, by its section and its board issue written as `board issue 12` (never `#12`,
+   which GitHub links to an issue of another repository), never by a file or a job id.
+   Close with one line under `## Verified sound`, `Filed text: <n> sections compared (or: one
+   paragraph); departures: <the finding ids, or none>`; when the brief has no filed text, that
+   line is `Filed text: none found.` and no remark is about fidelity to it.
 
 ## Your comment
 
@@ -135,6 +157,8 @@ To claim this review before you start, so that no worker starts it too, comment 
 word) first.
 
 <!-- include: sections/remarks.md -->
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/gaps-and-order.md -->
 

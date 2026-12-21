@@ -69,13 +69,21 @@ theorem, identity, convention, normalisation and Check, and its Lean declaration
    definition, mirrors a README Check, computes a small value or treats a boundary case is padding.
    Report it as a small correction with the repair "delete it from `Suggested.lean`" (the README
    keeps the statement), never as "prove it in place".
+7. **Fidelity to the filed text** (the section of that name below). Each statement of the section
+   that the filed text states is carried as filed, with its status and its citations. A departure is
+   a finding, although no stated result becomes false: P1 for a filed headline dropped or replaced by
+   another form of the result, or a status made weaker than filed; P2 for any other filed statement
+   dropped, weakened or strengthened, or a citation re-pointed to another roadmap. A statement carried
+   as a citation of its owner, or stated precisely where the filed text is informal, is carried. A
+   filed statement you find false is a finding by the rules below, whatever the filed text says.
 
 ## Inputs
 
 The roadmap repository's rules: `__CONTENT__/README.md` and `__CONTENT__/CONTRIBUTING.md`. The roadmaps on main
 under `__CONTENT__/__ACTIVE_DIR__/` and `__CONTENT__/__COMPLETED_DIR__/`. The other open roadmap pull
 requests at their heads, read-only: __SIBLINGS__. The pinned libraries (grep, read-only): __LIBRARY__.
-The merge order: `__ORDER__`.
+The merge order: `__ORDER__`. The filed text, the specification the package is held to, read-only:
+__FILED__.
 
 ## Output
 
@@ -90,6 +98,8 @@ out. Then `## Instances` (one line per statement: the instances tried and the re
 `## Verified sound` and `## Not verifiable`. No praise, no restating of the roadmap.
 
 <!-- include: sections/remarks.md -->
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include when add: sections/gaps-and-order.md -->
 

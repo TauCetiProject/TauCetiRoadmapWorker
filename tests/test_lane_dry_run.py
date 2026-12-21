@@ -5,6 +5,7 @@ import pytest
 
 from tauceti_roadmap_worker import config, gitops, replies
 from tauceti_roadmap_worker.board import new_job
+from tauceti_roadmap_worker.gh import GHError
 from tauceti_roadmap_worker.lanes import Context, lane_for
 from tauceti_roadmap_worker.lanes import base as lane_base
 from tauceti_roadmap_worker.lanes import fix as lane_fix
@@ -31,6 +32,10 @@ class FakeBoard:
 
     def list_jobs(self, states=("available",), kinds=None):
         return []
+
+    def issue(self, number):
+        """No issue is read here (the filed text falls back to the board's record of the form)."""
+        raise GHError(f"GET issues/{number}: HTTP 404")
 
 
 def fake_git(cwd, *args, check=True, timeout=900):
