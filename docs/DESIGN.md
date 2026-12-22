@@ -313,7 +313,13 @@ Agents fetch what they need themselves, within rules:
   and the roadmaps between; what the roadmap builds, its two to four headline theorems with their
   real hypotheses, the two to five neighbours that place it in Tau Ceti, a guide to the layers),
   then the conventions and the layers, then scope and ownership and the exact supplier contracts,
-  and the references last (`prompts/sections/readme-shape.md`). Checks are sanity checks for key
+  and the references last (`prompts/sections/readme-shape.md`). The briefs that write a README
+  (design, package, fix and gate; a review's own repair runs on the gate brief and so carries them
+  as a writer) also keep two rules of writing (`prompts/sections/readme-authoring.md`): no sweeping
+  claim about what the rest of the project lacks ("no roadmap states …"), and classical facts cited
+  to the classical literature, not to a recent or machine-written manuscript alone, without ever
+  parking a job for a text that rule alone asks for. The reviewing briefs, the port and the overview
+  pass do not carry them, so no review raises them against a README written before. Checks are sanity checks for key
   definitions and theorems, with no quota. Tools find every section by its heading, wherever it
   stands; roadmaps written in the older order are brought into this one by a pure reordering
   (`layout`), with their openings rewritten by a checked pass (`overview`), and neither changes the

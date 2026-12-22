@@ -96,6 +96,8 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 
 <!-- include: sections/readme-shape.md -->
 
+<!-- include: sections/readme-authoring.md -->
+
 <!-- include: sections/record.md -->
 
 <!-- include: sections/lean-form.md -->

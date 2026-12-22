@@ -118,6 +118,8 @@ other roadmaps cite that changed).
 
 <!-- include: sections/readme-shape.md -->
 
+<!-- include: sections/readme-authoring.md -->
+
 <!-- include: sections/record.md -->
 
 <!-- include: sections/dependencies.md -->

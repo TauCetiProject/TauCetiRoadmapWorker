@@ -217,7 +217,9 @@ A roadmap README opens with an overview a mathematician can read cold (for a roa
 another's headline, first the end goal and the roadmaps that lead to it; what it builds, its headline
 theorems with their hypotheses, the few neighbours that place it in Tau Ceti, a guide to the layers),
 then its conventions and layers, with scope and ownership and the exact supplier contracts at the end,
-before the references. Checks are sanity checks for key definitions and theorems, with no quota.
+before the references. The lanes that write a README make no claim about what the rest of the
+project lacks and cite classical facts to the classical literature, not to a recent manuscript alone.
+Checks are sanity checks for key definitions and theorems, with no quota.
 A roadmap on main is also the record of what the library contains: a revision keeps its completed
 layers and items with their readable statements under stable layer ids, each completed item naming
 the Tau Ceti declarations that realise it (`*In Tau Ceti:* …`), and "cite, do not restate" applies

@@ -117,6 +117,8 @@ Then the exact build outcome and the gate summary line.
 
 <!-- include: sections/readme-shape.md -->
 
+<!-- include: sections/readme-authoring.md -->
+
 <!-- include: sections/record.md -->
 
 <!-- include: sections/dependencies.md -->

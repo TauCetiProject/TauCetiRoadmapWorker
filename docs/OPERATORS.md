@@ -1688,7 +1688,12 @@ theorems the roadmap ultimately serves, by the name of the roadmap that states t
 clause of mathematics, and the roadmaps between; then what the theory unlocks. The end goal is taken
 from the README (its **Summary.**, downstream consumers and supplier statements), and none is named
 when the README names none. A review's repair of such a block is held to the same rule
-(`summary.SUPPLIER_WHY`); a summary of a revision has no such rule. One that changes the README or
+(`summary.SUPPLIER_WHY`); a summary of a revision has no such rule. Where the README places the
+roadmap in a series of roadmaps, or says it is preliminary to a result that later roadmaps are to
+prove, the agent is asked to open **What this roadmap builds.** with what the series is after and
+which part this roadmap holds, taken from the README alone (`summary.SERIES_OPENING`); a review's
+repair that writes the block anew follows the same rule, and a block that lacks the opening is not a
+finding by that alone. One that changes the README or
 `Suggested.lean` of a roadmap already on its base branch gets a summary of the revision, read from
 the two texts, their differences against the merge base and the author's description (**What this
 revision changes.**, **Why the change is made.**, **What the roadmap keeps.**). A pull request

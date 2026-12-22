@@ -129,6 +129,17 @@ def test_sources_fetch_failure_writes_the_request(tmp_path, capsys, fake_net):
     assert missing["id"] == "Ket67" and missing["needed_for"] == "Layer 2" and missing["tried"]
 
 
+def test_sources_fetch_failure_without_the_request_file_asks_for_nothing(tmp_path, capsys, fake_net):
+    """A fetch run without `--missing-out` fails the same way and leaves no request and no manifest entry:
+    what the briefs tell an agent to do for a work that only a rule of writing makes it look for."""
+    manifest = tmp_path / "Foo" / "sources.toml"
+    args = ["--conf", EXAMPLE, "sources", "fetch", "R. Kettle, \"Theorem A und Theorem B\", 1967", "--authors", "R. Kettle",
+            "--manifest", str(manifest), "--cited-for", "Layer 2", "--json"]
+    assert cli.main(args) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+    assert not manifest.exists() and not list(tmp_path.rglob("needs-references.toml"))
+
+
 def test_sources_fetch_paywalled_doi_is_uncertified(tmp_path, capsys, fake_net):
     doi = "10.1016/j.example.2020.1"
     fake_net.add(f"https://api.crossref.org/works/{doi}", crossref(doi, "A paywalled theorem", [("C.", "Writer")], 2020))

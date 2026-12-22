@@ -98,6 +98,8 @@ def test_fetch_command_edits_the_manifest_only_where_the_job_may(ctx):  # noqa: 
     cmd = lane_for(design).fetch_command(design, ctx, ws)
     assert cmd.startswith("tauceti-roadmap --conf /conf.toml sources fetch --manifest ")
     assert cmd.endswith("/scratch/needs-references.toml") and "packages/Foo/sources.toml" in cmd
+    # The option an agent leaves out, with its path, for a work that only a rule of writing asks for.
+    assert cmd.split()[-2] == "--missing-out"
     for job_id in ("TARGET-Foo", "PKG-Foo", "REV-DESIGN-Foo", "REV-PKG-Foo~2", "FIX-PKG-Foo~2"):
         job = new_job(job_id)
         cmd = lane_for(job).fetch_command(job, ctx, ws)
