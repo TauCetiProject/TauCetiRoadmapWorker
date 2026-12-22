@@ -3,7 +3,9 @@
    give the reason. A statement another roadmap of the repository should state is no such case: write
    it as a supplier addition (a new section at the end of a layer of the supplier, cited from here) or
    state it in this roadmap when it is special to it, as the section on supplier additions below says;
-   a finding about a gap is repaired that way, never marked not actionable. When the supplier is a
+   a finding about a gap is repaired that way, never marked not actionable. (The repair of a design
+   writes no unit: it repairs the plan, the `gaps` entry and the README's line for it, and the
+   package writes the unit.) When the supplier is a
    completed roadmap or one still in a pull request, state the statement in this roadmap, in a section
    of its own, with a sentence saying where it belongs. Never invent a supplier target or restate the
    finding to make it go away. A finding re-raised after you marked it not actionable is decided by a

@@ -1182,6 +1182,39 @@ def test_the_intake_judges_a_verdict_by_its_mode_stamp():
     assert not intake.verdict_adds(example_config(), {"review": {"supplier_gaps": "add"}})
 
 
+def test_the_review_of_a_design_reads_a_planned_addition_as_planning():
+    def render(lane, mode="add"):
+        return " ".join(prompts.render(lane, {k: f"<{k}>" for k in prompts.placeholders(lane, mode=mode)},
+                                       mode=mode).split())
+    # what the design is told to write ...
+    design = render("design")
+    assert "say so with `gap:<slug>` and a `gaps` entry" in design and "This is planning, not a contract" in design
+    assert "list each planned addition under its supplier" in design
+    # ... is what its review, the repair of that review and the comment review are told to expect
+    stage = ("**At the design stage** none of this is written yet: a design plans. Its `design/plan.json` names each "
+             "such statement as a `gaps` entry (the list above), its README marks the use with `gap:<slug>`")
+    for lane in ("review", "review-web", "fix"):
+        assert stage in render(lane), lane
+        assert "a planned addition is not a gap the roadmap leaves" in render(lane), lane
+    for lane in ("review", "review-web"):
+        brief = render(lane)
+        assert "**In the review of a design, a planned addition is no finding.**" in brief, lane
+        assert ("a unit that is not written yet, and a planned section that the supplier on main does not have yet "
+                "are the order of the stages") in brief, lane
+        assert '"write the addition now" is no repair a design can make' in brief, lane
+        # what a plan can carry is still reviewed, and a real gap stays a finding
+        assert "the supplier, another roadmap, Mathlib or Tau Ceti does not state it already" in brief, lane
+        assert "These stay findings in a design: a `gap:<slug>` with no `gaps` entry" in brief, lane
+        assert "**A gap is a finding.**" in brief, lane
+    assert "In a design, the `gaps` entries of the plan are planned additions and no gap" in render("review")
+    fix = render("fix")
+    assert "never marked not actionable. (The repair of a design writes no unit: it repairs the plan" in fix
+    assert "(in the repair of a design, by the plan's `gaps` entry and the README's line for it)" in fix
+    # the default mode says none of it
+    for lane in prompts.BRIEFS:
+        assert "planned addition" not in render(lane, mode="contract"), lane
+
+
 def test_the_review_comment_writes_no_conditional_line_under_add(tmp_path):
     job = new_job("REV-PKG-Clocks", inputs={"board_pr": 3})
     for mode, line in (("contract", True), ("add", False)):

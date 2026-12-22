@@ -1096,7 +1096,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
   its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
   are planned additions, each general, belonging to its supplier, its `section` naming the layer it
-  goes in.
+  goes in. The review of a design reads them as such: that a planned unit is not written, or that
+  its section is not in the supplier yet, is no finding at that stage, while an entry that is not
+  general, belongs elsewhere or is already stated is one.
 - **The port** applies the units to the supplier folders of its worktree before its agent runs, and
   commits them. When main has since taken an id, the unit takes the next free one, and after the
   agent's commit the port makes the roadmap's citations follow, once (a later pass of the repair loop
