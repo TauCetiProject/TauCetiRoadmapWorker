@@ -85,6 +85,16 @@ Every other target and design the board has open, with its triage or design file
    (`<Base>PartII` for a Part II). Keep the suggested name when it fits.
 5. **Suppliers and consumers.** Name the roadmaps it will build on (on main, or earlier in the merge
    order) with the sections that matter, and the roadmaps likely to consume it.
+   Where the filed text asks a supplier for an addition (a statement it wants written into that
+   roadmap), search the pinned Mathlib and Tau Ceti, the supplier's own text and the other
+   roadmaps for each one, by mathematical object and not only by names, before you record it
+   under `## Suppliers`. One that is already stated (read the statement where it stands: a like
+   name is not enough) is recorded as a citation, by the exact declaration name or by roadmap and
+   section, and not as an addition. Where only some of its clauses are stated, cite those and
+   record the rest as the addition. Where only a special case of it, or a statement of another
+   generality, is stated, name that and record the whole statement as the addition. Write that
+   the libraries lack an object only after searching for it, and say in the report what you
+   searched.
 6. **Sources.** List the works a design will need, with exact locators where you can find them and
    where each can be read legally (licence class). Works that cannot be read legally go to
    `__SCRATCH__/needs-references.toml` as the sources rules below describe.
