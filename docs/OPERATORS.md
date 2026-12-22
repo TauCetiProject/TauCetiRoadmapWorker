@@ -1571,7 +1571,7 @@ read as an instruction.
 
 | Kind | Reads | Writes | Who may take it | Checked before submission |
 | --- | --- | --- | --- | --- |
-| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml`; the worker writes `filed.md` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
+| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages, libraries | `packages/<Name>/target.md`, `sources.toml`; the worker writes `filed.md` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
 | design | `filed.md`, `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml`; the worker writes `filed.md` | daily cap | plan.json schema, sources manifest, residue, dependency check |
 | package | `filed.md`, accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml`; the worker writes `filed.md` when the package has none | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |

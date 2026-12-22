@@ -154,7 +154,7 @@ def test_a_configuration_without_the_key_runs_in_contract_mode():
 # hashes of the briefs the package renders without the switch, which the default mode keeps byte for byte, and so
 # does a board that records no decision on scope (`[prreview] scope_decisions` empty).
 RENDERED = {
-    "target": "1468d3c2c282711c4578986c51b8696d71f3abdac208552be545885f4a2a9fb7",
+    "target": "47e7aac06c5cf81df26d8ad6713c4db6efd4604eff4ba23171ff7f714624cccc",
     "design": "a3a0955587408e66d64030c84ae769f6b832a70f0e8d6c74bcdb6682e2eb4bf6",
     "package": "8eafeccd231041d388be59e9b1c1cc4ce0497a4c89da22efd696834c04862bdf",
     "review": "a6b4b511aa53ca01ece58a08c5b148aaa5200fa6151dca4f778613aa561a6bbe",
@@ -169,7 +169,7 @@ RENDERED = {
     "review-web": "2eefbaca5e3b040f697042acc87c2726727fda8aea25b4dac4de386230da107a",
 }
 TEMPLATES = {
-    "target": "89472d7441473fa7c991bbb9a66931f9d7024c0124a5448d3e6bd3057bff79f1",
+    "target": "e97be20c7f0e36c54561af2e7b6e8863d771c619fc616866bac5ef7ef2c71eb5",
     "design": "5feaaa76ffaee71dd3080a518858218261e84549d978f8918d8cbc7a8dee8be5",
     "package": "849825f691a8c74704e641c3198a726b593b62eddf412039f5ee55da4c588f39",
     "review": "3b5c43dca260551974b5a0c47b533319c2615ed1f7cdd30109157c6dbf61cfdc",

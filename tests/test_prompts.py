@@ -190,6 +190,22 @@ def test_the_package_brief_lists_the_headline_theorems_first():
     assert "the headline theorems you listed, each marked stated" in text
 
 
+def test_the_target_brief_checks_requested_additions_against_the_libraries():
+    text = " ".join(prompts.render("target", all_values()).split())
+    rule = text.index("Where the filed text asks a supplier for an addition")
+    assert text.index("5. **Suppliers and consumers.**") < rule < text.index("6. **Sources.**")
+    assert ("search the pinned Mathlib and Tau Ceti, the supplier's own text and the other roadmaps for each one, "
+            "by mathematical object and not only by names, before you record it under `## Suppliers`") in text
+    assert "(read the statement where it stands: a like name is not enough)" in text
+    assert ("is recorded as a citation, by the exact declaration name or by roadmap and section, and not as an "
+            "addition") in text
+    assert "Where only some of its clauses are stated, cite those and record the rest as the addition" in text
+    assert ("Where only a special case of it, or a statement of another generality, is stated, name that and "
+            "record the whole statement as the addition") in text
+    assert ("Write that the libraries lack an object only after searching for it, and say in the report what you "
+            "searched") in text
+
+
 def test_missing_values_are_refused():
     with pytest.raises(prompts.PromptError):
         prompts.render("design", {"JOB": "DESIGN-Foo"})
