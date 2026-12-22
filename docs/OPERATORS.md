@@ -454,12 +454,27 @@ the board's main, the job's scratch folder, its `unsubmitted/` copy and its prob
 and the port lane removes its worktree and the roadmap's branch. The worker compares the model the
 session started on with the model of each answer, leaving out the sub-agents an agent starts, and the
 model it asked for with the model the session started on (a full id with the id, an alias such as
-`opus` with the id's family; any other name is not compared); a repair that runs on another model by
-`[prreview] repair_models` asks for it and starts on it, so that is no change. The run's log has a
-`MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A run the
-worker was stopped under has neither: the next round reads that run's raw events before it keeps
-anything the run left, and keeps nothing when its session had changed model. The round counts as a
-failed attempt of the job. A summary (`tauceti-roadmap summary`, and the one a port writes) and an
+`opus` with the id's family; any other name is not compared; when the CLI starts a session under a
+name that is no `claude-` id, the first model that answered stands for the start, in this comparison
+and in the one with the later answers); a repair that
+runs on another model by `[prreview] repair_models` asks for it and starts on it, so that is no change.
+Names are compared by their id: a context-window suffix (`[1m]`), a provider's prefix that ends at a
+`.`, `/` or `:` before `claude-`, `-latest` and a minor version `-0` are left out. A release date
+(`-20251001`, `@20251001`) or a provider's version (`-v1`, `-v1:0`) counts only where both names carry
+one: two different dates are two models, a name without a date is any release of its id. Each
+answer is compared with the start and with the first answer, so a session that moves between two
+releases is seen unless the later answer carries no date, or neither the start nor the first answer
+carries one. A session whose events could not be read to their end counts as changed too (the line
+names the error that ended the reading), since what it answered after that is not known. The run's log has a
+`MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A line of
+the agent's own words that would read as either is written to the log after a space. The next
+round of the job reads the `MODEL-CHANGED` line before it keeps anything the run left, so a worker stopped between
+the run's end and the round's own check delivers nothing either. A run the worker was stopped under
+has neither line: the next round reads that run's raw events instead, and keeps nothing when its
+session had changed model. When such a job's folder is pruned (`[worker] keep_job_days`) before the job
+runs again, a note of the change (`model-changed.txt`) stays in the logs' place and the next round
+reads that. A round whose run ended with a changed session counts as a failed attempt of the job; a run the worker was
+stopped under counts as none. A summary (`tauceti-roadmap summary`, and the one a port writes) and an
 overview written by a session that changed model are refused in the same words as any other refusal.
 
 A fault before any agent runs (a brief that does
@@ -596,6 +611,15 @@ age:
   `unsubmitted/`;
 - the folder of every job with a record in `pending-push.json` (a submission that stopped part-way:
   the next attempt finishes it from that folder).
+
+A folder whose last run's session changed model is emptied all the same, but the folder stays with
+one small file, `model-changed.txt`, that says how the session changed: the job's next round on this
+worker reads it and keeps nothing of that run (`N job folder(s) whose last run changed model keep
+only the note of it: <names>`). Once the job has run again on this worker the note counts for
+nothing, and the folder goes like any other. A job that never runs here again keeps that one file for
+good; remove it by hand if you want the folder gone. A job's runs are numbered above every file an
+earlier run left in its folder, so a run after a pruning that was stopped half-way is never taken for
+the one before it.
 
 The logs of a job that failed or was parked go with its folder, so read them within those days.
 Nothing outside the worker's own `jobs/` is touched, and a symbolic link there is neither followed
@@ -3935,7 +3959,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/MODEL-CHANGED/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/MODEL-CHANGED/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`); of a job whose last run's session changed model only `model-changed.txt` stays, for the job's next round |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |

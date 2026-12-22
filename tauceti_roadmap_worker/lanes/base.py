@@ -681,15 +681,15 @@ def set_aside(checkout: Path, jobs: Path, worker: str, base: str = "main") -> Pa
     of the job whose branch (`<worker>/<JOB>`) is checked out, before the checkout is reset. A round
     that left nothing keeps the copy of an earlier one. Returns the folder when this round left
     files, else None. Best effort: a checkout git cannot read is reset all the same. A round whose
-    last run was cut off after its session changed model (`agents.unfinished_change`) keeps nothing:
-    the copy is not made and what the job's folder held for the next attempt goes (`forget`)."""
+    last run's session changed model (`agents.last_run_change`) keeps nothing: the copy is not made
+    and what the job's folder held for the next attempt goes (`forget`)."""
     try:
         branch = gitops.current_branch(checkout)
         if not branch.startswith(worker + "/"):
             return None
-        if agents.unfinished_change(jobs / branch.split("/", 1)[1]):
-            forget(jobs / branch.split("/", 1)[1])      # the worker was stopped under it: `Lane.discard` never ran
-            return None
+        if agents.last_run_change(jobs / branch.split("/", 1)[1]):
+            forget(jobs / branch.split("/", 1)[1])      # `Lane.discard` never ran for it, or only its note is
+            return None                                 # left (then on every round until the job runs again)
         try:
             changed = gitops.changed_files(checkout, f"refs/remotes/origin/{base}")
         except gitops.GitError:
@@ -1193,7 +1193,7 @@ class Lane:
         board_dir, content_dir = ctx.wdir / "board", ctx.wdir / "content"
         pkg = board.package_dir(cfg.board.packages_dir, job.name)
         kept = set_aside(board_dir, ctx.wdir / "jobs", worker)
-        if agents.unfinished_change(job_dir):       # this job's own last run, when another job's round came between
+        if agents.last_run_change(job_dir):         # this job's own last run, when another job's round came between
             forget(job_dir)
         scratch.mkdir(parents=True, exist_ok=True)
         gitops.sync_checkout(cfg.repositories.packages_repo(), board_dir, "main", scrub=(pkg,))
@@ -1891,8 +1891,9 @@ class Lane:
     def run_once(self, ctx: Context, ws: Workspace, brief: str, label: str, model: str) -> agents.AgentResult:
         """One run of the agent on `brief`, logged as the job's next `run-N` and recorded in the
         usage logs; the roadmap's filed text is then put back as the worker left it (`restore_filed`).
-        Raises ModelChanged, once that is done, when the session changed model, however the run ended."""
-        attempt = len(list(ws.job_dir.glob("run-*.out"))) + 1
+        Raises ModelChanged, once that is done, when the session changed model, however the run ended
+        (a stop of the worker during that bookkeeping is raised as it is: the next round reads the log)."""
+        attempt = agents.next_run(ws.job_dir)
         stem = f"run-{attempt}" + (f"-{label}" if label else "")
         result = agents.run_agent(agents.AgentRun(
             agent=ctx.agent, model=model, workdir=ws.workdir, brief=brief,
@@ -1905,9 +1906,17 @@ class Lane:
                 job=ws.job_id or ws.job_dir.name, kind=self.kind, lane=type(self).__name__, run=stem, label=label,
                 agent=ctx.agent, model=model, worker=ctx.worker_id, result=result, brief_chars=len(brief)))
             restore_filed(ws)       # the next run (a section pass, a repair, a further try) reads the worker's text
-        finally:
-            if result.model_changed:    # whatever the two calls above did: a fault of theirs must not deliver the run
-                raise ModelChanged(result.model_changed)
+        except Exception as exc:    # never a stop of the worker itself: the next round reads the run's log
+            if not result.model_changed:
+                raise
+            try:                    # a fault of the two calls above must not deliver the run; the run's log keeps it
+                with open(ws.job_dir / f"{stem}.err", "a", encoding="utf-8", errors="backslashreplace") as err:
+                    err.write(f"after the run: {type(exc).__name__}: {exc}\n")
+            except (OSError, ValueError):
+                pass
+            raise ModelChanged(result.model_changed) from exc
+        if result.model_changed:
+            raise ModelChanged(result.model_changed)
         return result
 
     def park(self, job: Job, ctx: Context, missing: list[references.MissingReference]) -> LaneResult:

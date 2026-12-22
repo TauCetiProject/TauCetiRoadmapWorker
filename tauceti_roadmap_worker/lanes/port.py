@@ -135,8 +135,8 @@ class PortLane(Lane):
         ws.extra["siblings"] = sibling_checkouts(ctx, prs, skip=job.name)
         wt = fresh_worktree(ctx, ws.content, job.name, "port", ws)
         release_branch(ws.content, f"roadmap/{gitops.kebab(job.name)}", keep=wt)   # the agent creates it here
-        if agents.unfinished_change(ws.job_dir):
-            # The worker was stopped under a run whose session had changed model: its commits are not continued.
+        if agents.last_run_change(ws.job_dir):
+            # The job's last run changed model (its log says so, or the folder's note): its commits are not continued.
             gitops.git(ws.content, "branch", "-q", "-D", f"roadmap/{gitops.kebab(job.name)}", check=False)
         if self.adding(job, ctx, ws) and not ctx.dry_run:
             ws.extra["addition_ids"] = self.apply_additions(job, ctx, ws, wt)

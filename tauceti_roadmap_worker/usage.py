@@ -47,7 +47,7 @@ def record(wdir: Path, job_dir: Path, rec: dict) -> None:
     for path in (Path(job_dir) / LOG, Path(wdir) / LOG):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as f:
+            with open(path, "a", encoding="utf-8", errors="backslashreplace") as f:      # any text a key may carry
                 f.write(line)
         except OSError:
             pass
