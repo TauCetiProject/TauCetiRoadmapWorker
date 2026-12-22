@@ -122,6 +122,50 @@ def test_briefs_that_write_or_review_a_readme_ask_a_supplier_for_its_end_goal(la
         assert "an end goal the files contradict is weighed as any other false sentence of the opening" in text
 
 
+# Two rules of writing: nothing about what the rest of the project lacks, and classical facts cited to the
+# classical literature and not to a recent manuscript alone. They stand in the briefs that write a README; no
+# reviewing brief carries them, so no review raises them against a README written before them.
+NO_SWEEPING = "No sentence says that no roadmap, or nobody, states, defines or proves something"
+CLASSICAL = "Classical mathematics is cited to the classical literature."
+README_WRITERS = ("design", "package", "fix", "gate")
+
+
+def mode_values(mode):
+    keys = set()
+    for lane in prompts.BRIEFS:
+        keys |= prompts.placeholders(lane, mode=mode)
+    return {k: f"<{k.lower()}>" for k in keys}
+
+
+@pytest.mark.parametrize("mode", ("contract", "add"))
+@pytest.mark.parametrize("lane", sorted(prompts.BRIEFS))
+def test_only_the_briefs_that_write_a_readme_carry_the_two_rules_of_writing(lane, mode):
+    raw = prompts.render(lane, mode_values(mode), mode=mode)
+    text = " ".join(raw.split())
+    expected = 1 if lane in README_WRITERS else 0
+    assert (text.count(NO_SWEEPING), text.count(CLASSICAL)) == (expected, expected), lane
+    if lane in README_WRITERS:
+        assert "Nothing is cited from memory." in text
+        # The rule never parks a job: a work it alone makes the agent look for is fetched without a request.
+        assert "This rule alone never asks for a text" in text and "without `--missing-out` and the path after it" in text
+        assert "for a work you then do not cite is taken out of `sources.toml` again" in text
+        # What the shape of a README asks for is no sweeping claim.
+        assert "what `## Exact supplier contracts` says of a named supplier" in text
+        # A repair applies them to what it writes and does not rewrite the rest of the README for them.
+        assert "it does not rewrite the rest of the README for them" in text
+        # "the rules on sources below": the section on sources follows in every brief that carries the rules.
+        assert raw.index(CLASSICAL) < raw.index("\n## Sources\n")
+    else:
+        # A reviewing brief asks for neither, and for no series opening: a review raises none of them.
+        assert "series of roadmaps" not in text
+
+
+@pytest.mark.parametrize("mode", ("contract", "add"))
+def test_the_overview_pass_carries_neither_rule_of_writing(mode):
+    text = " ".join(prompts.template("overview", mode=mode).split())
+    assert NO_SWEEPING not in text and CLASSICAL not in text and "series of roadmaps" not in text
+
+
 def test_the_pull_request_review_and_the_overview_pass_carry_the_end_goal():
     text = " ".join(prompts.render("prreview", all_values()).split())
     assert "the block's paragraph **Why Tau Ceti wants it.** opens with the end goal and the chain to it" in text
