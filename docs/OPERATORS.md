@@ -465,7 +465,13 @@ one: two different dates are two models, a name without a date is any release of
 answer is compared with the start and with the first answer, so a session that moves between two
 releases is seen unless the later answer carries no date, or neither the start nor the first answer
 carries one. A session whose events could not be read to their end counts as changed too (the line
-names the error that ended the reading), since what it answered after that is not known. The run's log has a
+names the error that ended the reading), since what it answered after that is not known. An agent of
+either CLI whose events can no longer be read is stopped at once, with the processes it started: the
+run's log then has the line `the agent's events were not read to their end (<error>)` and ends with
+`EXIT -9`. Token usage that the CLI reports in a shape the worker does not read is left unknown, with
+the line `the agent's usage was not read (<error>)`. A process the agent left behind does not hold the
+run: after the agent has ended the worker waits a minute for the rest of its events, and what such a
+process writes after the run's closing lines is no part of the run. The run's log has a
 `MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A line of
 the agent's own words that would read as either is written to the log after a space. The next
 round of the job reads the `MODEL-CHANGED` line before it keeps anything the run left, so a worker stopped between
@@ -4030,8 +4036,9 @@ container launcher for instance. The worker runs `<netjail> <agent argv...>` wit
 * the agent's trimmed environment (home, path, locale, the agent's config directory and API key,
   never a GitHub token), plus `NETJAIL_FORWARDER`, the path of the bundled `nsforward.py`, which the
   bundled jail runs inside the namespace and another launcher may ignore;
-* the launcher in its own process group, killed as a group (SIGKILL) on the wall-clock timeout or
-  a stop: a launcher whose agent outlives it (a container a daemon runs) must stop it some other way.
+* the launcher in its own process group, killed as a group (SIGKILL) on the wall-clock timeout, on
+  a stop, or when the worker can no longer read the agent's events: a launcher whose agent outlives
+  it (a container a daemon runs) must stop it some other way.
 
 The launcher runs the agent in that directory with that environment and exits with the agent's
 exit status. The worker calls `<netjail> /usr/bin/true` (exit 0) to decide that it is usable.

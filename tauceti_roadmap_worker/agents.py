@@ -33,6 +33,7 @@ import ctypes
 import datetime as dt
 import gc
 import json
+import math
 import os
 import re
 import shutil
@@ -286,12 +287,19 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
     events: list[dict] = []
     session = SessionModels(asked=run.model if run.agent == "claude" else "")
     lost: list[str] = []            # why the reading of the agent's events ended early, when it did
+    reading = Reading()
 
     def read(stream, out, raw) -> None:
         try:
-            _read_events(stream, run.agent, out, raw, events, session)
+            _read_events(stream, run.agent, out, raw, events, session, reading)
         except Exception as error:  # what the session answered after this is unread
             lost.append(type(error).__name__)
+            _stop_group(proc)       # nobody reads the agent now: it would fill the pipe and wait out the timeout
+        finally:
+            try:                    # by the thread that read it: see the note where the run ends
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
 
     # `out` takes any text: an event may carry half a character.
     with open(run.log_out, "a", encoding="utf-8", errors="backslashreplace") as out, \
@@ -305,7 +313,7 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
                                             text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd,
                                             start_new_session=True)
         feeder = threading.Thread(target=_feed, args=(proc.stdin, run.brief), daemon=True)
-        reader = threading.Thread(target=read, args=(proc.stdout, out, raw), daemon=True)
+        reader = threading.Thread(target=read, args=(proc.stdout, out, raw), daemon=True, name=READER_NAME)
         feeder.start()
         reader.start()
         try:
@@ -317,16 +325,27 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
             _kill_group(proc)
             raise
         finally:
-            reader.join(timeout=60)
-            if lost and run.agent == "claude":      # asked before the pipe is closed under a reader still at it
-                session.lost = lost[0]
-            try:
-                proc.stdout.close()        # after the reader: a child that kept the pipe cannot hold it open
-            except (OSError, ValueError, AttributeError):
-                pass
+            # The agent's stdout is closed by the reader, when it has read it to its end, and not here.
+            # A process the agent left behind can keep the pipe open; the reader is then still inside a
+            # read after the wait, and closing the stream from this thread would wait for that process.
+            # What the agent itself wrote is expected to have been read by then; the rest of the run does
+            # not wait. A reader that is still at work takes no line after this: the log, the events kept
+            # and the session's models are the run's alone from here on.
+            reader.join(timeout=READER_WAIT)
+            with reading.lock:
+                reading.shut = True
+            why = lost[0] if lost else ""
+            if why and run.agent == "claude":
+                session.lost = why
+        if why:
+            out.write(f"\nthe agent's events were not read to their end ({why})\n")
         if timed_out:
             out.write("\nwall-clock timeout\n")
-        usage = usage_from_events(run.agent, events)
+        try:
+            usage = _usage(run.agent, events)
+        except UNREAD_USAGE as error:       # in a shape that is not read: unknown, and the log says so
+            usage = {}
+            out.write(f"the agent's usage was not read ({type(error).__name__})\n")
         if usage:
             out.write(f"USAGE {json.dumps(usage, sort_keys=True)}\n")
         changed = session.changed()
@@ -336,6 +355,38 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
     result = classify(code, _text(run.log_out), _text(run.log_err), time.time() - started, timed_out)
     result.usage, result.models, result.model_changed = usage, session.served, changed
     return result
+
+
+READER_WAIT = 60                # seconds a run waits, after its agent ended, for the reader to reach the end of its events
+READER_NAME = "agent-events"    # the thread that reads them
+
+
+@dataclass
+class Reading:
+    """What the thread that reads an agent's events shares with the run it reads for. The reader holds
+    `lock` while it takes one line (the raw file, the log, the events kept, the session's models); the run
+    sets `shut` under it before its closing lines, and the reader takes no line after that. A process the
+    agent left behind can write into the pipe for as long as it lives: what it writes then is no part of
+    the run."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    shut: bool = False
+
+
+def _stop_group(proc) -> None:
+    """Kill the agent and every process it started, without waiting for them: for the thread that reads
+    the agent's events, when it can read no further. As far as can be told: an agent known to have ended
+    is sent nothing (the processes it left behind are not the reader's to stop, and its process id may by
+    then be another process's), but the question and the signal are two steps, and the thread that waits
+    on the agent can reap it between them. `subprocess.Popen.send_signal` leaves the same gap."""
+    try:
+        if proc.poll() is not None:
+            return
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, AttributeError, TypeError, OSError):
+        try:
+            proc.kill()
+        except (ProcessLookupError, AttributeError, OSError):
+            pass
 
 
 def _kill_group(proc) -> None:
@@ -609,37 +660,49 @@ def keep_change_note(job_dir: Path, change: str) -> bool:
     return removed
 
 
-def _read_events(stream, agent: str, out, raw, events: list[dict], session: SessionModels | None = None) -> None:
+def _read_events(stream, agent: str, out, raw, events: list[dict], session: SessionModels | None = None,
+                 reading: Reading | None = None) -> None:
     """Read the agent's stdout line by line: write each line raw beside the log, render it into the
     log, and keep the parsed events that carry the usage (`USAGE_EVENTS`), those only; `session`
     counts the models of a Claude run's others. A run's events are its whole transcript, every file it
     read and every tool result: kept parsed until the run ended, they held most of a gigabyte in
     each worker for as long as it worked (2026-11-16: sixteen workers, 13 GB). A line that is
     not JSON is logged too; one that would read as a closing line of the run goes after a space
-    (`_not_ours`)."""
+    (`_not_ours`). With a `reading`, each line is taken under its lock, and the reading ends at the first
+    line that arrives after the run shut it."""
     for line in stream:
-        raw.write(line)
-        raw.flush()
-        try:
-            event = json.loads(line)
-        except (ValueError, RecursionError):    # not JSON, or nested deeper than the parser goes
-            event = None
-        if not isinstance(event, dict):
-            if line.strip():
-                out.write(_not_ours(line if line.endswith("\n") else line + "\n"))
-                out.flush()
+        if reading is None:
+            _read_line(line, agent, out, raw, events, session)
             continue
-        if event.get("type") in USAGE_EVENTS:
-            events.append(event)
-        if session is not None and agent == "claude":
-            session.read(event)
-        try:
-            shown = [str(text) for text in render_event(agent, event)]
-        except Exception as error:      # an event of a shape the log cannot show: the reading goes on
-            shown = [f"(an event the log cannot show: {type(error).__name__})"]
-        for text in shown:
-            out.write(_not_ours(text.rstrip("\n")) + "\n")
-        out.flush()
+        with reading.lock:
+            if reading.shut:
+                return
+            _read_line(line, agent, out, raw, events, session)
+
+
+def _read_line(line: str, agent: str, out, raw, events: list[dict], session: SessionModels | None) -> None:
+    raw.write(line)
+    raw.flush()
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):    # not JSON, or nested deeper than the parser goes
+        event = None
+    if not isinstance(event, dict):
+        if line.strip():
+            out.write(_not_ours(line if line.endswith("\n") else line + "\n"))
+            out.flush()
+        return
+    if event.get("type") in USAGE_EVENTS:
+        events.append(event)
+    if session is not None and agent == "claude":
+        session.read(event)
+    try:
+        shown = [str(text) for text in render_event(agent, event)]
+    except Exception as error:      # an event of a shape the log cannot show: the reading goes on
+        shown = [f"(an event the log cannot show: {type(error).__name__})"]
+    for text in shown:
+        out.write(_not_ours(text.rstrip("\n")) + "\n")
+    out.flush()
 
 
 TOOL_SUMMARY = 200      # characters of a tool call's input shown in the log
@@ -710,7 +773,28 @@ def usage_from_events(agent: str, events: list[dict]) -> dict:
 
     Claude reports the run's totals in its final `result` event (summed over models, subagents
     included, from `modelUsage` when present); Codex reports each turn's usage in `turn.completed`,
-    with `input_tokens` counting the cached part too. {} when the events carry no usage."""
+    with `input_tokens` counting the cached part too. {} when the events carry no usage, or carry it
+    in a shape that is not read here (a count that is no number or is negative, a cost that is no
+    amount, a list where the counts belong): the usage is then unknown, and the run it belongs to ends
+    as it would have, with a line in its log that says so."""
+    try:
+        return _usage(agent, events)
+    except UNREAD_USAGE:
+        return {}
+
+
+UNREAD_USAGE = (TypeError, ValueError, AttributeError, OverflowError)   # what `_usage` raises on a shape it does not read
+
+
+def _count(value) -> int:
+    """A count of tokens or turns as the CLIs report it; absent or null is 0."""
+    number = int(value or 0)
+    if number < 0:
+        raise ValueError("a negative count")
+    return number
+
+
+def _usage(agent: str, events: list[dict]) -> dict:
     if agent == "claude":
         result = next((e for e in reversed(events) if e.get("type") == "result"), None)
         if not result:
@@ -721,35 +805,38 @@ def usage_from_events(agent: str, events: list[dict]) -> dict:
             for m in models.values():
                 if not isinstance(m, dict):
                     continue
-                out["input_tokens"] += int(m.get("inputTokens") or 0)
-                out["cache_read_tokens"] += int(m.get("cacheReadInputTokens") or 0)
-                out["cache_write_tokens"] += int(m.get("cacheCreationInputTokens") or 0)
-                out["output_tokens"] += int(m.get("outputTokens") or 0)
-                out["thinking_tokens"] += int(m.get("thinkingTokens") or 0)
+                out["input_tokens"] += _count(m.get("inputTokens"))
+                out["cache_read_tokens"] += _count(m.get("cacheReadInputTokens"))
+                out["cache_write_tokens"] += _count(m.get("cacheCreationInputTokens"))
+                out["output_tokens"] += _count(m.get("outputTokens"))
+                out["thinking_tokens"] += _count(m.get("thinkingTokens"))
             out["models"] = sorted(str(k) for k in models)
         else:
             u = result.get("usage") or {}
-            out["input_tokens"] = int(u.get("input_tokens") or 0)
-            out["cache_read_tokens"] = int(u.get("cache_read_input_tokens") or 0)
-            out["cache_write_tokens"] = int(u.get("cache_creation_input_tokens") or 0)
-            out["output_tokens"] = int(u.get("output_tokens") or 0)
-            out["thinking_tokens"] = int((u.get("output_tokens_details") or {}).get("thinking_tokens") or 0)
+            out["input_tokens"] = _count(u.get("input_tokens"))
+            out["cache_read_tokens"] = _count(u.get("cache_read_input_tokens"))
+            out["cache_write_tokens"] = _count(u.get("cache_creation_input_tokens"))
+            out["output_tokens"] = _count(u.get("output_tokens"))
+            out["thinking_tokens"] = _count((u.get("output_tokens_details") or {}).get("thinking_tokens"))
         if result.get("total_cost_usd") is not None:
-            out["cost_usd"] = round(float(result["total_cost_usd"]), 6)
+            cost = float(result["total_cost_usd"])
+            if not math.isfinite(cost) or cost < 0:
+                raise ValueError("a cost that is no amount")
+            out["cost_usd"] = round(cost, 6)
         if result.get("num_turns") is not None:
-            out["turns"] = int(result["num_turns"])
+            out["turns"] = _count(result["num_turns"])
         return out
     turns = [e.get("usage") or {} for e in events if e.get("type") == "turn.completed"]
     if not turns:
         return {}
     out = dict.fromkeys(USAGE_KEYS, 0)
     for u in turns:
-        cached = int(u.get("cached_input_tokens") or 0)
-        out["input_tokens"] += max(int(u.get("input_tokens") or 0) - cached, 0)
+        cached = _count(u.get("cached_input_tokens"))
+        out["input_tokens"] += max(_count(u.get("input_tokens")) - cached, 0)
         out["cache_read_tokens"] += cached
-        out["cache_write_tokens"] += int(u.get("cache_write_input_tokens") or 0)
-        out["output_tokens"] += int(u.get("output_tokens") or 0)
-        out["thinking_tokens"] += int(u.get("reasoning_output_tokens") or 0)
+        out["cache_write_tokens"] += _count(u.get("cache_write_input_tokens"))
+        out["output_tokens"] += _count(u.get("output_tokens"))
+        out["thinking_tokens"] += _count(u.get("reasoning_output_tokens"))
     return out
 
 
