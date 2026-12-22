@@ -150,7 +150,7 @@ def other_roadmap_folders(cfg, workdir: Path, head: str, own: str, base: str) ->
     active = cfg.roadmap.active_dir.strip("/")
     try:
         since = gitops.git(workdir, "merge-base", base, head).strip()
-        listed = gitops.names(workdir, "diff", "--name-status", "--no-renames", since, head)
+        listed = gitops.names(workdir, "diff", "--name-status", "--no-renames", since, head, "--")
         tree = gitops.names(workdir, "ls-tree", "-r", "--name-only", since, "--", active)
     except (gitops.GitError, OSError, subprocess.SubprocessError):
         return None
@@ -208,7 +208,7 @@ def round_changed(workdir: Path, head: str, own: str, carried: list[str]) -> lis
     try:
         behind = gitops.git(workdir, "rev-list", "--count", f"HEAD..{head}").strip()
         merges = gitops.git(workdir, "rev-list", "--count", "--merges", f"{head}..HEAD").strip()
-        changed = gitops.names(workdir, "diff", "--name-only", "--no-renames", head, "HEAD")
+        changed = gitops.names(workdir, "diff", "--name-only", "--no-renames", head, "HEAD", "--")
     except (gitops.GitError, OSError, subprocess.SubprocessError) as exc:
         raise RoundUnread("what this round changed could not be listed, and the pull request holds other roadmap "
                           "folders that the round may not change") from exc

@@ -183,7 +183,8 @@ def test_what_the_round_itself_changes_in_another_folder_is_refused(pull):
     # nothing carried, nothing to refuse; a commit the checkout does not hold refuses the round
     assert gate_lane.round_strays(root, head, OWN, []) == []
     refused = gate_lane.round_strays(root, "0" * 40, OWN, carried)
-    assert len(refused) == 1 and "could not be listed" in refused[0] and str(root) not in refused[0]
+    assert refused == ["outside-folder: what this round changed could not be listed, and the pull request holds "
+                       "other roadmap folders that the round may not change"]
 
 
 @needs_git
@@ -243,7 +244,7 @@ def test_a_gate_round_allows_the_other_folders_except_under_add(pull, tmp_path, 
 
     def gate_problems(ctx, ws, name, folder, opts, base=""):
         seen.append((base, [p for p in opts.outside_folder_allow if "Clocks" in p]))
-        return [], None
+        return ["scan=1: a finding of the push gate"] * (len(seen) == 2), None
     monkeypatch.setattr(gate_lane, "gate_problems", gate_problems)
     cfg = example_config()
     cfg.roadmap.supplier_gaps = "add"                  # (the pull request's own mode decides, `pr_mode`)
@@ -257,7 +258,7 @@ def test_a_gate_round_allows_the_other_folders_except_under_add(pull, tmp_path, 
     # with the push gate's, and is left to the push gate where it was not
     commit(root, {f"{OLD}/README.md": "# Clocks\n\n### 1.1 Three hands\n"}, "another folder")
     problems = gate_lane.GateLane().check(job, lane_ctx(cfg, tmp_path), ws)
-    assert [p.split(":")[0] for p in problems] == (["outside-folder=1"] if allowed else [])
+    assert [p.split(":")[0] for p in problems] == (["outside-folder=1", "scan=1"] if allowed else ["scan=1"])
     assert len(seen) == 2
     # without the commit it took the round is left to the push gate, as before
     seen.clear()
@@ -292,13 +293,21 @@ def test_the_gate_command_reads_a_round_as_its_check_does(tmp_path, monkeypatch,
     assert code == 0 and "outside-folder=0" in out and " OK\n" in out
     assert run("--round-head", head, "--supplier-gaps", "add")[0] == 1          # held to the additive rule there
     # the round changes the other roadmap, then a note: each is listed, by the check it belongs to
-    commit(root, {f"{ACTIVE}/Alpha/README.md": alpha[f"{ACTIVE}/Alpha/README.md"] + "\nAnother remark.\n"}, "a stray")
+    commit(root, {f"{ACTIVE}/Alpha/README.md": alpha[f"{ACTIVE}/Alpha/README.md"] + "\nAnother remark.\n",
+                  f"{ACTIVE}/Alpha/Notes.lean": "-- a note\n"}, "two strays")
     code, out = run("--round-head", head)
-    assert code == 1 and "outside-folder=1" in out
-    assert f"outside-folder: {ACTIVE}/Alpha/README.md [changed by this round: " in out
+    assert code == 1 and "outside-folder=2" in out
+    for path in ("README.md", "Notes.lean"):
+        assert f"outside-folder: {ACTIVE}/Alpha/{path} [changed by this round: " in out
     commit(root, {"docs/note.md": "n\n"}, "a note")
     code, out = run("--round-head", head)
-    assert code == 1 and "outside-folder=2" in out and "outside-folder: docs/note.md" in out
+    assert code == 1 and "outside-folder=3" in out and "outside-folder: docs/note.md" in out
+    assert out.index("[changed by this round: ") < out.index("outside-folder: docs/note.md")     # the round's first
+    # a round whose commits are not its own on top of the commit it took is one hit, in those words
+    git(root, "reset", "-q", "--hard", head)
+    git(root, "commit", "-q", "--amend", "-m", "rewritten")
+    code, out = run("--round-head", head)
+    assert code == 1 and "outside-folder=1" in out and "outside-folder: this round merged a branch" in out
 
 
 @needs_git

@@ -728,8 +728,8 @@ def gate(args) -> int:
         strays = gate_lane.round_stray_hits(Path(args.worktree), args.round_head, own, carried)
     result = gates.run_gate(Path(args.worktree), args.name_pos, opts, base=args.base,
                             build_cmd=cfg.gates.build if args.build else "")
-    if strays:
-        result.add("outside-folder", [*result.details.get("outside-folder", []), *strays])
+    if strays:            # (first: the listing is cut after a few lines)
+        result.add("outside-folder", [*strays, *result.details.get("outside-folder", [])])
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.json:

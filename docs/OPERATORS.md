@@ -1561,8 +1561,9 @@ as the intake finds them, from its changes at the commit the round took since th
 base branch (for a stacked pull request, the branch below it) and the folders holding a README.md
 there, and the index files of the families above them and above the round's own folder. What the round
 itself changes there since that commit is a problem of its check, listed with the gate's: a request
-about another folder is left to the pull request's author. So is a round that merged a branch into the
-pull request's or rewrote its commits, since its own changes can then not be read. When the commit or
+about another folder is left to the pull request's author. Where the pull request holds any of these, a
+round that merged a branch into the pull request's or rewrote its commits is a problem as well, since its
+own changes can then not be read. When the commit or
 the base is not known, or git cannot say, nothing more is allowed than before. The gate command in the
 round's brief carries `--round-head <commit>` and reads all of this the same way. Under "add" nothing
 changes: another roadmap's folder is held to the additive rule.
