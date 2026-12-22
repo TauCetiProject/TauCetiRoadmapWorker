@@ -95,6 +95,7 @@ from .base import (
     Context,
     Lane,
     LaneError,
+    ModelChanged,
     Workspace,
     board_reports,
     citable_names,
@@ -1465,7 +1466,10 @@ def summary_brief(ws: Workspace) -> str:
                "what the pull request changes relative to the branch it merges into, as of the head you leave "
                "(the whole revision, not what this repair changed)")
     # A new roadmap's block is held to the rule its writer follows (`summary.SUPPLIER_WHY`); a revision's is not.
+    # A block that is written anew also opens as its writer's would (`summary.SERIES_OPENING`); a block that
+    # does not is no finding by that alone, so the rule is among the rules of writing and not among the findings.
     goal, why = ((", a supplier roadmap's end goal it does not name (also one your repair adds to the README)",
+                  f" In **{summary.HEADS['new'][0]}**: {summary.SERIES_OPENING}"
                   f" In **{summary.HEADS['new'][1]}**: {summary.SUPPLIER_WHY}") if kind == "new" else ("", ""))
     return (f"The summary block that opens the description as well (`{summary.MARK_OPEN}` … `{summary.MARK_CLOSE}` "
             f"in `{ws.scratch / PULL_REQUEST_TEXT}`), for findings about it only: a summary of an earlier head, a "
@@ -3099,8 +3103,14 @@ class PRReviewLane(Lane):
                          + "\n".join(f"- {repair_line(p)}" for p in problems[:12])
                          + "\n\nRepair these too, commit, and rewrite the report (every H section, as before).\n")
                 (ws.job_dir / f"brief-{label}.md").write_text(brief, encoding="utf-8")
-            kept = board_snapshot(job, ctx, ws)
-            result = self.run_agent(ctx, ws, brief, label, model=ctx.cfg.prreview.repair_models.get(ctx.model, ""))
+            kept, at = board_snapshot(job, ctx, ws), gitops.git(ws.board, "rev-parse", "HEAD").strip()
+            try:
+                result = self.run_agent(ctx, ws, brief, label, model=ctx.cfg.prreview.repair_models.get(ctx.model, ""))
+            except ModelChanged:
+                # The review goes out without this run's board edits, a commit it made there included.
+                gitops.git(ws.board, "reset", "-q", "--hard", at, check=False)
+                restore_board(ws, kept)
+                raise
             edits, dropped = board_edits(job, ctx, ws)
             restore_board(ws, kept)
             for rel, data in edits.items():

@@ -14,7 +14,7 @@ import json
 import re
 from pathlib import Path
 
-from .. import additions, depgraph, gates, gitops
+from .. import additions, agents, depgraph, gates, gitops
 from ..board import Job
 from ..config import stamp
 from ..gh import GHError, pr_writer
@@ -22,7 +22,7 @@ from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, 
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes,
                    worktree_sign_problems, worktree_text)
-from .pr import fresh_worktree, release_branch
+from .pr import fresh_worktree, release_branch, remove_worktree
 
 PORTED_ALREADY = ("{name} has an open pull request already (#{pr}, at `{head}`), opened by an earlier run of this "
                   "port that did not finish: this run's port is not pushed over it. A human closes this job when "
@@ -52,11 +52,27 @@ def validation_paragraph(gate: gates.GateResult) -> str:
             f"{c.get('depcheck', 'no')} problem(s) for this roadmap; the outside-folder diff has {c.get('outside-folder', 0)} path(s).")
 
 
+def model_name(model: str) -> str:
+    """A model's name as a description prints it, from its id. An id that ends in a word is named by that
+    word (`fable` and `gpt-6-astra` are Fable and Astra); one that ends in a version is named by the word
+    before the version, with the version (`claude-opus-5-6` is Opus 5.6, not 6). A variant in brackets and a
+    snapshot date at the end are not part of the name (`claude-opus-5-6[1m]`, `claude-opus-4-5-20251101`)."""
+    parts = [p for p in re.sub(r"\[[^\]]*\]$", "", model).split("-") if p]
+    if len(parts) > 1 and re.fullmatch(r"\d{8}", parts[-1]):
+        parts.pop()
+    last = len(parts)
+    while last and parts[last - 1][:1].isdigit():
+        last -= 1
+    if not last:
+        return model
+    return " ".join([parts[last - 1].capitalize(), ".".join(parts[last:])]).strip()
+
+
 def model_names(cfg) -> str:
-    """`Fable and Astra`: the review and red-team models, by their last name part."""
+    """`Fable and Astra`: the review and red-team models, each named once (`model_name`)."""
     models = [cfg.lane_models("review").get(a, "") for a in sorted(cfg.lane_models("review"))]
     models += [p.model for p in sorted(cfg.redteam.passes, key=lambda p: p.agent)]
-    names = list(dict.fromkeys(m.rsplit("-", 1)[-1].capitalize() for m in models if m))
+    names = list(dict.fromkeys(model_name(m) for m in models if m))
     return " and ".join(names) if len(names) < 3 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
@@ -119,6 +135,9 @@ class PortLane(Lane):
         ws.extra["siblings"] = sibling_checkouts(ctx, prs, skip=job.name)
         wt = fresh_worktree(ctx, ws.content, job.name, "port", ws)
         release_branch(ws.content, f"roadmap/{gitops.kebab(job.name)}", keep=wt)   # the agent creates it here
+        if agents.last_run_change(ws.job_dir):
+            # The job's last run changed model (its log says so, or the folder's note): its commits are not continued.
+            gitops.git(ws.content, "branch", "-q", "-D", f"roadmap/{gitops.kebab(job.name)}", check=False)
         if self.adding(job, ctx, ws) and not ctx.dry_run:
             ws.extra["addition_ids"] = self.apply_additions(job, ctx, ws, wt)
         ws.extra["base"] = gitops.git(wt, "rev-parse", "HEAD").strip()
@@ -126,6 +145,15 @@ class PortLane(Lane):
         ws.extra["readme"] = wt / ctx.cfg.roadmap.active_dir / job.name / "README.md"
         ws.workdir = wt
         return ws
+
+    def discard(self, ws: Workspace) -> None:
+        """The agent's branch goes too: the next attempt's worktree starts at main (`prepare`), and a
+        branch left behind would stand ready for its agent to check out and build on."""
+        super().discard(ws)
+        if ws.workdir != ws.board:
+            remove_worktree(ws.content, ws.workdir)
+        if ws.extra.get("branch"):
+            gitops.git(ws.content, "branch", "-q", "-D", ws.extra["branch"], check=False)
 
     def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The mode the package was accepted in (`accepted_mode`): the port follows the acceptance."""

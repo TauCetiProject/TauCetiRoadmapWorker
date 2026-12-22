@@ -165,6 +165,17 @@ class LaneMoot(LaneError):
     releasing it to be claimed and stopped again."""
 
 
+class ModelChanged(LaneError):
+    """The agent's session left the model it started on (`AgentResult.model_changed`). Work is recorded
+    under the model the worker asked for, and a review's independence is decided by that record, so nothing
+    such a run wrote is delivered or handed to a later attempt. The message names the models only, in a
+    code span: it goes on the board, and the notice's category stays in the run's log and usage record."""
+
+    def __init__(self, changed: str):
+        super().__init__(f"the agent's session changed model (`{re.sub(r' [(]notice[^)]*[)]', '', changed)}`): "
+                         "nothing of this run is submitted")
+
+
 # --- shared lookups -------------------------------------------------------------------------------
 
 def pr_answerers(cfg, owner: str) -> set[str]:
@@ -657,16 +668,30 @@ def scrub_paths(text: str, state: Path, home: Path) -> str:
     return TEMP_ROOTS.sub("<scratch>/", text)
 
 
+def forget(job_dir: Path) -> None:
+    """Remove what a round left in the job's folder for its next attempt: the kept copy of the board
+    checkout (`unsubmitted/`), the scratch folder, and the problems that send an attempt to that copy
+    (`earlier_attempt`). The runs' logs stay."""
+    shutil.rmtree(job_dir / UNSUBMITTED, ignore_errors=True)
+    shutil.rmtree(job_dir / "scratch", ignore_errors=True)
+    (job_dir / "problems.txt").unlink(missing_ok=True)
+
+
 def set_aside(checkout: Path, jobs: Path, worker: str, base: str = "main") -> Path | None:
     """Copy what the last round left in the board checkout beyond the board's main (uncommitted
     files, and files a submission committed but may not have pushed) to `jobs/<JOB>/unsubmitted/`
     of the job whose branch (`<worker>/<JOB>`) is checked out, before the checkout is reset. A round
     that left nothing keeps the copy of an earlier one. Returns the folder when this round left
-    files, else None. Best effort: a checkout git cannot read is reset all the same."""
+    files, else None. Best effort: a checkout git cannot read is reset all the same. A round whose
+    last run's session changed model (`agents.last_run_change`) keeps nothing: the copy is not made
+    and what the job's folder held for the next attempt goes (`forget`)."""
     try:
         branch = gitops.current_branch(checkout)
         if not branch.startswith(worker + "/"):
             return None
+        if agents.last_run_change(jobs / branch.split("/", 1)[1]):
+            forget(jobs / branch.split("/", 1)[1])      # `Lane.discard` never ran for it, or only its note is
+            return None                                 # left (then on every round until the job runs again)
         try:
             changed = gitops.changed_files(checkout, f"refs/remotes/origin/{base}")
         except gitops.GitError:
@@ -1170,6 +1195,9 @@ class Lane:
         board_dir, content_dir = ctx.wdir / "board", ctx.wdir / "content"
         pkg = board.package_dir(cfg.board.packages_dir, job.name)
         kept = set_aside(board_dir, ctx.wdir / "jobs", worker)
+        if agents.last_run_change(job_dir):         # this job's own last run, when another job's round came between
+            forget(job_dir)
+        scratch.mkdir(parents=True, exist_ok=True)
         gitops.sync_checkout(cfg.repositories.packages_repo(), board_dir, "main", scrub=(pkg,))
         gitops.sync_checkout(cfg.repositories.content, content_dir, cfg.project.branch)
         for checkout in (board_dir, content_dir):      # worktrees of the content checkout share its identity
@@ -1917,7 +1945,8 @@ class Lane:
         MOMENTARY_WAITS the brief runs again in the same workspace, with CUT_OFF_NOTE before it, and
         only the last of those runs, cut off too, is returned as limited. A run that reached its
         timeout is never run again. Every run keeps its own `run-N` logs and usage record; the result
-        is the last run's, with the seconds of them all (what the round counts as worked)."""
+        is the last run's, with the seconds of them all (what the round counts as worked). A run
+        whose session changed model raises ModelChanged (`run_once`), so no further run continues from it."""
         model = model or ctx.model
         result = self.run_once(ctx, ws, brief, label, model)
         seconds = result.seconds
@@ -1934,8 +1963,10 @@ class Lane:
 
     def run_once(self, ctx: Context, ws: Workspace, brief: str, label: str, model: str) -> agents.AgentResult:
         """One run of the agent on `brief`, logged as the job's next `run-N` and recorded in the
-        usage logs; the roadmap's filed text is then put back as the worker left it (`restore_filed`)."""
-        attempt = len(list(ws.job_dir.glob("run-*.out"))) + 1
+        usage logs; the roadmap's filed text is then put back as the worker left it (`restore_filed`).
+        Raises ModelChanged, once that is done, when the session changed model, however the run ended
+        (a stop of the worker during that bookkeeping is raised as it is: the next round reads the log)."""
+        attempt = agents.next_run(ws.job_dir)
         stem = f"run-{attempt}" + (f"-{label}" if label else "")
         result = agents.run_agent(agents.AgentRun(
             agent=ctx.agent, model=model, workdir=ws.workdir, brief=brief,
@@ -1943,10 +1974,22 @@ class Lane:
             timeout=ctx.cfg.agents.timeout_minutes * 60, sandbox_profile=ctx.cfg.sandbox.profile,
             proxy_url=ctx.cfg.sandbox.proxy_url, netjail=ctx.cfg.sandbox.netjail,
             claude_hook=ctx.cfg.sandbox.claude_hook, settings_dir=ctx.wdir / "settings"))
-        usage.record(ctx.wdir, ws.job_dir, usage.entry(
-            job=ws.job_id or ws.job_dir.name, kind=self.kind, lane=type(self).__name__, run=stem, label=label,
-            agent=ctx.agent, model=model, worker=ctx.worker_id, result=result, brief_chars=len(brief)))
-        restore_filed(ws)           # the next run (a section pass, a repair, a further try) reads the worker's text
+        try:
+            usage.record(ctx.wdir, ws.job_dir, usage.entry(
+                job=ws.job_id or ws.job_dir.name, kind=self.kind, lane=type(self).__name__, run=stem, label=label,
+                agent=ctx.agent, model=model, worker=ctx.worker_id, result=result, brief_chars=len(brief)))
+            restore_filed(ws)       # the next run (a section pass, a repair, a further try) reads the worker's text
+        except Exception as exc:    # never a stop of the worker itself: the next round reads the run's log
+            if not result.model_changed:
+                raise
+            try:                    # a fault of the two calls above must not deliver the run; the run's log keeps it
+                with open(ws.job_dir / f"{stem}.err", "a", encoding="utf-8", errors="backslashreplace") as err:
+                    err.write(f"after the run: {type(exc).__name__}: {exc}\n")
+            except (OSError, ValueError):
+                pass
+            raise ModelChanged(result.model_changed) from exc
+        if result.model_changed:
+            raise ModelChanged(result.model_changed)
         return result
 
     def park(self, job: Job, ctx: Context, missing: list[references.MissingReference]) -> LaneResult:
@@ -2224,6 +2267,23 @@ class Lane:
         if ctx.dry_run:
             return LaneResult(job.id, "dry-run", f"{len(runs)} brief(s) written to {ws.job_dir}")
         self.agent_started = True
+        try:
+            return self.run_briefs(job, ctx, ws, runs)
+        except ModelChanged as exc:
+            self.discard(ws)
+            return LaneResult(job.id, "failed", str(exc))
+
+    def discard(self, ws: Workspace) -> None:
+        """Nothing the round wrote reaches the next attempt: the board checkout goes back to the board's
+        main (what is left there would be kept as `unsubmitted/`, `set_aside`), and what the job's folder
+        holds for the next attempt goes (`forget`). The run's logs stay in the job's folder. A lane whose
+        agent works on a branch of its own removes that too (the port lane)."""
+        gitops.git(ws.board, "reset", "-q", "--hard", "refs/remotes/origin/main", check=False)
+        gitops.git(ws.board, "clean", "-qffd", check=False)
+        forget(ws.job_dir)
+
+    def run_briefs(self, job: Job, ctx: Context, ws: Workspace, runs: list[tuple[str, str]]) -> LaneResult:
+        """The round from its first agent run on: the briefs, the checks and their repairs, the delivery."""
         worked = 0.0        # agent seconds in this round: what a usage limit wastes
         for label, brief in runs:
             result = self.run_agent(ctx, ws, brief, label)

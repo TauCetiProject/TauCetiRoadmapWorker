@@ -14,7 +14,8 @@ Both CLIs stream their events as JSON Lines (`claude -p --output-format stream-j
 it runs, and any error the CLI reports, but never a tool's output (which can quote anything, a
 usage-limit message included). The run's token usage is read from the events (Claude's final
 `result` event, Codex's `turn.completed` events), written as a `USAGE` line before the `EXIT` line,
-and returned with the result.
+and returned with the result. The models that served a Claude session are read from the events too
+(`SessionModels`): a session that changed model part-way gets a `MODEL-CHANGED` line there.
 
 Sandbox profiles (`[sandbox] profile`): "off" (default) runs on the host; "proxy" points the agent's
 HTTP(S)_PROXY at the allow-everything-and-log proxy (bundled sandbox/allowproxy.py); "netjail" runs
@@ -37,6 +38,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -149,6 +151,8 @@ class AgentResult:
     reset_at: dt.datetime | None = None
     message: str = ""       # the first line of the usage-limit message, for the log
     usage: dict = field(default_factory=dict)    # the run's tokens (see `usage_from_events`); {} when unknown
+    models: dict[str, int] = field(default_factory=dict)    # Claude: the main loop's assistant events, by model
+    model_changed: str = ""  # how the session left the model it started on (`SessionModels.changed`), else ''
 
     @property
     def ok(self) -> bool:
@@ -267,7 +271,8 @@ def release_memory() -> None:
 def run_agent(run: AgentRun, launch=None) -> AgentResult:
     """Run the agent on the brief. Its events are rendered into the log as they arrive (`tail` follows
     it) and kept raw beside it; the usage-limit check reads the rendered log and stderr, and the
-    token usage comes from the events that report it (the others are not kept in memory). `launch` (tests) replaces `subprocess.Popen`. Raises
+    token usage comes from the events that report it (the others are not kept in memory), as does the
+    record of the models that served the session. `launch` (tests) replaces `subprocess.Popen`. Raises
     SandboxUnavailable, before anything runs, when the requested sandbox cannot run here."""
     problem = sandbox_problem(run.sandbox_profile, run.proxy_url, run.netjail)
     if problem:
@@ -279,7 +284,18 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
     release_memory()       # the brief is prepared: nothing it needed is held while the agent runs
     started = time.time()
     events: list[dict] = []
-    with open(run.log_out, "a", encoding="utf-8") as out, open(run.log_err, "a", encoding="utf-8") as err, \
+    session = SessionModels(asked=run.model if run.agent == "claude" else "")
+    lost: list[str] = []            # why the reading of the agent's events ended early, when it did
+
+    def read(stream, out, raw) -> None:
+        try:
+            _read_events(stream, run.agent, out, raw, events, session)
+        except Exception as error:  # what the session answered after this is unread
+            lost.append(type(error).__name__)
+
+    # `out` takes any text: an event may carry half a character.
+    with open(run.log_out, "a", encoding="utf-8", errors="backslashreplace") as out, \
+            open(run.log_err, "a", encoding="utf-8") as err, \
             open(events_path(run.log_out), "a", encoding="utf-8") as raw:
         out.write(f"START {stamp()} {run.agent} {run.model} {cwd}\n")
         out.flush()
@@ -289,7 +305,7 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
                                             text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd,
                                             start_new_session=True)
         feeder = threading.Thread(target=_feed, args=(proc.stdin, run.brief), daemon=True)
-        reader = threading.Thread(target=_read_events, args=(proc.stdout, run.agent, out, raw, events), daemon=True)
+        reader = threading.Thread(target=read, args=(proc.stdout, out, raw), daemon=True)
         feeder.start()
         reader.start()
         try:
@@ -302,6 +318,8 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
             raise
         finally:
             reader.join(timeout=60)
+            if lost and run.agent == "claude":      # asked before the pipe is closed under a reader still at it
+                session.lost = lost[0]
             try:
                 proc.stdout.close()        # after the reader: a child that kept the pipe cannot hold it open
             except (OSError, ValueError, AttributeError):
@@ -311,9 +329,12 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
         usage = usage_from_events(run.agent, events)
         if usage:
             out.write(f"USAGE {json.dumps(usage, sort_keys=True)}\n")
+        changed = session.changed()
+        if changed:
+            out.write(f"MODEL-CHANGED {changed}\n")
         out.write(f"EXIT {code} {stamp()}\n")
     result = classify(code, _text(run.log_out), _text(run.log_err), time.time() - started, timed_out)
-    result.usage = usage
+    result.usage, result.models, result.model_changed = usage, session.served, changed
     return result
 
 
@@ -349,28 +370,275 @@ def _feed(stdin, brief: str) -> None:
 USAGE_EVENTS = ("result", "turn.completed")     # the events `usage_from_events` reads
 
 
-def _read_events(stream, agent: str, out, raw, events: list[dict]) -> None:
+SYNTHETIC = "<synthetic>"       # the model of an assistant event the CLI writes itself (an API error, a limit message)
+
+
+FAMILIES = ("fable", "mythos", "opus", "sonnet", "haiku")     # the aliases the CLI resolves to a family's current model
+
+
+def _model_parts(name: str) -> tuple[str, str, str]:
+    """A model's name taken apart: (its id, its release date, its provider version), '' for a part the
+    name does not carry. Dropped on the way, as what the CLI, a provider and the service write differently
+    for one model: a context-window suffix (`[1m]`), a provider's prefix that ends before `claude-` at a
+    `.`, `/` or `:` (`us.anthropic.`, `anthropic/`, a profile's address), `-latest` in the date's place,
+    and a minor version `-0` (`claude-opus-4-0` is `claude-opus-4`). The date is `-20251001` or
+    `@20251001`, the version `-v1` or `-v1:0` (the number after the colon is dropped)."""
+    name = re.sub(r"^.*[./:](?=claude-)", "", re.sub(r"\[[^\]]*\]$", "", name))
+    date = version = ""
+    while found := re.search(r"(?:[-@](\d{8})|-(v\d+)(?::\d+)?|-latest)$", name):
+        date, version, name = date or found.group(1) or "", version or found.group(2) or "", name[:found.start()]
+    return re.sub(r"-0$", "", name), date, version
+
+
+def _same_model(one: str, other: str) -> bool:
+    """Whether two names are one model as far as they tell: the same id (`_model_parts`), and no release
+    date or provider version that both carry and that differs. A name without a date is any release of
+    its id; two names that carry different dates are two models."""
+    (id_a, date_a, version_a), (id_b, date_b, version_b) = _model_parts(one), _model_parts(other)
+    return (id_a == id_b and (not date_a or not date_b or date_a == date_b)
+            and (not version_a or not version_b or version_a == version_b))
+
+
+def _plain(value) -> str:
+    """An identifier of an event as the log may show it: `?` for anything that is not one short word, or
+    that the usage-limit check of the log (`LIMIT`) would take for a limit message."""
+    text = str(value or "")
+    return text if re.fullmatch(r"[\w.:@/\[\]-]{1,80}", text) and not LIMIT.search(text) else "?"
+
+
+@dataclass
+class SessionModels:
+    """Which models served a Claude session's main loop. The CLI can move a running session to another
+    model by itself (a `model_refusal_fallback` event, then assistant events of the other model), and work
+    is recorded under the model its session started on. Sub-agents (events with a `parent_tool_use_id`)
+    may run any model and are not counted. Only names and counts are kept, never an event."""
+    start: str = ""                                          # the `init` event's model, else the first that answered
+    served: dict[str, int] = field(default_factory=dict)     # assistant events of the main loop, by model
+    notices: list[str] = field(default_factory=list)         # the changes the CLI announced, as `changed` words them
+    announced: set[str] = field(default_factory=set)         # the models those changes went to
+    asked: str = ""                                          # the model the worker asked for; '' when it named none
+    lost: str = ""                                           # the error that ended the reading of its events early
+
+    def began(self) -> str:
+        """The model the session started on, by an id where one is known: the `init` event's model, or,
+        when the CLI names the start by no id (an alias it resolved to a deployment's name), the first
+        model that answered."""
+        if not _model_parts(self.start)[0].startswith("claude-") and self.served:
+            return next(iter(self.served))
+        return self.start
+
+    def unasked(self) -> bool:
+        """Whether the session started on another model than the one asked for, as far as the names tell:
+        a full id is compared with the id the session began on (`began`), a family's alias (`opus`) with
+        that id's family, and any other name (a deployment's own alias) with nothing. A session that
+        names no id anywhere is compared with nothing either."""
+        asked, start = _model_parts(self.asked)[0], _model_parts(self.began())[0]
+        if not asked or not start.startswith("claude-"):
+            return False
+        if asked.startswith("claude-"):
+            return not _same_model(self.asked, self.began())
+        return asked in FAMILIES and not re.search(rf"-{asked}(-|$)", start)
+
+    def read(self, event: dict) -> None:
+        if event.get("parent_tool_use_id"):
+            return
+        kind = (event.get("type"), event.get("subtype"))
+        if kind == ("system", "init"):
+            self.start = self.start or str(event.get("model") or "")
+        elif kind == ("system", "model_refusal_fallback"):
+            new, category = event.get("fallback_model"), event.get("api_refusal_category")
+            text = (f"{_plain(event.get('original_model'))} -> {_plain(new)} "
+                    + (f"(notice: {_plain(category)})" if category else "(notice)"))
+            if text not in self.notices:
+                self.notices.append(text)
+            self.announced.add(str(new or ""))
+        elif event.get("type") == "assistant":
+            message = event.get("message")
+            model = str(message.get("model") or "") if isinstance(message, dict) else ""
+            if model and model != SYNTHETIC:
+                self.start = self.start or model
+                self.served[model] = self.served.get(model, 0) + 1
+
+    def changed(self) -> str:
+        """How the session left the model asked for: `a -> b` when it started on another one (`unasked`),
+        `a -> b (notice: <category>)` for each change the CLI announced, `a -> b` for a model that answered
+        without one (the first twenty, then their number); '' when it started on the model asked for and
+        stayed on it. An answer is the session's own when its name is one model with the start's and with the
+        first answer's (a start named without a date does not make two dated releases one), or with a model
+        the CLI announced. A session whose events were not read to their end (`lost`) counts as changed:
+        what it answered after that is not known."""
+        began = self.began()
+        answered = next((model for model in self.served if _same_model(model, began)), began)
+        first = [f"{_plain(self.asked)} -> {_plain(began)}"] if self.unasked() else []
+        parts = first + self.notices + [
+            f"{_plain(self.start)} -> {_plain(model)}" for model in self.served
+            if not (_same_model(model, began) and _same_model(model, answered)
+                    or any(_same_model(model, name) for name in self.announced))]
+        if self.lost:
+            parts.append(f"{_plain(began or self.asked)} -> ? (events not read: {_plain(self.lost)})")
+        return "; ".join(parts[:20]) + (f"; and {len(parts) - 20} more" if len(parts) > 20 else "")
+
+
+EXIT_LINE = re.compile(r"EXIT -?\d+ \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")      # a run's last line, as `run_agent` writes it
+CHANGE_NOTE = "model-changed.txt"       # all that `keep_change_note` leaves of a job folder: `last_run_change`'s words
+
+
+# A line that reads as one the worker closes a run with.
+OWN_LINE = re.compile(rf"(?m)^(?=MODEL-CHANGED |{EXIT_LINE.pattern}$)")
+
+
+def _not_ours(text: str) -> str:
+    """`text` for a run's log, with a space before any line of it that would read as one of the worker's
+    own closing lines (`MODEL-CHANGED …`, `EXIT <code> <stamp>`): `last_run_change` knows those by their
+    place at the start of a line, so nothing an agent says can stand for one."""
+    return OWN_LINE.sub(" ", text)
+
+
+def _regular(path: Path) -> bool:
+    """Whether `path` is a file of its own: no link, pipe, device or folder. Nothing else is read here."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def _run_number(path: Path) -> int:
+    found = re.match(r"run-(\d+)", path.name)
+    return int(found.group(1)) if found else 0
+
+
+def _run_logs(job_dir: Path) -> list[Path]:
+    """The job's run logs (`run-N.out`, files of their own only), oldest first by their number."""
+    return sorted((p for p in job_dir.glob("run-*.out") if _regular(p)), key=lambda p: (_run_number(p), p.name))
+
+
+def next_run(job_dir: Path) -> int:
+    """The number of the job's next run: one more than the highest that a file of a run there carries (its
+    log, its events, its errors: a run appends to all three). Not the logs' count: a folder that kept
+    only its newest run's files (`keep_change_note`, stopped half-way) would give a new run a number
+    below them, and the newest log by number would stay the old one, or the new run's events would follow
+    the old run's in one file."""
+    return max((_run_number(p) for p in job_dir.glob("run-*")), default=0) + 1
+
+
+def last_run_change(job_dir: Path) -> str:
+    """How the session of the job's newest run changed model (`SessionModels.changed`), '' when it did not.
+    The next round asks here before it keeps anything the run left. A run the worker was stopped under (a
+    restart, a kill) never reached its `EXIT` line nor a check of its own: it is read from its events. A
+    run that finished says it in its log (the `MODEL-CHANGED` line before `EXIT`), and is asked about all
+    the same, because a stop between that line and the lane's `discard` leaves what the run wrote in
+    place. A folder with no run log answers with its note (`CHANGE_NOTE`), when the logs of such a run
+    were pruned. A run whose log or events cannot be read counts as unchanged; a link, a pipe or a folder
+    under one of these names is not read (`_regular`)."""
+    runs = _run_logs(job_dir)
+    try:
+        if not runs:
+            if not _regular(job_dir / CHANGE_NOTE):
+                return ""
+            with open(job_dir / CHANGE_NOTE, encoding="utf-8", errors="replace") as note:
+                return note.read(8192).strip()
+        with open(runs[-1], "rb") as fh:
+            head = fh.readline(4096).decode("utf-8", "replace").rstrip("\n").split(" ", 4)
+            window = max(0, fh.seek(0, os.SEEK_END) - 65536)    # the two last lines: `changed` is far shorter
+            fh.seek(window)
+            tail = fh.read().decode("utf-8", "replace").split("\n")     # as `_not_ours` counts lines
+    except OSError:
+        return ""
+    if window:
+        tail = tail[1:]         # the window opened inside a line
+    whole = bool(tail) and not tail[-1]     # the log ends with a newline: its last line was written whole
+    if whole:
+        tail.pop()
+    if len(head) < 5 or head[0] != "START" or head[2] != "claude":      # START <stamp> <agent> <model> <cwd>
+        return ""
+    if whole and tail and EXIT_LINE.fullmatch(tail[-1]):
+        said = tail[-2] if len(tail) > 1 else ""
+        return said[len("MODEL-CHANGED "):] if said.startswith("MODEL-CHANGED ") else ""
+    session = SessionModels(asked=head[3])
+    if not _regular(events_path(runs[-1])):
+        return ""
+    try:
+        with open(events_path(runs[-1]), encoding="utf-8", errors="replace") as raw:
+            for line in raw:
+                if '"model' not in line:        # only the events that name a model: the others are the transcript
+                    continue
+                try:
+                    event = json.loads(line)
+                except (ValueError, RecursionError):    # not JSON, or nested deeper than the parser goes
+                    continue
+                if isinstance(event, dict):
+                    session.read(event)
+    except OSError:             # no events to read: the run counts as unchanged
+        return ""
+    return session.changed()
+
+
+def keep_change_note(job_dir: Path, change: str) -> bool:
+    """Reduce a job folder to the note of how its last run's session changed model (`change`, what
+    `last_run_change` said of it), so that the job's next round still keeps nothing of that run once its
+    logs are gone. Everything but the newest run's log and events goes first (on a full disk that is the
+    room the note needs), then the note is written, then that log and last its events. Stopped at any
+    point, the folder still answers `last_run_change` the same, and a run of the job after such a stop
+    is numbered above the log that stayed (`next_run`), so it is that run which answers from then on.
+    Returns whether anything was removed (False for a folder that is its note already). Raises OSError."""
+    note, runs = job_dir / CHANGE_NOTE, _run_logs(job_dir)
+    last = [runs[-1], events_path(runs[-1])] if runs else []
+    removed = False
+    with os.scandir(job_dir) as found:
+        entries = sorted(found, key=lambda e: e.name)
+    for entry in entries:
+        if Path(entry.path) in last or (entry.name == CHANGE_NOTE and not runs):
+            continue            # with run logs an older note goes too: they are what says it, and it is written anew
+        if entry.is_dir(follow_symlinks=False):
+            shutil.rmtree(entry.path)
+        else:
+            os.unlink(entry.path)
+        removed = True
+    if runs:                    # a folder without them has its note already
+        fresh = job_dir / (CHANGE_NOTE + ".new")
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644),
+                       "w", encoding="utf-8") as fh:
+            fh.write(change + "\n")
+        os.replace(fresh, note)
+    for path in last:
+        try:
+            os.unlink(path)
+            removed = True
+        except FileNotFoundError:
+            pass
+    return removed
+
+
+def _read_events(stream, agent: str, out, raw, events: list[dict], session: SessionModels | None = None) -> None:
     """Read the agent's stdout line by line: write each line raw beside the log, render it into the
-    log, and keep the parsed events that carry the usage (`USAGE_EVENTS`), those only. A run's
-    events are its whole transcript, every file it read and every tool result: kept parsed until the
-    run ended, they held most of a gigabyte in each worker for as long as it worked (2026-11-16:
-    sixteen workers, 13 GB). A line that is not JSON is logged as it is."""
+    log, and keep the parsed events that carry the usage (`USAGE_EVENTS`), those only; `session`
+    counts the models of a Claude run's others. A run's events are its whole transcript, every file it
+    read and every tool result: kept parsed until the run ended, they held most of a gigabyte in
+    each worker for as long as it worked (2026-11-16: sixteen workers, 13 GB). A line that is
+    not JSON is logged too; one that would read as a closing line of the run goes after a space
+    (`_not_ours`)."""
     for line in stream:
         raw.write(line)
         raw.flush()
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):    # not JSON, or nested deeper than the parser goes
             event = None
         if not isinstance(event, dict):
             if line.strip():
-                out.write(line if line.endswith("\n") else line + "\n")
+                out.write(_not_ours(line if line.endswith("\n") else line + "\n"))
                 out.flush()
             continue
         if event.get("type") in USAGE_EVENTS:
             events.append(event)
-        for text in render_event(agent, event):
-            out.write(text.rstrip("\n") + "\n")
+        if session is not None and agent == "claude":
+            session.read(event)
+        try:
+            shown = [str(text) for text in render_event(agent, event)]
+        except Exception as error:      # an event of a shape the log cannot show: the reading goes on
+            shown = [f"(an event the log cannot show: {type(error).__name__})"]
+        for text in shown:
+            out.write(_not_ours(text.rstrip("\n")) + "\n")
         out.flush()
 
 
