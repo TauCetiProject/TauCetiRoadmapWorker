@@ -293,6 +293,7 @@ def test_an_agent_whose_events_can_no_longer_be_read_is_stopped(tmp_path, monkey
             assert result.exit_code == -signal.SIGKILL and not result.timed_out and result.model_changed == changed
             lines = task.log_out.read_text().splitlines()
             assert "the agent's events were not read to their end (OSError)" in lines and lines[-1].startswith("EXIT -9 ")
+            assert agents.STILL_OPEN not in lines               # the reader had ended: nothing was still being read
             child = _child(task)
             assert child and _until(lambda: _gone(child))       # what the agent started went with it
         finally:
@@ -416,10 +417,13 @@ def test_what_a_process_left_behind_writes_after_the_run_is_no_part_of_it(tmp_pa
 def test_the_line_the_reader_is_inside_when_the_run_ends_is_waited_for(tmp_path, monkeypatch):
     """The run's wait for the reader can end while the reader is inside one line. The run waits for that
     line and for no other: the line stands before the run's closing lines, an error in taking it is the
-    run's to report, and no later line is taken."""
+    run's to report, and no later line is taken, not one that arrives before the closing lines are
+    written either. No step here is timed: the reader stays inside the line until the run has come for
+    the lock, and the run writes its closing lines when the reader has dealt with the lines that follow."""
     import io
     import threading
-    take = agents._read_line
+    import time
+    take, plain = agents._read_line, agents.Reading
     monkeypatch.setattr(agents, "READER_WAIT", 0.2)
 
     def says(text, model="m", **more):
@@ -427,22 +431,56 @@ def test_the_line_the_reader_is_inside_when_the_run_ends_is_waited_for(tmp_path,
         return json.dumps({**said, **more}) + "\n"
 
     def one(folder, fails: bool) -> None:
-        inside, gate, later = threading.Event(), threading.Event(), threading.Event()
+        inside, came, taken, failed, later, dealt = (threading.Event() for _ in range(6))
+        waited = []
+
+        def reads() -> bool:
+            return threading.current_thread().name == agents.READER_NAME
+
+        class Watched:
+            """The reading's lock, with what the test needs to know of it."""
+
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                if not reads():
+                    came.set()                  # the run's wait for the reader is over
+                elif failed.is_set():
+                    time.sleep(0.3)             # the reader whose line failed comes back after the run
+                self.lock.acquire()
+                if not reads():
+                    waited.append(taken.is_set())
+
+            def __exit__(self, *error):
+                self.lock.release()
+                if not reads():                 # the reading is shut: the lines that follow arrive now,
+                    later.set()                 # and the closing lines are written when the reader has
+                    dealt.wait(120)             # dealt with them
 
         def held(line, agent, out, raw, events, session):
-            if '"held"' in line:
-                inside.set()
-                gate.wait(120)
+            if '"held"' not in line:
+                return take(line, agent, out, raw, events, session)
+            inside.set()
+            came.wait(120)
+            time.sleep(0.3)                     # a run that does not wait for this line has the lock by now
+            try:
                 if fails:
+                    failed.set()
                     raise OSError("no space left for the log")
-            take(line, agent, out, raw, events, session)
+                take(line, agent, out, raw, events, session)
+            finally:
+                taken.set()
 
         def lines():
-            yield says("before")
-            yield says("the held line", held=True)
-            later.wait(120)                     # a process left behind writes on, after the run has ended
-            yield says("after the run", model="claude-late")
-            yield says("never read", model="claude-later")
+            try:
+                yield says("before")
+                yield says("the held line", held=True)
+                later.wait(120)                 # a process left behind writes on
+                yield says("after the run", model="claude-late")
+                yield says("never read", model="claude-later")
+            finally:
+                dealt.set()                     # read to the end, or closed by the reader
 
         class Held:
             def __init__(self):
@@ -458,15 +496,14 @@ def test_the_line_the_reader_is_inside_when_the_run_ends_is_waited_for(tmp_path,
             def kill(self):
                 pass
         monkeypatch.setattr(agents, "_read_line", held)
+        monkeypatch.setattr(agents, "Reading", lambda: plain(lock=Watched()))
         folder.mkdir()
         task = agents.AgentRun(agent="claude", model="m", workdir=tmp_path, brief="b", claude_hook=False,
                                log_out=folder / "run-1.out", log_err=folder / "run-1.err")
         before = set(threading.enumerate())
-        timer = threading.Timer(1.0, gate.set)
-        timer.start()
         try:
             result = agents.run_agent(task, launch=lambda *a, **k: Held())
-            assert gate.is_set()                # the run did not close while the reader was inside the line
+            assert came.is_set() and waited == [True]   # the run had the lock when the line was done, not before
             log, raw = task.log_out.read_text(), task.log_out.with_suffix(".jsonl").read_text()
             shown = log.splitlines()
             assert result.exit_code == 0 and shown[-1].startswith("EXIT 0 ") and agents.STILL_OPEN in shown
@@ -477,14 +514,13 @@ def test_the_line_the_reader_is_inside_when_the_run_ends_is_waited_for(tmp_path,
             else:
                 assert shown.index("the held line") < shown.index(agents.STILL_OPEN) and not result.model_changed
                 assert not any("not read to their end" in line for line in shown)
-            later.set()
+            assert dealt.is_set()
             assert all(_until(lambda: not reader.is_alive(), 60) for reader in _readers(before))
             assert task.log_out.read_text() == log and task.log_out.with_suffix(".jsonl").read_text() == raw
             assert "claude-late" not in result.models and "after the run" not in log
         finally:
-            gate.set()
-            later.set()
-            timer.cancel()
+            for event in (came, later, dealt):
+                event.set()
     one(tmp_path / "held", False)
     one(tmp_path / "failing", True)
 
@@ -550,5 +586,6 @@ def test_a_usage_event_of_an_unread_shape_leaves_the_usage_unknown(tmp_path):
     assert result.usage == {} and result.exit_code == 0
     assert log[-1].startswith("EXIT 0 ") and not any(line.startswith("USAGE ") for line in log)
     assert log[-2] == "the agent's usage was not read (ValueError)"      # unknown, and the log says why
+    assert agents.STILL_OPEN not in log                                    # the output was read to its end
     again = agents.classify(1, "\n".join(log), "")                        # which reads as no limit and no passing error
     assert not again.limited and not again.transient and result.ok

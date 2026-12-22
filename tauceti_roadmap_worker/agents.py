@@ -325,14 +325,13 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
             _kill_group(proc)
             raise
         finally:
-            # The agent's stdout is closed by the reader, when it has read it to its end or has met the
-            # first line it does not take, and not here. A process the agent left behind can keep the pipe
-            # open; the reader is then still inside a read after the wait, and closing the stream from
-            # this thread would wait for that process. What the agent itself wrote is expected to have
-            # been read by then; the rest of the run does not wait, and its log says that the output was
-            # still open. A reader that is still at work takes no line after this (the line it is inside
-            # is waited for): the log, the events kept and the session's models are the run's alone from
-            # here on.
+            # The agent's stdout is closed by the reader (when it has read it to its end, has met the first
+            # line it does not take, or has failed) and not here. A process the agent left behind can keep
+            # the pipe open; the reader is then still inside a read after the wait, and closing the stream
+            # from this thread would wait for that process. What the agent itself wrote is expected to
+            # have been read by then; the rest of the run does not wait, and its log says that the reader
+            # was still at work. Such a reader takes no line after this (the line it is inside is waited
+            # for): the log, the events kept and the session's models are the run's alone from here on.
             reader.join(timeout=READER_WAIT)
             still_open = reader.is_alive()
             with reading.lock:
@@ -364,7 +363,8 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
 
 READER_WAIT = 60                # seconds a run waits, after its agent ended, for the end of the agent's events
 READER_NAME = "agent-events"    # the thread that reads them
-STILL_OPEN = "the agent's output was still open when the run ended"    # in the log of a run that did not see that end
+# In the log of a run whose reader was still at work when that wait was over.
+STILL_OPEN = "the agent's output was still being read when the wait for its end was over"
 
 
 @dataclass
@@ -373,9 +373,9 @@ class Reading:
     `lock` while it takes one line (the raw file, the log, the events kept, the session's models); the run
     sets `shut` under it before its closing lines, and the reader takes no line after that. A process the
     agent left behind can write into the pipe for as long as it lives: what it writes then is no part of
-    the run, and at its first such line the reader closes its end of the pipe, so the next write of that
-    process fails. `lost` is the error that ended the reading early, set under the lock: the run reads it
-    when it shuts the reading, and an error after that is no part of the run either."""
+    the run, and at the first whole line it writes then the reader closes its end of the pipe, so that
+    process's later writes fail. `lost` is the error that ended the reading early, set under the lock: the
+    run reads it when it shuts the reading, and an error after that is no part of the run either."""
     lock: threading.Lock = field(default_factory=threading.Lock)
     shut: bool = False
     lost: str = ""
@@ -788,9 +788,10 @@ def usage_from_events(agent: str, events: list[dict]) -> dict:
     Claude reports the run's totals in its final `result` event (summed over models, subagents
     included, from `modelUsage` when present); Codex reports each turn's usage in `turn.completed`,
     with `input_tokens` counting the cached part too. {} when the events carry no usage, or carry it
-    in a shape that is not read here (a count or a cost that `int` or `float` does not read, a negative
-    one, a cost that is not finite, a list where the record of the counts belongs): the usage is then
-    unknown, and the run it belongs to ends as it would have, with a line in its log that says so."""
+    in a shape that is not read here (a count or a cost that `int` or `float` does not read, one that is
+    below zero once read, a cost that is not finite, a list with entries where the record of the counts
+    belongs): the usage is then unknown, and the run it belongs to ends as it would have, with a line in
+    its log that says so."""
     try:
         return _usage(agent, events)
     except UNREAD_USAGE:
@@ -803,7 +804,8 @@ UNREAD_USAGE = (TypeError, ValueError, AttributeError, OverflowError)
 
 def _count(value) -> int:
     """A count of tokens or turns as the CLIs report it, read as `int` reads it: the CLIs send whole
-    numbers, a fraction is cut and digits in a string are their number. Absent, null or empty is 0."""
+    numbers, a fraction is cut and digits in a string are their number. Absent, null or empty is 0; a
+    count below zero is refused."""
     number = int(value or 0)
     if number < 0:
         raise ValueError("a negative count")
