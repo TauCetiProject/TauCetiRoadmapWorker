@@ -444,6 +444,24 @@ limit that names a reset time, a limit of the account (credits, a weekly or per-
 run that reached its timeout are never run again. The summaries `tauceti-roadmap summary` writes
 run their agent outside the lanes and are not tried again.
 
+A Claude session can also change model while it runs: the CLI, after a notice from the first model's
+service, carries on with another one. Work is recorded under the model the worker asked for, and the
+independence of a review is decided by that record, so nothing such a run wrote is submitted, kept on
+a `wip/` branch or handed to the next attempt: the round ends ``failed: the agent's session changed
+model (`<first> -> <second>`): nothing of this run is submitted``, and in the repair that follows a
+posted review the review is submitted and the repair is not pushed. The board checkout goes back to
+the board's main, the job's scratch folder, its `unsubmitted/` copy and its problems file are removed,
+and the port lane removes its worktree and the roadmap's branch. The worker compares the model the
+session started on with the model of each answer, leaving out the sub-agents an agent starts, and the
+model it asked for with the model the session started on (a full id with the id, an alias such as
+`opus` with the id's family; any other name is not compared); a repair that runs on another model by
+`[prreview] repair_models` asks for it and starts on it, so that is no change. The run's log has a
+`MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A run the
+worker was stopped under has neither: the next round reads that run's raw events before it keeps
+anything the run left, and keeps nothing when its session had changed model. The round counts as a
+failed attempt of the job. A summary (`tauceti-roadmap summary`, and the one a port writes) and an
+overview written by a session that changed model are refused in the same words as any other refusal.
+
 A fault before any agent runs (a brief that does
 not render, a checkout that fails) is on the operator's side: the job is released as
 `setup-failed`, not counted against it, and the worker process leaves it alone until it restarts.
@@ -3917,7 +3935,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/MODEL-CHANGED/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |

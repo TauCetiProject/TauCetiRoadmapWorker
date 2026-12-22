@@ -14,7 +14,8 @@ Both CLIs stream their events as JSON Lines (`claude -p --output-format stream-j
 it runs, and any error the CLI reports, but never a tool's output (which can quote anything, a
 usage-limit message included). The run's token usage is read from the events (Claude's final
 `result` event, Codex's `turn.completed` events), written as a `USAGE` line before the `EXIT` line,
-and returned with the result.
+and returned with the result. The models that served a Claude session are read from the events too
+(`SessionModels`): a session that changed model part-way gets a `MODEL-CHANGED` line there.
 
 Sandbox profiles (`[sandbox] profile`): "off" (default) runs on the host; "proxy" points the agent's
 HTTP(S)_PROXY at the allow-everything-and-log proxy (bundled sandbox/allowproxy.py); "netjail" runs
@@ -149,6 +150,8 @@ class AgentResult:
     reset_at: dt.datetime | None = None
     message: str = ""       # the first line of the usage-limit message, for the log
     usage: dict = field(default_factory=dict)    # the run's tokens (see `usage_from_events`); {} when unknown
+    models: dict[str, int] = field(default_factory=dict)    # Claude: the main loop's assistant events, by model
+    model_changed: str = ""  # how the session left the model it started on (`SessionModels.changed`), else ''
 
     @property
     def ok(self) -> bool:
@@ -267,7 +270,8 @@ def release_memory() -> None:
 def run_agent(run: AgentRun, launch=None) -> AgentResult:
     """Run the agent on the brief. Its events are rendered into the log as they arrive (`tail` follows
     it) and kept raw beside it; the usage-limit check reads the rendered log and stderr, and the
-    token usage comes from the events that report it (the others are not kept in memory). `launch` (tests) replaces `subprocess.Popen`. Raises
+    token usage comes from the events that report it (the others are not kept in memory), as does the
+    record of the models that served the session. `launch` (tests) replaces `subprocess.Popen`. Raises
     SandboxUnavailable, before anything runs, when the requested sandbox cannot run here."""
     problem = sandbox_problem(run.sandbox_profile, run.proxy_url, run.netjail)
     if problem:
@@ -279,6 +283,7 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
     release_memory()       # the brief is prepared: nothing it needed is held while the agent runs
     started = time.time()
     events: list[dict] = []
+    session = SessionModels(asked=run.model if run.agent == "claude" else "")
     with open(run.log_out, "a", encoding="utf-8") as out, open(run.log_err, "a", encoding="utf-8") as err, \
             open(events_path(run.log_out), "a", encoding="utf-8") as raw:
         out.write(f"START {stamp()} {run.agent} {run.model} {cwd}\n")
@@ -289,7 +294,8 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
                                             text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd,
                                             start_new_session=True)
         feeder = threading.Thread(target=_feed, args=(proc.stdin, run.brief), daemon=True)
-        reader = threading.Thread(target=_read_events, args=(proc.stdout, run.agent, out, raw, events), daemon=True)
+        reader = threading.Thread(target=_read_events, args=(proc.stdout, run.agent, out, raw, events, session),
+                                  daemon=True)
         feeder.start()
         reader.start()
         try:
@@ -311,9 +317,12 @@ def run_agent(run: AgentRun, launch=None) -> AgentResult:
         usage = usage_from_events(run.agent, events)
         if usage:
             out.write(f"USAGE {json.dumps(usage, sort_keys=True)}\n")
+        changed = session.changed()
+        if changed:
+            out.write(f"MODEL-CHANGED {changed}\n")
         out.write(f"EXIT {code} {stamp()}\n")
     result = classify(code, _text(run.log_out), _text(run.log_err), time.time() - started, timed_out)
-    result.usage = usage
+    result.usage, result.models, result.model_changed = usage, session.served, changed
     return result
 
 
@@ -349,12 +358,122 @@ def _feed(stdin, brief: str) -> None:
 USAGE_EVENTS = ("result", "turn.completed")     # the events `usage_from_events` reads
 
 
-def _read_events(stream, agent: str, out, raw, events: list[dict]) -> None:
+SYNTHETIC = "<synthetic>"       # the model of an assistant event the CLI writes itself (an API error, a limit message)
+
+
+FAMILIES = ("fable", "mythos", "opus", "sonnet", "haiku")     # the aliases the CLI resolves to a family's current model
+
+
+def _same_model(name: str) -> str:
+    """A model id without what the CLI and the service write differently for one model: a context-window
+    suffix (`[1m]`) and a release date (`-20251001`, `@20251001`)."""
+    return re.sub(r"[-@]\d{8}$", "", re.sub(r"\[[^\]]*\]$", "", name))
+
+
+def _plain(value) -> str:
+    """An identifier of an event as the log may show it: `?` for anything that is not one short word, or
+    that the usage-limit check of the log (`LIMIT`) would take for a limit message."""
+    text = str(value or "")
+    return text if re.fullmatch(r"[\w.:@/\[\]-]{1,80}", text) and not LIMIT.search(text) else "?"
+
+
+@dataclass
+class SessionModels:
+    """Which models served a Claude session's main loop. The CLI can move a running session to another
+    model by itself (a `model_refusal_fallback` event, then assistant events of the other model), and work
+    is recorded under the model its session started on. Sub-agents (events with a `parent_tool_use_id`)
+    may run any model and are not counted. Only names and counts are kept, never an event."""
+    start: str = ""                                          # the `init` event's model, else the first that answered
+    served: dict[str, int] = field(default_factory=dict)     # assistant events of the main loop, by model
+    notices: list[str] = field(default_factory=list)         # the changes the CLI announced, as `changed` words them
+    announced: set[str] = field(default_factory=set)         # the models those changes went to
+    asked: str = ""                                          # the model the worker asked for; '' when it named none
+
+    def unasked(self) -> bool:
+        """Whether the session started on another model than the one asked for, as far as the names tell:
+        a full id is compared with the id, a family's alias (`opus`) with the id's family, and any other
+        name (a deployment's own alias) with nothing."""
+        asked, start = _same_model(self.asked), _same_model(self.start)
+        if not asked or not start:
+            return False
+        if asked.startswith("claude-"):
+            return asked != start
+        return asked in FAMILIES and not re.search(rf"-{asked}(-|$)", start)
+
+    def read(self, event: dict) -> None:
+        if event.get("parent_tool_use_id"):
+            return
+        kind = (event.get("type"), event.get("subtype"))
+        if kind == ("system", "init"):
+            self.start = self.start or str(event.get("model") or "")
+        elif kind == ("system", "model_refusal_fallback"):
+            new, category = event.get("fallback_model"), event.get("api_refusal_category")
+            text = (f"{_plain(event.get('original_model'))} -> {_plain(new)} "
+                    + (f"(notice: {_plain(category)})" if category else "(notice)"))
+            if text not in self.notices:
+                self.notices.append(text)
+            self.announced.add(_same_model(str(new or "")))
+        elif event.get("type") == "assistant":
+            message = event.get("message")
+            model = str(message.get("model") or "") if isinstance(message, dict) else ""
+            if model and model != SYNTHETIC:
+                self.start = self.start or model
+                self.served[model] = self.served.get(model, 0) + 1
+
+    def changed(self) -> str:
+        """How the session left the model asked for: `a -> b` when it started on another one (`unasked`),
+        `a -> b (notice: <category>)` for each change the CLI announced, `a -> b` for a model that answered
+        without one; '' when it started on the model asked for and stayed on it."""
+        known = self.announced | {_same_model(self.start)}
+        first = [f"{_plain(self.asked)} -> {_plain(self.start)}"] if self.unasked() else []
+        return "; ".join(first + self.notices + [f"{_plain(self.start)} -> {_plain(model)}" for model in self.served
+                                                 if _same_model(model) not in known])
+
+
+def unfinished_change(job_dir: Path) -> str:
+    """How the session of the job's newest run changed model (`SessionModels.changed`) when that run never
+    reached its `EXIT` line, '' otherwise. A run the worker was stopped under (a restart, a kill) reached
+    no check of its own: the next round asks here before it keeps anything the run left."""
+    def number(path: Path) -> int:
+        found = re.match(r"run-(\d+)", path.name)
+        return int(found.group(1)) if found else 0
+    runs = sorted(job_dir.glob("run-*.out"), key=number)
+    if not runs:
+        return ""
+    try:
+        with open(runs[-1], "rb") as fh:
+            head = fh.readline(4096).decode("utf-8", "replace").split()
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 4096))
+            tail = fh.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    finished = bool(tail) and re.fullmatch(r"EXIT -?\d+ \S+", tail[-1]) is not None
+    if finished or head[:1] != ["START"] or head[2:3] != ["claude"]:
+        return ""
+    session = SessionModels(asked=head[3] if len(head) > 4 else "")
+    try:
+        with open(events_path(runs[-1]), encoding="utf-8", errors="replace") as raw:
+            for line in raw:
+                if '"model' not in line:        # only the events that name a model: the others are the transcript
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    session.read(event)
+    except OSError:
+        return ""
+    return session.changed()
+
+
+def _read_events(stream, agent: str, out, raw, events: list[dict], session: SessionModels | None = None) -> None:
     """Read the agent's stdout line by line: write each line raw beside the log, render it into the
-    log, and keep the parsed events that carry the usage (`USAGE_EVENTS`), those only. A run's
-    events are its whole transcript, every file it read and every tool result: kept parsed until the
-    run ended, they held most of a gigabyte in each worker for as long as it worked (2026-11-16:
-    sixteen workers, 13 GB). A line that is not JSON is logged as it is."""
+    log, and keep the parsed events that carry the usage (`USAGE_EVENTS`), those only; `session`
+    counts the models of a Claude run's others. A run's events are its whole transcript, every file it
+    read and every tool result: kept parsed until the run ended, they held most of a gigabyte in
+    each worker for as long as it worked (2026-11-16: sixteen workers, 13 GB). A line that is
+    not JSON is logged as it is."""
     for line in stream:
         raw.write(line)
         raw.flush()
@@ -369,6 +488,8 @@ def _read_events(stream, agent: str, out, raw, events: list[dict]) -> None:
             continue
         if event.get("type") in USAGE_EVENTS:
             events.append(event)
+        if session is not None and agent == "claude":
+            session.read(event)
         for text in render_event(agent, event):
             out.write(text.rstrip("\n") + "\n")
         out.flush()

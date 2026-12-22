@@ -328,6 +328,8 @@ def write_summary(workdir: Path, subject: Subject, title: str, written: list[str
         result = run(brief_for(subject, title, written, problems), attempt)
         if getattr(result, "limited", False):
             return "", [f"the agent is at its usage limit ({getattr(result, 'message', '') or 'no message'})"]
+        if getattr(result, "model_changed", ""):     # written by another model than the one asked for: not used
+            return "", ["the agent's session changed model"]
         text = out.read_text(encoding="utf-8").strip() if out.is_file() else ""
         problems = validate(text, subject.kind) if text else [f"it wrote no `{OUT_NAME}`"]
         if not problems:

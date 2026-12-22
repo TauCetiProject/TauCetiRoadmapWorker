@@ -4,7 +4,8 @@ Every agent run of a lane appends one JSON line to `jobs/<JOB>/usage.jsonl` and 
 `usage.jsonl` (`workers/<id>/usage.jsonl` in the state directory): when, which job, kind and lane,
 which run of the job (`run-2-repair`), the agent and model, the seconds it took, how it ended, the
 characters of its brief, and the tokens the CLI reported (`agents.usage_from_events`). A run whose CLI
-reported nothing still gets its line, with no token fields, so runs are counted all the same.
+reported nothing still gets its line, with no token fields, so runs are counted all the same. A run
+whose session changed model has `model_changed` (`agents.SessionModels`).
 
 The point is to measure what each lane and each check costs, instead of estimating it: input read
 from the cache dominates long agent runs (every turn re-reads the context), output includes the
@@ -34,6 +35,8 @@ def entry(*, job: str, kind: str, lane: str, run: str, label: str, agent: str, m
               "limited": bool(getattr(result, "limited", False)), "timed_out": bool(getattr(result, "timed_out", False)),
               "brief_chars": brief_chars}
     record.update(getattr(result, "usage", None) or {})
+    if getattr(result, "model_changed", ""):
+        record["model_changed"] = result.model_changed
     return record
 
 
