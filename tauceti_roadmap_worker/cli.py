@@ -719,8 +719,17 @@ def gate(args) -> int:
     opts.folder = args.folder
     if args.supplier_gaps:
         opts.supplier_gaps = args.supplier_gaps
+    strays: list[str] = []
+    if args.round_head and args.base and opts.supplier_gaps != "add":
+        from .lanes import gate as gate_lane       # here: the lanes import the board and the agents
+        own = f"{cfg.roadmap.active_dir.strip('/')}/{(args.folder or args.name_pos).strip('/')}"
+        carried = gate_lane.carried_patterns(cfg, Path(args.worktree), args.round_head, own, args.base)
+        opts.outside_folder_allow.extend(carried)
+        strays = gate_lane.round_stray_hits(Path(args.worktree), args.round_head, own, carried)
     result = gates.run_gate(Path(args.worktree), args.name_pos, opts, base=args.base,
                             build_cmd=cfg.gates.build if args.build else "")
+    if strays:
+        result.add("outside-folder", [*result.details.get("outside-folder", []), *strays])
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.json:
@@ -1629,6 +1638,11 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--folder", default="", metavar="PATH",
                    help="the roadmap's folder under the active directory when it is nested, e.g. "
                         "RepresentationTheory/CompactGroups (default: Name)")
+    g.add_argument("--round-head", default="", metavar="COMMIT",
+                   help="with --base, for a round that answers a review on a pull request: the commit the round "
+                        "began from. What the pull request held there in its other roadmap folders is no change "
+                        "outside the folder, and what was changed in them since is listed (not under "
+                        "`--supplier-gaps add`; without --base it does nothing)")
     g.add_argument("--build", action="store_true", help="also run the configured targeted build")
     g.add_argument("--supplier-gaps", default="", choices=["", *config.SUPPLIER_GAP_MODES],
                    help="the `[roadmap] supplier_gaps` mode to check in (default: the configuration's): the port of a "

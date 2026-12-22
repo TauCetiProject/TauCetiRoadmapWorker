@@ -1554,6 +1554,19 @@ it is checked against `origin/<its base branch>`, which the worker fetches first
 the pull request (`base.ref`); `tauceti-roadmap gate <worktree> <Name> --base origin/roadmap/<parent>`
 does the same by hand. The dependency check still reads the board's merge order.
 
+A gate round answers for one roadmap folder of a pull request that may add or edit others. In a mode
+other than "add", what the pull request held in its other roadmap folders when the round began is no
+change outside the folder, as in the review lane's repair: the roadmap folders it adds or edits, found
+as the intake finds them, from its changes at the commit the round took since the merge base with its
+base branch (for a stacked pull request, the branch below it) and the folders holding a README.md
+there, and the index files of the families above them and above the round's own folder. What the round
+itself changes there since that commit is a problem of its check, listed with the gate's: a request
+about another folder is left to the pull request's author. So is a round that merged a branch into the
+pull request's or rewrote its commits, since its own changes can then not be read. When the commit or
+the base is not known, or git cannot say, nothing more is allowed than before. The gate command in the
+round's brief carries `--round-head <commit>` and reads all of this the same way. Under "add" nothing
+changes: another roadmap's folder is held to the additive rule.
+
 States are the labels `state:available`, `claimed`, `submitted`, `done`, `blocked` and
 `needs-references`. A job issue carries exactly one: every state change adds the new label first and
 then removes every other `state:` label the issue carries at that moment. `board sync` repairs an
