@@ -3208,7 +3208,9 @@ answers for each number in `check-<attempt>/check.json`: the subsection or decla
 it, hypotheses, quantifier scope and strength of conclusion compared, or that it asserts nothing. A
 sentence it cannot support is sent back to the writer once, then the README is refused (`refused: the
 README does not support “…”`); so is a reader that leaves a number unanswered, answers one twice, calls
-every sentence orientation, leaves no answer or does not finish, whatever it wrote first.
+every sentence orientation, leaves no answer or does not finish, whatever it wrote first. A reader
+whose session changed model has not given the reading asked for: nothing of that README is proposed
+and it is not asked again (`the session of the agent that reads the opening changed model`).
 `--no-check` skips the reading. (2026-11-18: an opening said a notion did not depend "on the metric"
 where the layer proves it for any two continuous Riemannian metrics; a referee's report found it the
 next day, on an accepted pull request.)

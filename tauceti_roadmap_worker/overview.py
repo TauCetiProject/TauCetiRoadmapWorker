@@ -252,10 +252,11 @@ def sentences(opening: str) -> list[str]:
 
 
 def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: int, *, agent: str, model: str,
-                launch=None) -> tuple[list[str], bool]:
+                launch=None) -> tuple[list[str], str]:
     """(what a second agent, which did not write the opening, finds in it that the rest of the README
-    does not support, whether that agent is at its usage limit). The mechanical checks hold the opening
-    to its form and the layers to their words; whether a sentence of the opening says what a layer says
+    does not support, why there is no reading: that agent is at its usage limit, or its session changed
+    model, so that what it wrote is not the reading asked for; else ''). The mechanical checks hold the
+    opening to its form and the layers to their words; whether a sentence of the opening says what a layer says
     is a reading, and the acceptance is carried across the push with no review, so this is the only one
     (2026-11-18: an opening said a notion did not depend "on the metric" where the layer proves it for
     any two continuous Riemannian metrics; a referee found it a day later). The reader gets the opening,
@@ -288,32 +289,34 @@ def unsupported(ctx, workdir: Path, folder: str, new: str, lean: str, attempt: i
         timeout=TIMEOUT, sandbox_profile=cfg.sandbox.profile, proxy_url=cfg.sandbox.proxy_url,
         netjail=cfg.sandbox.netjail, claude_hook=cfg.sandbox.claude_hook, settings_dir=ctx.wdir / "settings"), launch)
     if getattr(result, "limited", False):
-        return [], True
+        return [], "the agent that reads the opening is at its usage limit"
+    if getattr(result, "model_changed", ""):     # read by another model than the one asked for: not the reading
+        return [], "the session of the agent that reads the opening changed model"
     if not result.ok:
         return ["the reader of the opening did not finish ("
-                + ("timed out" if result.timed_out else f"exit {result.exit_code}") + ")"], False
+                + ("timed out" if result.timed_out else f"exit {result.exit_code}") + ")"], ""
     try:
         answer = json.loads((where / CHECK_NAME).read_text(encoding="utf-8"))
         numbered = [x for x in answer["sentences"]
                     if isinstance(x, dict) and isinstance(x.get("n"), int) and not isinstance(x["n"], bool)]
     except (OSError, ValueError, KeyError, TypeError):
-        return [f"the reader of the opening wrote no usable `{CHECK_NAME}`"], False
+        return [f"the reader of the opening wrote no usable `{CHECK_NAME}`"], ""
     # Each number once: of two answers for one sentence, neither is the reading (a dictionary keeps the last).
     counts = Counter(x["n"] for x in numbered)
     twice = sorted(k for k, c in counts.items() if c > 1 and 1 <= k <= len(asked))
     if twice:
         return [f"the reader of the opening answered more than once for sentence(s) {', '.join(map(str, twice[:12]))}"
-                + (", …" if len(twice) > 12 else "")], False
+                + (", …" if len(twice) > 12 else "")], ""
     entries = {x["n"]: x for x in numbered}
     unread = [k for k in range(1, len(asked) + 1) if k not in entries]
     if unread:
         return [f"the reader of the opening answered for {len(asked) - len(unread)} of its {len(asked)} sentences "
-                f"(not for {', '.join(map(str, unread[:12]))}{', …' if len(unread) > 12 else ''})"], False
+                f"(not for {', '.join(map(str, unread[:12]))}{', …' if len(unread) > 12 else ''})"], ""
     judged = [(s, entries[k]) for k, s in enumerate(asked, 1) if entries[k].get("asserts") is not False]
     if not judged:
-        return ["the reader of the opening found no sentence that asserts anything"], False
+        return ["the reader of the opening found no sentence that asserts anything"], ""
     return [f"the README does not support “{s[:300]}”" + (f" ({' '.join(str(x['why']).split())[:300]})" if x.get("why") else "")
-            for s, x in judged if x.get("supported") is not True], False
+            for s, x in judged if x.get("supported") is not True], ""
 
 
 def propose(ctx, workdir: Path, folder: str, path: str, readme: str, lean: str, *, agent: str, model: str,
@@ -380,11 +383,11 @@ def propose(ctx, workdir: Path, folder: str, path: str, readme: str, lean: str, 
             continue
         if check:
             reader = check_agent or agent
-            problems, limited = unsupported(
+            problems, unread = unsupported(
                 ctx, workdir, folder, new, lean, attempt, agent=reader, launch=launch,
                 model=check_model or (model if reader == agent else ctx.cfg.model_for(reader)))
-            if limited:
-                out.why = "the agent that reads the opening is at its usage limit"
+            if unread:
+                out.why = unread
                 return out
             if problems:
                 continue
