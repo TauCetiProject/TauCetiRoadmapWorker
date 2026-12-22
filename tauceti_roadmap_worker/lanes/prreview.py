@@ -95,6 +95,7 @@ from .base import (
     Context,
     Lane,
     LaneError,
+    ModelChanged,
     Workspace,
     board_reports,
     citable_names,
@@ -3099,8 +3100,14 @@ class PRReviewLane(Lane):
                          + "\n".join(f"- {repair_line(p)}" for p in problems[:12])
                          + "\n\nRepair these too, commit, and rewrite the report (every H section, as before).\n")
                 (ws.job_dir / f"brief-{label}.md").write_text(brief, encoding="utf-8")
-            kept = board_snapshot(job, ctx, ws)
-            result = self.run_agent(ctx, ws, brief, label, model=ctx.cfg.prreview.repair_models.get(ctx.model, ""))
+            kept, at = board_snapshot(job, ctx, ws), gitops.git(ws.board, "rev-parse", "HEAD").strip()
+            try:
+                result = self.run_agent(ctx, ws, brief, label, model=ctx.cfg.prreview.repair_models.get(ctx.model, ""))
+            except ModelChanged:
+                # The review goes out without this run's board edits, a commit it made there included.
+                gitops.git(ws.board, "reset", "-q", "--hard", at, check=False)
+                restore_board(ws, kept)
+                raise
             edits, dropped = board_edits(job, ctx, ws)
             restore_board(ws, kept)
             for rel, data in edits.items():

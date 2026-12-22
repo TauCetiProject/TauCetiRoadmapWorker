@@ -14,7 +14,7 @@ import json
 import re
 from pathlib import Path
 
-from .. import additions, depgraph, gates, gitops
+from .. import additions, agents, depgraph, gates, gitops
 from ..board import Job
 from ..config import stamp
 from ..gh import GHError, pr_writer
@@ -22,7 +22,7 @@ from .base import (PR_MARKER, Context, Lane, LaneBlocked, LaneError, Workspace, 
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, repair_order_file, scan_problems, sibling_checkouts, sibling_readmes,
                    worktree_sign_problems, worktree_text)
-from .pr import fresh_worktree, release_branch
+from .pr import fresh_worktree, release_branch, remove_worktree
 
 PORTED_ALREADY = ("{name} has an open pull request already (#{pr}, at `{head}`), opened by an earlier run of this "
                   "port that did not finish: this run's port is not pushed over it. A human closes this job when "
@@ -135,6 +135,9 @@ class PortLane(Lane):
         ws.extra["siblings"] = sibling_checkouts(ctx, prs, skip=job.name)
         wt = fresh_worktree(ctx, ws.content, job.name, "port", ws)
         release_branch(ws.content, f"roadmap/{gitops.kebab(job.name)}", keep=wt)   # the agent creates it here
+        if agents.last_run_change(ws.job_dir):
+            # The job's last run changed model (its log says so, or the folder's note): its commits are not continued.
+            gitops.git(ws.content, "branch", "-q", "-D", f"roadmap/{gitops.kebab(job.name)}", check=False)
         if self.adding(job, ctx, ws) and not ctx.dry_run:
             ws.extra["addition_ids"] = self.apply_additions(job, ctx, ws, wt)
         ws.extra["base"] = gitops.git(wt, "rev-parse", "HEAD").strip()
@@ -142,6 +145,15 @@ class PortLane(Lane):
         ws.extra["readme"] = wt / ctx.cfg.roadmap.active_dir / job.name / "README.md"
         ws.workdir = wt
         return ws
+
+    def discard(self, ws: Workspace) -> None:
+        """The agent's branch goes too: the next attempt's worktree starts at main (`prepare`), and a
+        branch left behind would stand ready for its agent to check out and build on."""
+        super().discard(ws)
+        if ws.workdir != ws.board:
+            remove_worktree(ws.content, ws.workdir)
+        if ws.extra.get("branch"):
+            gitops.git(ws.content, "branch", "-q", "-D", ws.extra["branch"], check=False)
 
     def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The mode the package was accepted in (`accepted_mode`): the port follows the acceptance."""

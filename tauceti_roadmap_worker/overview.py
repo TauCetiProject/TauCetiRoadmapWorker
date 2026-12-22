@@ -260,6 +260,9 @@ def propose(ctx, workdir: Path, folder: str, path: str, readme: str, lean: str, 
         if getattr(result, "limited", False):
             out.why = "the agent is at its usage limit"
             return out
+        if getattr(result, "model_changed", ""):     # written by another model than the one asked for: not used
+            out.why = "the agent's session changed model"
+            return out
         opening = (workdir / OUT_NAME).read_text(encoding="utf-8") if (workdir / OUT_NAME).is_file() else ""
         try:
             plan = json.loads((workdir / PLAN_NAME).read_text(encoding="utf-8")) if (workdir / PLAN_NAME).is_file() else {}
