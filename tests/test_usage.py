@@ -255,6 +255,12 @@ def _kill(pid: int) -> None:
             pass
 
 
+def _readers(before) -> list:
+    """The threads that read an agent's events and were started after `before` was taken."""
+    import threading
+    return [t for t in threading.enumerate() if t.name == agents.READER_NAME and t not in before]
+
+
 def test_an_agent_whose_events_can_no_longer_be_read_is_stopped(tmp_path, monkeypatch):
     """A reader that failed leaves an agent nobody reads: it would fill the pipe and wait out the run's
     timeout. It is stopped at once, with the processes it started, and the run's log says why."""
@@ -320,17 +326,18 @@ def test_a_process_the_agent_left_behind_does_not_hold_the_run(tmp_path, monkeyp
     task = agents.AgentRun(agent="codex", model="m", workdir=tmp_path, brief="b", timeout=240,
                            log_out=tmp_path / "run-1.out", log_err=tmp_path / "run-1.err")
     started = time.monotonic()
-    readers = []
+    before, readers = set(threading.enumerate()), []
     try:
         result = agents.run_agent(task, launch=launch)
         elapsed = time.monotonic() - started
         child = _child(task)
-        readers = [t for t in threading.enumerate() if t.name == agents.READER_NAME]
+        readers = _readers(before)
         assert elapsed < 120 and child and not _gone(child)     # the run did not wait for the process left behind
         assert len(readers) == 1 and readers[0].is_alive()      # which still holds the pipe
         assert result.exit_code == 0 and result.usage["input_tokens"] == 27527 - 13568
         lines = task.log_out.read_text().splitlines()
         assert lines[-1].startswith("EXIT 0 ") and lines[-2].startswith("USAGE {")
+        assert agents.STILL_OPEN in lines                       # and its log says that it did not see the end
         assert not any("not read to their end" in line for line in lines)
     finally:
         _kill(_child(task))
@@ -347,24 +354,30 @@ def test_what_a_process_left_behind_writes_after_the_run_is_no_part_of_it(tmp_pa
     and the reading ends at the next line."""
     import subprocess
     import threading
-    script = tmp_path / "talkative_cli.py"
-    chatter = textwrap.dedent("""
+    script, wrote = tmp_path / "talkative_cli.py", tmp_path / "wrote"
+    chatter = textwrap.dedent(f"""
         import json, sys, time
         try:
             for n in range(60000):
-                print(json.dumps({"type": "assistant", "message": {"model": f"claude-other-{n}", "content": []}}), flush=True)
+                said = {{"type": "assistant", "message": {{"model": f"claude-other-{{n}}", "content": []}}}}
+                print(json.dumps(said), flush=True)
+                if not n:
+                    open({str(wrote)!r}, "w").close()
                 time.sleep(0.001)
         except BrokenPipeError:
             pass
     """)
     script.write_text(textwrap.dedent(f"""
-        import json, subprocess, sys
+        import json, os, subprocess, sys, time
         sys.stdin.read()
         print(json.dumps({{"type": "note", "child": 0}}), flush=True)
         for event in {CLAUDE_EVENTS!r}:
             print(json.dumps(event), flush=True)
         child = subprocess.Popen([sys.executable, "-c", {chatter!r}], stderr=subprocess.DEVNULL)
         print(json.dumps({{"type": "note", "child": child.pid}}), flush=True)
+        end = time.monotonic() + 120                # it ends when the process it leaves has written, not before
+        while not os.path.exists({str(wrote)!r}) and time.monotonic() < end:
+            time.sleep(0.01)
     """))
     started_procs = []
 
@@ -373,18 +386,23 @@ def test_what_a_process_left_behind_writes_after_the_run_is_no_part_of_it(tmp_pa
         return started_procs[-1]
 
     def child_of(task) -> int:
-        notes = [json.loads(line) for line in task.log_out.with_suffix(".jsonl").read_text().splitlines()
-                 if line.startswith('{"type": "note"')]
-        return max((int(note["child"]) for note in notes), default=0)
+        try:
+            notes = [json.loads(line) for line in task.log_out.with_suffix(".jsonl").read_text().splitlines()
+                     if line.startswith('{"type": "note"')]
+            return max((int(note["child"]) for note in notes), default=0)
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
     monkeypatch.setattr(agents, "READER_WAIT", 2)
     monkeypatch.setattr(agents, "command_for", lambda run: ([sys.executable, str(script)], {}, tmp_path))
     task = agents.AgentRun(agent="claude", model="m", workdir=tmp_path, brief="b", timeout=240, claude_hook=False,
                            log_out=tmp_path / "run-1.out", log_err=tmp_path / "run-1.err")
+    before = set(threading.enumerate())
     try:
         result = agents.run_agent(task, launch=launch)          # and does not fail on what the reader still counts
         log, raw, models = task.log_out.read_text(), task.log_out.with_suffix(".jsonl").read_text(), dict(result.models)
-        readers = [t for t in threading.enumerate() if t.name == agents.READER_NAME]
+        readers = _readers(before)
         assert result.exit_code == 0 and log.splitlines()[-1].startswith("EXIT 0 ")
+        assert agents.STILL_OPEN in log.splitlines()
         assert "claude-other-0" in models and result.model_changed          # what came before the end is the run's
         assert agents.last_run_change(tmp_path) == result.model_changed
         assert all(_until(lambda: not reader.is_alive(), 60) for reader in readers)
@@ -393,6 +411,82 @@ def test_what_a_process_left_behind_writes_after_the_run_is_no_part_of_it(tmp_pa
         assert result.models == models
     finally:
         _kill(child_of(task))
+
+
+def test_the_line_the_reader_is_inside_when_the_run_ends_is_waited_for(tmp_path, monkeypatch):
+    """The run's wait for the reader can end while the reader is inside one line. The run waits for that
+    line and for no other: the line stands before the run's closing lines, an error in taking it is the
+    run's to report, and no later line is taken."""
+    import io
+    import threading
+    take = agents._read_line
+    monkeypatch.setattr(agents, "READER_WAIT", 0.2)
+
+    def says(text, model="m", **more):
+        said = {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}]}}
+        return json.dumps({**said, **more}) + "\n"
+
+    def one(folder, fails: bool) -> None:
+        inside, gate, later = threading.Event(), threading.Event(), threading.Event()
+
+        def held(line, agent, out, raw, events, session):
+            if '"held"' in line:
+                inside.set()
+                gate.wait(120)
+                if fails:
+                    raise OSError("no space left for the log")
+            take(line, agent, out, raw, events, session)
+
+        def lines():
+            yield says("before")
+            yield says("the held line", held=True)
+            later.wait(120)                     # a process left behind writes on, after the run has ended
+            yield says("after the run", model="claude-late")
+            yield says("never read", model="claude-later")
+
+        class Held:
+            def __init__(self):
+                self.stdin, self.stdout = io.StringIO(), lines()
+
+            def wait(self, timeout=None):       # the agent ends while the reader is inside the held line
+                inside.wait(120)
+                return 0
+
+            def poll(self):
+                return 0
+
+            def kill(self):
+                pass
+        monkeypatch.setattr(agents, "_read_line", held)
+        folder.mkdir()
+        task = agents.AgentRun(agent="claude", model="m", workdir=tmp_path, brief="b", claude_hook=False,
+                               log_out=folder / "run-1.out", log_err=folder / "run-1.err")
+        before = set(threading.enumerate())
+        timer = threading.Timer(1.0, gate.set)
+        timer.start()
+        try:
+            result = agents.run_agent(task, launch=lambda *a, **k: Held())
+            assert gate.is_set()                # the run did not close while the reader was inside the line
+            log, raw = task.log_out.read_text(), task.log_out.with_suffix(".jsonl").read_text()
+            shown = log.splitlines()
+            assert result.exit_code == 0 and shown[-1].startswith("EXIT 0 ") and agents.STILL_OPEN in shown
+            if fails:
+                assert "the agent's events were not read to their end (OSError)" in shown
+                assert "events not read: OSError" in result.model_changed
+                assert "the held line" not in log
+            else:
+                assert shown.index("the held line") < shown.index(agents.STILL_OPEN) and not result.model_changed
+                assert not any("not read to their end" in line for line in shown)
+            later.set()
+            assert all(_until(lambda: not reader.is_alive(), 60) for reader in _readers(before))
+            assert task.log_out.read_text() == log and task.log_out.with_suffix(".jsonl").read_text() == raw
+            assert "claude-late" not in result.models and "after the run" not in log
+        finally:
+            gate.set()
+            later.set()
+            timer.cancel()
+    one(tmp_path / "held", False)
+    one(tmp_path / "failing", True)
 
 
 def test_an_agent_that_has_ended_is_sent_nothing(tmp_path):
@@ -408,7 +502,7 @@ def test_an_agent_that_has_ended_is_sent_nothing(tmp_path):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
         open({str(note)!r}, "w").write(str(child.pid))
     """)], start_new_session=True)
-    child = 0
+    running = None
     try:
         assert ended.wait(timeout=60) == 0
         child = int(note.read_text())
@@ -419,7 +513,14 @@ def test_an_agent_that_has_ended_is_sent_nothing(tmp_path):
         agents._stop_group(running)
         assert running.wait(timeout=60) == -signal.SIGKILL
     finally:
-        _kill(child)
+        for proc in (ended, running):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=60)
+        try:
+            _kill(int(note.read_text()))
+        except (OSError, ValueError):
+            pass
 
 
 def test_a_usage_event_of_an_unread_shape_leaves_the_usage_unknown(tmp_path):

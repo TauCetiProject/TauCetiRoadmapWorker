@@ -468,10 +468,13 @@ carries one. A session whose events could not be read to their end counts as cha
 names the error that ended the reading), since what it answered after that is not known. An agent of
 either CLI whose events can no longer be read is stopped at once, with the processes it started: the
 run's log then has the line `the agent's events were not read to their end (<error>)` and ends with
-`EXIT -9`. Token usage that the CLI reports in a shape the worker does not read is left unknown, with
-the line `the agent's usage was not read (<error>)`. A process the agent left behind does not hold the
-run: after the agent has ended the worker waits a minute for the rest of its events, and what such a
-process writes after the run's closing lines is no part of the run. The run's log has a
+`EXIT -9`, as long as the log itself can be written (when it cannot, on a full disk for one, the round
+ends with that error and the log has neither line). Token usage that the CLI reports in a shape the
+worker does not read is left unknown, with the line `the agent's usage was not read (<error>)`. A
+process the agent left behind does not hold the run: after the agent has ended the worker waits a
+minute for the rest of its events, then writes `the agent's output was still open when the run ended`
+into the log and goes on. What such a process writes after the run's closing lines is no part of the
+run, and its next write after that fails, the worker having closed its end. The run's log has a
 `MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A line of
 the agent's own words that would read as either is written to the log after a space. The next
 round of the job reads the `MODEL-CHANGED` line before it keeps anything the run left, so a worker stopped between
