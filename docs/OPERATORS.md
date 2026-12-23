@@ -740,7 +740,8 @@ the findings named on the review's issue: a human decides them, then moves the f
 `state:available` to run it, or closes it. A design's declared supplier gaps (`gap:<slug>` with a
 named supplier and a one-sentence `needs`) are contracts, not findings. The package stage (the
 package, its fixes, a red-team fix on its board pull request) may add gaps to the top-level `gaps`
-list of `design/plan.json` and nothing else in it (every gate refuses another change), stating each
+list of `design/plan.json` and nothing else in it (every gate refuses another change, but for the
+`gap:<slug>` prerequisites that named an entry removed from the list), stating each
 under the README's "Exact supplier contracts" as `What <Supplier> must provide (gap:<slug>): ...`;
 the intake announces such gaps on the supplier's job when the package is accepted. A review may accept
 conditional on them (`conditional_gaps` in the verdict, or a `Conditional on the announced gaps:`
@@ -1076,7 +1077,12 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `{"additions": [{"slug", "supplier", "layer", "group", "id", "title"}]}` (`{"additions": []}` when it
   adds nothing; `group` only in a layer of groups, a flat group's being its `X.g`, `F.0`). Every `gaps`
   entry of the accepted plan has a record (a section of the roadmap itself names the roadmap as its
-  supplier and has no unit file). `additions.apply_addition` puts a unit right after the last unit of
+  supplier and has no unit file). The briefs ask that the plan gain no entry at this stage and name
+  one change to it: an entry whose statement turned out to be stated already is removed, with the
+  `gap:<slug>` prerequisites that name it, the roadmap cites what states it and the report says so
+  (the check's line for an entry with no record names this way out; the plan's own gate at this
+  stage admits any change within `gaps`).
+  `additions.apply_addition` puts a unit right after the last unit of
   its layer in the supplier's README as it stands, or, in a layer of groups, of the group the record's
   `group` names (its heading's text or its id; when it names none, the group whose numbering the unit's
   id goes on with; a heading at the level of a group whose units end the layer, `### D7.8`, ends the
@@ -1590,7 +1596,7 @@ read as an instruction.
 | design | `filed.md`, `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml`; the worker writes `filed.md` | daily cap | plan.json schema, sources manifest, residue, dependency check |
 | package | `filed.md`, accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml`; the worker writes `filed.md` when the package has none | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
-| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes |
+| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes; for a design, the problems of the plan's check that the plan did not have before the repair (a `gap:<slug>` prerequisite left behind by an entry it removed) |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, the citations of other roadmaps on the supplier lines its change writes, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, the citations of other roadmaps on its supplier lines, synopsis |

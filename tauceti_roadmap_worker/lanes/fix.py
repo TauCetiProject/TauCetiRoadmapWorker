@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -25,6 +26,7 @@ from .base import (CONTENT_COMMENT, CONTENT_PUSH, PULL_REQUEST, PUSH, SUBMITTED,
                    ensure_in_order_logged, gate_mode_args, load_order, merged_for, open_cycle_inputs, open_roadmap_prs,
                    order_path, owe, owes, readme_sign_problems, repair_order_file, scan_problems, settle,
                    sibling_checkouts, sibling_readmes, worktree_sign_problems, worktree_text)
+from .design import validate_plan
 from .errata import pr_state
 from .package import (PACKAGE_FILES, addition_elaboration_problems, addition_problems, elaboration_problems,
                       package_gate, package_scan)
@@ -128,6 +130,14 @@ def worktree_elaboration_problems(ctx: Context, ws: Workspace, name: str) -> lis
 GAPS_ONLY = (" (its top-level `gaps` list only: a supplier gap the package needs, with `slug`, `needs`, `supplier` "
              "and `section`, and the same slug under the README's \"Exact supplier contracts\"; nothing else in it "
              "changes)")
+# Under `[roadmap] supplier_gaps = "add"` a package declares no gap (`sections/package-gaps.add.md`): the note
+# above would have the repair write the `gap:<slug>` that `additions.package_problems` refuses.
+PLAN_AS_ACCEPTED = (" (it stays as the accepted design has it: a statement found missing now gets no new `gaps` "
+                    "entry, and the README names no `gap:<slug>`; write such a statement as a supplier addition, "
+                    "or as a section of this roadmap, as the section on supplier additions says; one change is made "
+                    "to the plan: an entry of its top-level `gaps` list whose statement turns out to be stated "
+                    "already is removed, with the `gap:<slug>` prerequisites that name it, the README cites what "
+                    "states it, and the report names the entry and what states it)")
 
 
 def scan_in_mode(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str) -> list[str]:
@@ -160,9 +170,35 @@ def findings_listing(reviews: list[tuple[str, str]]) -> str:
             + ", ".join(f"`{fid}` ({sev or 'P?'})" for fid, sev, _title, _body in found) + ".")
 
 
-def files_list(paths: list[str], package_stage: bool) -> str:
-    """The FILES of a fix brief; at the package stage the design's plan.json is editable in its gaps only."""
-    return "\n".join(f"- `{f}`" + (GAPS_ONLY if package_stage and f.endswith("design/plan.json") else "") for f in paths)
+def files_list(paths: list[str], package_stage: bool, adding: bool = False) -> str:
+    """The FILES of a fix brief; at the package stage the design's plan.json is editable in its gaps only,
+    and under `[roadmap] supplier_gaps = "add"` (`adding`) it gains no gap there."""
+    note = (PLAN_AS_ACCEPTED if adding else GAPS_ONLY) if package_stage else ""
+    return "\n".join(f"- `{f}`" + (note if f.endswith("design/plan.json") else "") for f in paths)
+
+
+def plan_repair_problems(ws: Workspace, plan: Path, name: str) -> list[str]:
+    """What the repair of a design broke in its plan.json: the problems `validate_plan` finds in it now and did
+    not find before the repair (the plan at the checkout's HEAD), so that a repair answers for its own changes
+    and not for what an earlier check let through. The two are compared line by line, and a line names its
+    target or gap: a repair that renames one whose line stood before answers for that line under the new name,
+    and one that mends a plan the check could not read before answers for every line the mended plan shows.
+    A plan that does not parse is reported by the submission check (`board.file_problems`)."""
+    def found(text: str) -> list[str] | None:
+        try:
+            data = json.loads(text)
+            return validate_plan(data, name) if isinstance(data, dict) else ["plan.json: not a JSON object"]
+        except ValueError:
+            return None
+        except (AttributeError, TypeError) as exc:
+            return [f"plan.json: not in the shape of a plan ({exc})"]
+    if not plan.is_file():
+        return []
+    after = found(plan.read_bytes().decode("utf-8", errors="replace"))
+    if not after:
+        return []
+    before = found(str(gitops.git(ws.board, "show", f"HEAD:{plan.relative_to(ws.board).as_posix()}", check=False)))
+    return [p for p in after if p not in (before or [])]
 
 
 ADDITION_FILES = ("- `{pkg}/additions.json` and the units under `{pkg}/additions/` (`<slug>.md`, `<slug>.lean`): the "
@@ -215,7 +251,7 @@ class ArtefactFixLane(Lane):
         listing = findings_listing(self.review_texts(job, ctx, ws))
         verdict = pkg / ("design/review.json" if self.art(job) == "DESIGN" else "review.json")
         what = "design" if self.art(job) == "DESIGN" else "package"
-        files = files_list(self.editable(job, ctx, ws), what == "package")
+        files = files_list(self.editable(job, ctx, ws), what == "package", self.adding(job, ctx, ws))
         if what == "package" and self.adding(job, ctx, ws):
             files += "\n" + ADDITION_FILES.format(pkg=pkg)
         if ws.extra.get("reviews"):
@@ -265,7 +301,9 @@ class ArtefactFixLane(Lane):
             problems += replies.coverage_problems(self.review_texts(job, ctx, ws),
                                                   ws.report.read_text(encoding="utf-8"))
         problems += unanswered_gaps(self, job, ctx, ws)
-        if self.art(job) == "PKG":
+        if self.art(job) == "DESIGN":
+            problems += plan_repair_problems(ws, ws.package(ctx.cfg, job.name) / "design" / "plan.json", job.name)
+        elif self.art(job) == "PKG":
             pkg = ws.package(ctx.cfg, job.name)
             problems += scan_in_mode(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
             problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md", ws.extra.get("readme_before"))
@@ -312,7 +350,7 @@ class RedTeamFixLane(Lane):
                 + "\n\nThese are internal adversarial red-team reviews by different agents; treat them exactly like an "
                   "external review, including disputing findings whose witness does not hold."
                 + findings_listing(self.review_texts(job, ctx, ws)),
-                "FILES": files_list([str(p) for p in self.files(job, ctx, ws)], True)
+                "FILES": files_list([str(p) for p in self.files(job, ctx, ws)], True, self.adding(job, ctx, ws))
                 + ("\n" + ADDITION_FILES.format(pkg=ws.package(ctx.cfg, job.name))
                    if self.adding(job, ctx, ws) else ""),
                 "CONTEXT": f"red-team round {job.round} on the board's pull request #{self.board_pr(job)}",
