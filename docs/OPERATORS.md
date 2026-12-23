@@ -2484,10 +2484,12 @@ under way when the head moves does, and the review counts at the new head by the
 whose folder's files did change is closed as superseded and filed at the new head, as every round is
 with the switch off. So is a round filed before a change outside the active directory, such as a merge
 of the base branch: the repair of a review is never carried over such a move, so the round is filed
-again at the head that has it. Rounds that read the pull request's text or an answer given at their head
-(`text_check`, `operator_check`, `text_rereview`, `dispute_rereview`) belong to that head and are
-always closed when it moves. Without this, a pull request of many roadmap folders has all its waiting
-rounds closed and filed again at each repair of one folder, and no worker can take one in between.
+again at the head that has it. The pull request's own fingerprint-change record is no such change here
+either: a push that only adds, edits or removes it leaves the waiting rounds on the board. Rounds
+that read the pull request's text or an answer given at their head (`text_check`, `operator_check`,
+`text_rereview`, `dispute_rereview`) belong to that head and are always closed when it moves.
+Without this, a pull request of many roadmap folders has all its waiting rounds closed and filed again
+at each repair of one folder, and no worker can take one in between.
 
 With `carry_layout` (on by default), a folder whose README only had its top-level sections reordered
 counts as holding the same files, for both rules above. The test is made on the two heads' files and

@@ -3520,22 +3520,110 @@ def passed_folders(ctx, repo: str, head: str, folders, jobs: list[Job], texts, b
     return out
 
 
-def outside_unchanged(ctx, repo: str, pairs, batch: int) -> dict[tuple[str, str], bool]:
+def outside_unchanged(ctx, repo: str, pairs, batch: int, numbers: dict | None = None) -> dict[tuple[str, str], bool]:
     """For each pair of commits (old, new) of `pairs`: whether everything outside the active directory is
-    the same at both (the entries of the two root trees agree, the active directory's own entry apart).
-    A pair GitHub did not give a root tree for is left out: nothing is known about it. A merge of the base
-    branch changes files outside the active directory, and a repair is never carried over such a move
-    (`PRReviewLane.carry`), so a round is not kept across one (`unmoved_rounds`)."""
+    the same at both (the entries of the two root trees agree, the active directory's own entry apart), the
+    pull request's own fingerprint-change record left out of the comparison. `numbers`: pair -> the pull
+    request whose head moved from the one commit to the other. Two root trees that differ outside the active
+    directory only in the folder the records are under are compared further down (`only_own_records`); without
+    a number, or with no project branch in the configuration, no file can be shown to be the pull request's
+    own, and such a pair has changed. Any other pair is told from the root trees alone.
+    A pair GitHub did not give a tree for, or whose pull request's base branch or merge base it did not give,
+    is left out: nothing is known about it. A merge of the base branch changes files outside the active
+    directory, and a repair is never carried over such a move, while it is over one that changes the own
+    record (`PRReviewLane.carry`), so a round is kept across the second and not across the first
+    (`unmoved_rounds`)."""
+    from . import fprecords         # here: fprecords imports relayout, which imports this module
     pairs = {(str(old), str(new)) for old, new in pairs}
     if not pairs:
         return {}
     top = ctx.cfg.roadmap.active_dir.strip("/").split("/")[0]
     roots = prbatch.tree_entries(ctx.gh, repo, [(sha, "") for sha in sorted({s for pair in pairs for s in pair})], batch)
-    out = {}
-    for old, new in pairs:
+    out, below = {}, {}
+    for old, new in sorted(pairs):
         a, b = roots.get((old, "")), roots.get((new, ""))
-        if a is not None and b is not None:
-            out[(old, new)] = ({k: v for k, v in a.items() if k != top} == {k: v for k, v in b.items() if k != top})
+        if a is None or b is None:
+            continue
+        differ, number = differing_names(a, b) - {top}, (numbers or {}).get((old, new))
+        if differ == {fprecords.RECORDS.split("/")[0]} and number and ctx.cfg.project.branch:
+            below[(old, new)] = (number, a, b)
+        else:
+            out[(old, new)] = not differ
+    if below:
+        out.update(only_own_records(ctx, repo, below, batch, top))
+    return out
+
+
+def differing_names(a: dict, b: dict) -> set[str]:
+    """The names two folders' entries ({name: git object id}) differ in: another id, or on one side only."""
+    return {name for name in {*a, *b} if a.get(name) != b.get(name)}
+
+
+def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[tuple[str, str], bool]:
+    """For each pair of commits (old, new) of `pairs` ((the pull request's number, the entries of the root tree
+    at `old`, those at `new`), two roots that differ outside `top`, the active directory's first component, in
+    the first component of `fprecords.RECORDS` alone): whether the difference is confined to the pull request's
+    own fingerprint-change record files. The folders down to `RECORDS` may each differ in the next one only,
+    and `RECORDS` itself in names a record may have (`fprecords.record_path`), each a regular file at every one
+    of the two commits that has it, that the branch the pull request merges into, the merge base of `new` with
+    it and the project branch are all shown to lack (`regular_records`, as `folder_change_lines` asks it); not
+    when a record is gone under one name and another has come, which may be a rename. A
+    folder missing at one commit is an empty one there. The ids say nothing of a file whose mode alone changed,
+    so the modes of the other entries are compared last (`prbatch.folder_entries`).
+    A pair is left out, as nothing is known about it, when GitHub did not give one of its folders, the pull
+    request's base branch or the merge base. A record file not shown to be the own one makes the pair a changed
+    one, a failed read of the evidence included: `regular_records` does not tell it from a base that has no
+    such folder, which would stay unknown at every run."""
+    from . import fprecords         # here: fprecords imports relayout, which imports this module
+    parts = fprecords.RECORDS.split("/")
+    out: dict[tuple[str, str], bool] = {}
+    left = {pair: (a, b) for pair, (_number, a, b) in pairs.items()}
+    folders = {(sha, "") for pair in left for sha in pair}       # those the commits have, for their modes
+    for depth, name in enumerate(parts, 1):
+        folder, parents, left = "/".join(parts[:depth]), left, {}
+        wanted = {(sha, folder) for pair, sides in parents.items() for sha, side in zip(pair, sides) if name in side}
+        found = prbatch.tree_entries(ctx.gh, repo, sorted(wanted), batch)
+        folders |= wanted
+        for pair, sides in parents.items():
+            if any((sha, folder) in wanted and (sha, folder) not in found for sha in pair):
+                continue
+            a, b = (found[(sha, folder)] if name in side else {} for sha, side in zip(pair, sides))
+            differ = differing_names(a, b) if a is not None and b is not None else set()     # (None: not a folder)
+            # (a record gone under one name and one come under another may be one file renamed, which `carry`
+            # never takes for the own record: `fprecords.own_records_in`)
+            if (differ == {parts[depth]} if depth < len(parts)
+                    else differ and all(fprecords.record_path(f"{folder}/{leaf}") for leaf in differ)
+                    and not (differ - set(a) and differ - set(b))):
+                left[pair] = (a, b)
+            else:
+                out[pair] = False
+    base_of = {number: pull_base(ctx, repo, number) for number in sorted({pairs[pair][0] for pair in left})}
+    merge_base = {base: prbatch.merge_bases(ctx.gh, repo, base, sorted(
+        {pair[1] for pair in left if base_of[pairs[pair][0]] == base})) for base in sorted({*base_of.values()} - {""})}
+    records: dict[tuple[str, ...], dict] = {}        # the bases -> pair -> its record files, (commit, path)
+    for pair, sides in left.items():
+        base = base_of[pairs[pair][0]]
+        if fork := merge_base.get(base, {}).get(pair[1]):
+            bases = tuple(dict.fromkeys((base, fork, ctx.cfg.project.branch)))
+            records.setdefault(bases, {})[pair] = {
+                (sha, f"{fprecords.RECORDS}/{leaf}") for leaf in differing_names(*sides)
+                for sha, side in zip(pair, sides) if leaf in side}
+    own = {}
+    for bases, files in records.items():
+        regular = regular_records(ctx, repo, sorted(set().union(*files.values())), batch, bases=bases)
+        for pair, mine in files.items():
+            if mine <= regular:
+                own[pair] = {path for _sha, path in mine}
+            else:
+                out[pair] = False
+    modes = prbatch.folder_entries(ctx.gh, repo, {(sha, f) for sha, f in folders if any(sha in p for p in own)}, batch)
+    for pair, mine in own.items():
+        if any(sha in pair and (sha, folder) not in modes for sha, folder in folders):
+            continue
+        apart = {top, *("/".join(parts[:depth]) for depth in range(1, len(parts) + 1)), *mine}
+        a, b = ({path: mode for (at, folder), entries in modes.items() if at == sha for leaf, mode in entries.items()
+                 if (path := f"{folder}/{leaf}".lstrip("/")) not in apart} for sha in pair)
+        out[pair] = a == b
     return out
 
 
@@ -3558,12 +3646,14 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
     holds those files, `unchanged_folders`). 2026-11-24: a pull request of 92 roadmap folders had every
     queued round closed and filed again at each repair of one folder, and no worker could take a round
     in between. A round is kept only when nothing outside the active directory changed between the two
-    heads either (`outside_unchanged`): across a merge of the base branch the review's repair could not
-    be carried onto the branch (`PRReviewLane.carry`), so such a round is closed and filed again at the
-    new head (2026-11-24: rounds kept across a merge of main reviewed, repaired, and could not push).
-    A round GitHub gave no tree for is left as it is for this run: nothing is known. The folders are
-    compared by tree id only: across a change of section tags alone the round is closed and filed again,
-    since its repair is carried onto the branch only when the folder holds the files it read."""
+    heads either, the pull request's own fingerprint-change record apart (`outside_unchanged`, given the
+    number each job names): across a merge of the base branch the review's repair could not be carried
+    onto the branch (`PRReviewLane.carry`), so such a round is closed and filed again at the new head
+    (2026-11-24: rounds kept across a merge of main reviewed, repaired, and could not push). A round
+    GitHub gave no tree for, or whose pull request's base branch or merge base it did not give, is left as
+    it is for this run: nothing is known. The folders are compared by tree id only: across a change of
+    section tags alone the round is closed and filed again, since its repair is carried onto the branch
+    only when the folder holds the files it read."""
     if not moved:
         return set(), set()
     base = ctx.cfg.roadmap.active_dir.strip("/")
@@ -3577,7 +3667,12 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
             unknown.add(job.id)
         elif ids[here] and ids[here] == ids[there]:
             same.append((job, head))
-    outside = outside_unchanged(ctx, repo, {(str(job.inputs["head"]), head) for job, head in same}, batch)
+    numbers: dict[tuple[str, str], int] = {}
+    for job, head in same:
+        pair, number = (str(job.inputs["head"]), head), review_pr(job)
+        # (two pull requests that made one move: whose a record file is cannot be told by the pair)
+        numbers[pair] = number if numbers.get(pair, number) == number else 0
+    outside = outside_unchanged(ctx, repo, set(numbers), batch, numbers)
     kept = set()
     for job, head in same:
         pair = (str(job.inputs["head"]), head)
