@@ -4404,6 +4404,21 @@ def test_a_review_of_the_change_reads_the_change_since_the_merge_base(dry_ctx, t
     ws = lane.prepare(rereview, ctx)
     assert ws.extra["mode"] == "incremental" and ws.extra["change_lines"] == 16 and ws.extra["base_lines"] == 26
     assert (ws.scratch / "changes.md").read_text().startswith(f"# Changes since {first[:7]} (data)\n")
+    # It is still a review of a change to a roadmap on main: its brief keeps the rule on untouched text, and its
+    # repair goes by it.
+    assert ws.extra["of_change"] is True and lane_prreview.repair_mode(ws.extra) == "change"
+    assert ws.extra["base_changes"] == ws.scratch / "base-changes.md"
+    assert ws.extra["base_changes"].read_text().startswith(f"# Changes since {main[:7]}, the merge base with `main` (data)\n")
+    brief = flat_brief(lane, rereview, ctx, ws)
+    assert "**An incremental re-review.**" in brief
+    assert (f"**The pull request changes a roadmap that `main` has.** A review of such a pull request is a review of "
+            f"that change, and this re-review is one too. You have two change sets, and they answer two questions. "
+            f"`{ws.scratch / 'changes.md'}` is the change since `{first[:7]}`, the head the previous review read") in brief
+    assert (f"`{ws.scratch / 'base-changes.md'}` (data, as `{ws.scratch / 'changes.md'}` is) is all that the pull request "
+            f"changes in the folder, from the merge base `{main[:7]}` to this head") in brief
+    assert "whose title begins `Untouched text:` and names its place" in brief
+    assert any(n == f"review mode: incremental, of a change (26 changed lines of the folder since the merge base "
+               f"{main[:7]} with main)" for n in ws.extra["notes"])
     # A larger one is a review of the change since the merge base that first checks the previous findings.
     ctx.cfg.prreview.small_change_lines = 15
     ws = lane.prepare(rereview, ctx)
@@ -4416,6 +4431,8 @@ def test_a_review_of_the_change_reads_the_change_since_the_merge_base(dry_ctx, t
     ctx.cfg.prreview.review_changes_of_merged = False
     ws = lane.prepare(rereview, ctx)
     assert ws.extra["mode"] == "full" and ws.extra["on_base"] is None and ws.extra["change_lines"] == 16
+    assert ws.extra["of_change"] is False and lane_prreview.repair_mode(ws.extra) == "full"
+    assert "base_changes" not in ws.extra and not (ws.scratch / "base-changes.md").exists()
     assert not any(n.startswith("review mode") for n in ws.extra.get("notes", []))
     assert (ws.scratch / "changes.md").read_text().startswith(f"# Changes since {first[:7]} (data)\n")
 
@@ -4453,7 +4470,8 @@ def test_the_brief_of_a_review_of_the_change_makes_a_defect_in_untouched_text_a_
             "serious") in text
     assert "whose title begins `Untouched text:` and names its place" in text and "does not block" in text
     assert "The automatic checks and the elaboration still cover the whole folder, and so does their report." in text
-    assert "the build failing, or a cycle or an upward supplier, is a finding wherever it lies" in text
+    assert ("the build failing, a cycle or an upward supplier, or a blocking line of the section check, is a finding "
+            "wherever it lies, written as any other finding (its title does not begin `Untouched text:`).") in text
     assert f'opens with the sentence "A review of the change against `main`: 24 changed lines since `{H3[:7]}`."' in text
     assert (f"This re-review of a repaired head is not incremental: the folder changed by 400 lines since `{H2[:7]}`"
             in text and "First check finding by finding" not in text)       # no previous report to check against
@@ -4496,6 +4514,78 @@ def test_the_repair_after_a_review_of_the_change_leaves_the_untouched_text_alone
     assert not lane.applies_corrections(job, ctx, ws)
     ws.extra["mode"] = "full"
     assert lane.applies_corrections(job, ctx, ws)
+
+
+def test_an_incremental_re_review_of_a_change_is_repaired_as_a_review_of_the_change(review_env):
+    # One predicate says that a review is of a change; a re-review asks it again.
+    cfg = example_config()
+    cfg.prreview.review_changes_of_merged = True
+    assert lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 24})
+    assert lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 0})
+    assert not lane_prreview.of_change(cfg, {"on_base": True, "base_lines": None})        # the change was not read
+    assert not lane_prreview.of_change(cfg, {"on_base": False, "base_lines": 24}) and not lane_prreview.of_change(cfg, {})
+    cfg.prreview.review_changes_of_merged = False
+    assert not lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 24})
+    assert lane_prreview.of_change(cfg, {"addition": True, "base_lines": 3})              # a supplier addition, always
+    assert lane_prreview.repair_mode({"mode": "incremental", "of_change": True}) == "change"
+    assert lane_prreview.repair_mode({"mode": "incremental", "of_change": False}) == "incremental"
+    assert lane_prreview.repair_mode({"mode": "incremental"}) == "incremental"
+    assert lane_prreview.repair_mode({"mode": "change", "of_change": True}) == "change"
+    assert lane_prreview.repair_mode({"mode": "full"}) == "full" and lane_prreview.repair_mode({}) == "full"
+    # The brief of the incremental re-review of a new roadmap says nothing of it; that of a change does.
+    job = new_job("PRREVIEW-Foo~2", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo", "rereview": True,
+                                            "previous_head": H2})
+    extra = {"base_ref": "main", "merge_base": H3, "base_lines": 24, "changes": "changes.md", "change_lines": 6,
+             "previous_report": "r.md", "base_changes": "base-changes.md"}
+    assert "Untouched text:" not in lane_prreview.mode_text("incremental", job, cfg, extra)
+    text = " ".join(lane_prreview.mode_text("incremental", job, cfg, {**extra, "of_change": True}).split())
+    assert text.startswith("**An incremental re-review.**")
+    assert (f"**The pull request changes a roadmap that `main` has.** A review of such a pull request is a review of "
+            f"that change, and this re-review is one too. You have two change sets, and they answer two questions. "
+            f"`changes.md` is the change since `{H2[:7]}`, the head the previous review read: it says what this "
+            f"re-review reads (steps 0, 2 and 5). `base-changes.md` (data, as `changes.md` is) is all that the pull request "
+            f"changes in the folder, from the merge base `{H3[:7]}` to this head: it says which text is the pull "
+            f"request's own.") in text
+    assert "whose title begins `Untouched text:` and names its place" in text
+    assert ("The pull request changes a passage when an added or removed line of the second change set's diff lies "
+            "in the passage (where that diff is cut, the file says how to read the rest).") in text
+    assert ("One exception: the build failing, a cycle or an upward supplier, or a blocking line of the section check, "
+            "is a finding wherever it lies, written as any other finding (its title does not begin `Untouched text:`)."
+            ) in text
+    # A finding the repair left in the pull request's own text stays a finding: only what the previous review
+    # passed there is at most a small correction.
+    assert ("so step 2 applies to it (a defect there that the previous review passed is at most a small correction or "
+            "a format note; a finding of the previous report that is not repaired there is written again as step 1 "
+            "says)") in text
+    assert text.endswith("the title of a remark on it does NOT begin `Untouched text:`, and a repair of this review "
+                         "treats it as any other remark.")
+    # The round's log tells such a round from a plain incremental re-review, and says why one is plain.
+    assert lane_prreview.mode_line({"mode": "incremental", "of_change": True, "base_lines": 24, "merge_base": H3,
+                                    "base_ref": "main"}, "") == (
+        f"review mode: incremental, of a change (24 changed lines of the folder since the merge base {H3[:7]} with main)")
+    assert lane_prreview.mode_line({"mode": "incremental"}, "") == "review mode: incremental"
+    assert lane_prreview.mode_line({"mode": "incremental"}, "x not compared") == (
+        "review mode: incremental, not of a change (x not compared)")
+    assert lane_prreview.mode_line({"mode": "full"}, "x not compared") == "review mode: full (x not compared)"
+    # The repair of such a round applies its own corrections only, and one with none to apply pushes nothing.
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    ctx.cfg.prreview.carry_minor = True
+    job = rereview_job(H2, H1)
+    lane, ws = finished_ws(review_env, ctx, job, "accepted")
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=UNTOUCHED_CORRECTION))
+    ws.extra.update(mode="incremental", of_change=True)
+    assert not lane.applies_corrections(job, ctx, ws)
+    for status in ("accepted", "needs_changes"):
+        assert lane_prreview.CHANGE_REPAIR in lane_prreview.remarks_brief(status, 150, lane_prreview.repair_mode(ws.extra))
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=CORRECTION + UNTOUCHED_CORRECTION))
+    assert lane.applies_corrections(job, ctx, ws)
+    report = ws.report.read_text()
+    assert [t for t, _b in lane_prreview.own_corrections(report, lane_prreview.repair_mode(ws.extra))] == ["a locator names no page"]
+    # The incremental re-review of a new roadmap applies every small correction, as before.
+    ws.extra.update(mode="incremental", of_change=False)
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=UNTOUCHED_CORRECTION))
+    assert lane.applies_corrections(job, ctx, ws)
+    assert lane_prreview.CHANGE_REPAIR not in lane_prreview.remarks_brief("accepted", 150, lane_prreview.repair_mode(ws.extra))
 
 
 # --- the repair of a pool author's pull request -----------------------------------------------------
@@ -6125,6 +6215,32 @@ def test_a_review_of_the_change_applies_only_its_own_corrections_and_posts_its_m
     assert submitted_verdict(lane, job, ctx, ws)["carried"]["findings"] == 1
     [review] = [c["body"] for c in rh.comments[905] if prreviews.prreview_marker(c["body"])]
     assert prreviews.prreview_marker(review)["mode"] == "change"
+    assert "**C02** Untouched text: the locator of 4.2 names no page" in review
+
+
+@needs_git
+def test_an_incremental_re_review_of_a_change_is_repaired_and_carried_as_one(hub, monkeypatch, tmp_path):  # noqa: F811
+    """The re-review of a small repair of a pull request that changes Foo, which main has, is incremental; its
+    repair's brief still tells the agent to leave the untouched text alone, and the acceptance counts and applies
+    the one correction on the pull request's own text."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    previous = sh(rh.content, "rev-parse", f"{head}~1")
+    job.inputs.update(rereview=True, previous_head=previous, previous_job="PRREVIEW-Foo~1")
+    briefs = []
+    repair_agent(monkeypatch, briefs, report="## H01 (AI review PRREVIEW-Foo~2) — applied\nThe page is given.\n")
+    ctx = pool_ctx(rh)
+    ctx.cfg.prreview.carry_minor = True
+    ctx.cfg.prreview.review_changes_of_merged = True
+    lane = lane_for(job)
+    ws = reviewed_with(lane, job, ctx, head, CORRECTION + UNTOUCHED_CORRECTION, 0, status="accepted")
+    assert ws.extra["mode"] == "incremental" and ws.extra["of_change"] is True
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted" and rh.head(905) != head, result.detail
+    assert lane_prreview.CHANGE_REPAIR in briefs[0][1]
+    assert submitted_verdict(lane, job, ctx, ws)["carried"]["findings"] == 1
+    [review] = [c["body"] for c in rh.comments[905] if prreviews.prreview_marker(c["body"])]
+    assert prreviews.prreview_marker(review)["mode"] == "incremental"
+    assert review.split("\n")[0].endswith(f"(incremental re-review since {previous[:7]})")
     assert "**C02** Untouched text: the locator of 4.2 names no page" in review
 
 

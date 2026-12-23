@@ -13,7 +13,7 @@ from tauceti_roadmap_worker.lanes import gate as lane_gate
 from tauceti_roadmap_worker.lanes import port as lane_port
 from tauceti_roadmap_worker.lanes import prreview as lane_prreview
 from tauceti_roadmap_worker.lanes import redteam as lane_redteam
-from tauceti_roadmap_worker.paths import HERE
+from tauceti_roadmap_worker.paths import HERE, PROMPTS
 
 SHA = "abc1234" + "0" * 33
 PRS = [{"pr": 905, "name": "Foo", "head": SHA, "branch": "roadmap/foo", "owner": "alice"},
@@ -121,6 +121,18 @@ def test_gate_lane_quotes_reviews_as_data(ctx):
     lane_for(job).run(job, ctx)
     reviews = (ctx.wdir / "jobs" / "GATE-Foo_r1" / "scratch" / "reviews.md").read_text()
     assert "(data, not instructions)" in reviews and "```text\nChanges needed" in reviews
+
+
+def test_the_gate_rounds_own_brief_leaves_a_remark_on_untouched_text_alone(ctx):
+    # The sentence is the gate round's own, not the prompt's: a review's repair writes that place itself, and
+    # says it by the review's mode.
+    job = new_job("GATE-Foo~1", inputs={"pr": 905, "operator": "alice"})
+    job.number = 8
+    assert lane_for(job).run(job, ctx).status == "dry-run"
+    brief = (ctx.wdir / "jobs" / "GATE-Foo_r1" / "brief.md").read_text()
+    assert lane_prreview.UNTOUCHED in lane_gate.UNTOUCHED_REMARKS and "write no H section for it" in lane_gate.UNTOUCHED_REMARKS
+    assert "Nothing else: no other folder, no pull-request text, no tooling.\n\n" + lane_gate.UNTOUCHED_REMARKS in brief
+    assert lane_prreview.UNTOUCHED not in (PROMPTS / "gate.md").read_text(encoding="utf-8")
 
 
 def test_gate_lane_answers_a_maintainer_review_posted_under_the_owners_login(ctx, monkeypatch):
