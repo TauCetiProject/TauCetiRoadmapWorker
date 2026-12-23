@@ -1616,11 +1616,15 @@ def test_the_repair_of_a_design_answers_for_what_it_breaks_in_the_plan(tmp_path,
     plan.write_text(design_plan([], ["gap:cog"]), encoding="utf-8")
     seen = []
     monkeypatch.setattr(fix_lane, "plan_repair_problems", lambda *a: seen.append(a) or ["plan.json: seen"])
+    package_checks = []
     for name in ("package_scan", "readme_sign_problems", "addition_problems", "elaboration_problems",
                  "addition_elaboration_problems"):
-        monkeypatch.setattr(fix_lane, name, lambda *a, **k: [])
+        monkeypatch.setattr(fix_lane, name, lambda *a, _name=name, **k: package_checks.append(_name) or [])
     assert "plan.json: seen" not in lane.check(new_job("FIX-PKG-Clocks~2"), ctx, ws) and seen == []
-    assert "plan.json: seen" in lane.check(job, ctx, ws) and len(seen) == 1
+    assert {"package_scan", "addition_problems"} <= set(package_checks)
+    # and the repair of a design runs none of the package's checks
+    package_checks.clear()
+    assert "plan.json: seen" in lane.check(job, ctx, ws) and len(seen) == 1 and package_checks == []
 
 
 def test_the_red_team_fix_on_the_board_builds_its_supplier_additions(tmp_path, monkeypatch):
