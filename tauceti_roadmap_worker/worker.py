@@ -25,7 +25,7 @@ import json
 from pathlib import Path
 
 from . import board, claims
-from .agents import release_memory
+from .agents import keep_change_note, last_run_change, release_memory
 from .board import Job
 from .config import AGENTS, STAGE_ORDER
 from .gh import GHError, GHHalt, GHRateLimited
@@ -110,12 +110,15 @@ def prune_job_dirs(ctx: Context, log=print, keep: tuple[str, ...] = (), clock=ti
     (`workers/<id>/jobs/<JOB>/`: briefs, agent logs, scratch) that nothing has written to for
     `[worker] keep_job_days` days (0: none is removed). A folder's age is that of its newest
     modification, its own or that of an entry directly inside it. Kept whatever their age: the
-    folders of the jobs in `keep` (the job the round is about to run), and of every job whose
+    folders of the jobs in `keep` (the job the round is about to run), of every job whose
     submission stopped part-way (`pending-push.json`: the next attempt finishes it from the run
-    and the records kept in its folder). Only directories directly under this worker's `jobs/`
-    are removed; a symbolic link there is neither followed nor removed. Best effort: a folder
-    that cannot be read or removed stays, the log gets one line for the pass, and nothing is
-    raised. Returns the names of the folders removed."""
+    and the records kept in its folder). A folder whose last run's session changed model
+    (`agents.last_run_change`) is emptied down to a note of that change
+    (`agents.keep_change_note`) and stays: its log is what tells the job's next round to keep
+    nothing of the run, and the note says it in the log's place. Only directories directly under
+    this worker's `jobs/` are removed; a symbolic link there is neither followed nor removed.
+    Best effort: a folder that cannot be read or removed stays, the log gets one line for the
+    pass, and nothing is raised. Returns the names of the folders removed."""
     wdir = getattr(ctx, "wdir", None)
     days = ctx.cfg.worker.keep_job_days
     if not wdir or days <= 0 or ctx.dry_run:
@@ -133,7 +136,7 @@ def prune_job_dirs(ctx: Context, log=print, keep: tuple[str, ...] = (), clock=ti
         return []
     kept = {claims.ref_safe(str(job_id)) for job_id in (*keep, *pending) if job_id}
     cutoff = clock() - days * 86400
-    removed, left = [], []
+    removed, noted, left = [], [], []
     try:
         with os.scandir(Path(wdir) / "jobs") as found:
             entries = sorted(found, key=lambda e: e.name)
@@ -153,6 +156,11 @@ def prune_job_dirs(ctx: Context, log=print, keep: tuple[str, ...] = (), clock=ti
                               *(e.stat(follow_symlinks=False).st_mtime for e in inside)])
             if newest >= cutoff:
                 continue
+            change = last_run_change(Path(entry.path))
+            if change:
+                if keep_change_note(Path(entry.path), change):
+                    noted.append(entry.name)
+                continue
             shutil.rmtree(entry.path)
         except OSError as exc:
             left.append(f"{entry.name}: {exc}")
@@ -161,6 +169,9 @@ def prune_job_dirs(ctx: Context, log=print, keep: tuple[str, ...] = (), clock=ti
     if removed:
         log(f"pruned {len(removed)} job folder(s) not written to for {days} days: {', '.join(removed[:5])}"
             + (f" and {len(removed) - 5} more" if len(removed) > 5 else ""))
+    if noted:
+        log(f"{len(noted)} job folder(s) whose last run changed model keep only the note of it: {', '.join(noted[:5])}"
+            + (f" and {len(noted) - 5} more" if len(noted) > 5 else ""))
     if left:
         log(f"{len(left)} job folder(s) could not be pruned and stay ({left[0]})")
     return removed

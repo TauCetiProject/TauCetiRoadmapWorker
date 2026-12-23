@@ -20,6 +20,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -62,6 +63,7 @@ from .base import (
     sibling_readmes,
     submission_started,
     worktree_sign_problems,
+    worktree_text,
 )
 from .errata import pr_state
 from .fix import worktree_elaboration_problems
@@ -89,22 +91,30 @@ def reviews_document(events: list[replies.Event]) -> str:
 
 # --- answering reviews on a pull request branch: the gate lane's steps, shared with the review lane's repair ---
 
-def answer_values(ctx: Context, ws: Workspace, name: str, folder: str, reviews: Path, report: Path | None = None) -> dict:
+# The gate round's own paragraph (`BOARD_EDITS` of `answer_values`) on a remark that a review of a change left for
+# a separate pull request (`prreview.UNTOUCHED`, whose title it names). A review's own repair writes that
+# placeholder itself, and says this by the review's mode (`prreview.remarks_brief`).
+UNTOUCHED_REMARKS = ("A remark of an AI review whose title begins `Untouched text:` is about text the pull request did "
+                     "not change, for a separate pull request: leave that text as it is, and write no H section for it.")
+
+
+def answer_values(ctx: Context, ws: Workspace, name: str, folder: str, reviews: Path, report: Path | None = None,
+                  gate_args: tuple[str, ...] = ()) -> dict:
     """The `gate` brief's own values: answer the reviews quoted in `reviews` on the pull request checked
     out in `ws.workdir` (`ws.extra` `pr` and `head`), in the roadmap folder `folder` (relative to the
     active directory) of the roadmap `name`; with `report`, the report is written there rather than to
-    the job's report on the board."""
+    the job's report on the board. `gate_args`: further options of the gate command the agent is given."""
     cfg, path = ctx.cfg, f"{ctx.cfg.roadmap.active_dir}/{folder}"
     build = (cfg.gates.build.format(module=gates.build_targets(ws.workdir, cfg.roadmap.active_dir, folder))
              if cfg.gates.build else "(no build configured)")
     values = {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "REVIEWS": str(reviews), "FOLDER": path,
               "FILES": f"{path}/README.md` and `{path}/Suggested.lean", "BUILD": build,
               "GATE": ctx.cli("gate", str(ws.workdir), name, *(("--folder", folder) if folder != name else ()),
-                              "--base", pr_base(ctx, ws),
+                              "--base", pr_base(ctx, ws), *gate_args,
                               *gate_mode_args(cfg, ws.extra.get("pr_mode") or gap_mode(cfg))),
               "COMMIT": (f"If you changed anything: `git add {path} && git commit -m \"{name}: review repairs "
                          "(<your summary, at most 15 words>)\"`. Do not push."),
-              "BOARD_EDITS": ""}
+              "BOARD_EDITS": UNTOUCHED_REMARKS}
     return {**values, "REPORT": str(report)} if report is not None else values
 
 
@@ -133,6 +143,113 @@ def gate_problems(ctx: Context, ws: Workspace, name: str, folder: str,
         opts = dataclasses.replace(opts, folder=folder)
     result = gates.run_gate(ws.workdir, name, opts, base=base or fetch_pr_base(ctx, ws), build_cmd=ctx.cfg.gates.build)
     return scan_problems(result) + worktree_elaboration_problems(ctx, ws, folder), result
+
+
+CHANGE_WORDS = {"A": "added", "D": "removed"}        # `git diff --name-status` in the words of `intake.review_folders`
+
+
+def other_roadmap_folders(cfg, workdir: Path, head: str, own: str, base: str) -> list[str] | None:
+    """The other roadmap folders, by their full paths, that the pull request adds or edits at `head`, the
+    commit a round took: the folders the intake reviews (`intake.review_folders`, read here from the changes
+    of `head` since its merge base with `base` and from the folders holding a README.md at that merge base),
+    without the round's own folder `own` (its full path). None when git cannot say."""
+    from ..intake import review_folders  # here: the intake imports the lanes
+    active = cfg.roadmap.active_dir.strip("/")
+    try:
+        since = gitops.git(workdir, "merge-base", base, head).strip()
+        listed = gitops.names(workdir, "diff", "--name-status", "--no-renames", since, head, "--")
+        tree = gitops.names(workdir, "ls-tree", "-r", "--name-only", since, "--", active)
+    except (gitops.GitError, OSError, subprocess.SubprocessError):
+        return None
+    files = [{"path": path, "change": CHANGE_WORDS.get(status[:1], "modified")}
+             for status, path in zip(listed[0::2], listed[1::2], strict=False)]
+    on_base = {path[len(active) + 1:-len("/README.md")] for path in tree
+               if path.startswith(active + "/") and path.endswith("/README.md")}
+    found = review_folders({"files": files}, active, cfg.roadmap.completed_dir, on_base,
+                           set(cfg.prreview.parent_roadmaps))
+    return [f"{active}/{folder}" for folder in found if f"{active}/{folder}" != own]
+
+
+def other_folder_patterns(own: str, folders: list[str], active: str) -> list[str]:
+    """What a pull request holds beside the roadmap folder `own` of a round, as patterns of paths
+    (`GateOptions.outside_folder_allow`), `own` and `folders` being full paths under the roadmap directory
+    `active`: everything below each of its other roadmap folders `folders` (of one that `own` lies in, its own
+    files alone), and the index files of the families above `own` and above those folders (the files directly
+    in a folder between the roadmap directory and a roadmap), as the review lane's repair takes them."""
+    own, active = own.strip("/"), active.strip("/")
+    patterns = [rf"^{re.escape(f)}/[^/]+$" if own.startswith(f + "/") else rf"^{re.escape(f)}/"
+                for f in (g.strip("/") for g in folders)]
+    for folder in (own, *folders):
+        folder = folder.strip("/")
+        if not folder.startswith(active + "/"):
+            continue
+        parts = folder[len(active) + 1:].split("/")
+        above = (f"{active}/{'/'.join(parts[:k])}" for k in range(1, len(parts)))
+        patterns += [rf"^{re.escape(family)}/[^/]+$" for family in above if family != own]
+    return list(dict.fromkeys(patterns))
+
+
+def carried_patterns(cfg, workdir: Path, head: str, own: str, base: str) -> list[str]:
+    """`other_folder_patterns` for the pull request checked out in `workdir` as it stood at `head`, the commit
+    a round took, against `base`. Empty without that commit or when git cannot say: every such path then stays
+    a change outside the folder, as before."""
+    folders = other_roadmap_folders(cfg, workdir, head, own, base) if head else None
+    return [] if folders is None else other_folder_patterns(own, folders, cfg.roadmap.active_dir)
+
+
+class RoundUnread(Exception):
+    """What a round changed since the commit it took cannot be read; the text says why, as a problem of its check."""
+
+
+STRAY_NOTE = "changed by this round: what the pull request holds outside this roadmap's folder is not the round's to change"
+
+
+def round_changed(workdir: Path, head: str, own: str, carried: list[str]) -> list[str]:
+    """The paths the round itself changed, since the commit `head` it took, in what the pull request holds
+    beside its own roadmap folder `own` (`carried`: the patterns of `carried_patterns`; none, and nothing is
+    read). RoundUnread when git cannot list them, or when the commits since `head` are not the round's own on
+    top of it (one of them a merge, or `head` no longer below the checkout): the difference of the two trees
+    would then hold another branch's changes, or the pull request's own, as the round's."""
+    if not carried:
+        return []
+    try:
+        behind = gitops.git(workdir, "rev-list", "--count", f"HEAD..{head}").strip()
+        merges = gitops.git(workdir, "rev-list", "--count", "--merges", f"{head}..HEAD").strip()
+        changed = gitops.names(workdir, "diff", "--name-only", "--no-renames", head, "HEAD", "--")
+    except (gitops.GitError, OSError, subprocess.SubprocessError) as exc:
+        raise RoundUnread("what this round changed could not be listed, and the pull request holds other roadmap "
+                          "folders that the round may not change") from exc
+    if behind != "0" or merges != "0":
+        raise RoundUnread("this round merged a branch into the pull request's or rewrote its commits, so what it "
+                          "changed in the pull request's other roadmap folders cannot be read: a round adds its "
+                          "own commits on top of the commit it began from")
+    prefix = own.strip("/") + "/"
+    return [p for p in changed if not p.startswith(prefix) and any(re.search(pattern, p) for pattern in carried)]
+
+
+def round_strays(workdir: Path, head: str, own: str, carried: list[str]) -> list[str]:
+    """`round_changed` as the problems of a round's check: what the pull request holds beside the round's
+    folder is the pull request's, allowed as it stood at `head`, and not the round's to change (a request about
+    it is left to the pull request's author). A round whose changes cannot be read is refused: a change there
+    could not be ruled out."""
+    try:
+        strays = round_changed(workdir, head, own, carried)
+    except RoundUnread as exc:
+        return [f"outside-folder: {exc}"]
+    if not strays:
+        return []
+    return [f"outside-folder={len(strays)}: this round changed "
+            + "; ".join(gitops.printable_name(p) for p in strays[:3])
+            + ": what the pull request holds outside this roadmap's folder is not this round's to change (restore "
+              "it as it stood when the round began, and leave a request about it to the pull request's author)"]
+
+
+def round_stray_hits(workdir: Path, head: str, own: str, carried: list[str]) -> list[str]:
+    """`round_changed` as hits of the gate's outside-folder check, one for each path (the gate command's form)."""
+    try:
+        return [f"{gitops.printable_name(p)} [{STRAY_NOTE}]" for p in round_changed(workdir, head, own, carried)]
+    except RoundUnread as exc:
+        return [str(exc)]
 
 
 def approvers(ctx: Context, repo: str, pr) -> list[str]:
@@ -349,12 +466,14 @@ class GateLane(Lane):
         ws.workdir = wt
         base_ref = mine.get("base") or ctx.cfg.project.branch
         folder = roadmap_folder_for(ctx, wt, job.name, base_ref)
-        if not (wt / ctx.cfg.roadmap.active_dir / folder / "README.md").is_file():
+        if gates.tree_kind(wt, wt / ctx.cfg.roadmap.active_dir / folder / "README.md") != "file":
             # Nothing for the agent to repair and nothing the gate can pass (2026-11-10: a round for a
             # pull request that revises a completed roadmap in place ran its agent for 17 minutes, then
-            # failed on missing files).
-            raise LaneError(f"#{pr}: no `{ctx.cfg.roadmap.active_dir}/{folder}/README.md` at its head: "
-                            "this round cannot answer its review")
+            # failed on missing files). A README that is a link, or below one, is no README: the gate
+            # does not read it either.
+            raise LaneError(f"#{pr}: no `{ctx.cfg.roadmap.active_dir}/{folder}/README.md` at its head as a regular "
+                            "file (missing, a symbolic link or below one, or not a regular file): this round cannot "
+                            "answer its review")
         ws.extra.update(prs=prs, siblings=sibling_checkouts(ctx, prs, skip=job.name), pr=pr, branch=mine["branch"],
                         head=head, owner=mine["owner"], answerers=sorted(authors), base_ref=base_ref, folder=folder,
                         head_repo=mine.get("head_repo") or "", readme=wt / ctx.cfg.roadmap.active_dir / folder / "README.md")
@@ -368,7 +487,10 @@ class GateLane(Lane):
         return ws.extra.get("pr_mode") or gap_mode(ctx.cfg)
 
     def values(self, job: Job, ctx: Context, ws: Workspace) -> dict:
-        return answer_values(ctx, ws, job.name, ws.extra.get("folder") or job.name, ws.scratch / "reviews.md")
+        # (the agent's gate command reads the pull request's other folders as the round's check does)
+        head = ws.extra.get("head") or ""
+        return answer_values(ctx, ws, job.name, ws.extra.get("folder") or job.name, ws.scratch / "reviews.md",
+                             gate_args=("--round-head", head) if head else ())
 
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         problems = super().check(job, ctx, ws) + answer_problems(ws, ws.report) + self.settling(ws)
@@ -378,16 +500,25 @@ class GateLane(Lane):
         if job.name not in load_order(order_path(ctx.cfg, ws.board, ws.content)):
             # An adopted author's new roadmap was never placed by the port lane: place it after its last
             # supplier now (in the board checkout, so the submission carries the change).
-            texts = [(folder / f).read_text(encoding="utf-8") if (folder / f).is_file() else "" for f in ("README.md", "Suggested.lean")]
+            texts = [worktree_text(ws, folder / f, errors="strict") or "" for f in ("README.md", "Suggested.lean")]
             ws.extra["order_notes"] = ensure_in_order_logged(ctx, ws, job.name, *texts)
         order = load_order(order_path(ctx.cfg, ws.board, ws.content))
         opts = gates.GateOptions.from_config(ctx.cfg, order=order or None, dropped=dropped_names(ctx.cfg),
                                              siblings=sibling_readmes(ctx.state, ctx.cfg.roadmap.active_dir, ws.extra["prs"]),
                                              merged=merged_for(ctx, ws), **open_cycle_inputs(ctx, ws))
         opts.supplier_gaps = self.gap_mode(job, ctx, ws)
-        found, ws.extra["gate"] = gate_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name, opts)
-        return found + worktree_sign_problems(ctx, ws, job.name, ws.extra.get("folder") or job.name,
-                                              ws.extra.get("head", ""))
+        nested, head = ws.extra.get("folder") or job.name, ws.extra.get("head") or ""
+        own, base = f"{ctx.cfg.roadmap.active_dir.strip('/')}/{nested.strip('/')}", fetch_pr_base(ctx, ws)
+        # Under "add" another roadmap's folder is held to the additive rule (`gates.supplier_additions`). Otherwise
+        # what the pull request held in its other roadmap folders when the round began is not the round's doing
+        # and no change outside its folder (as the review lane's repair takes it): a pull request that also
+        # revised a roadmap on main failed every round here, whatever its agent did. What the round itself
+        # changes there is a problem, listed with the gate's (a repair pass is given while their number falls).
+        carried = [] if opts.supplier_gaps == "add" else carried_patterns(ctx.cfg, ws.workdir, head, own, base)
+        strays = round_strays(ws.workdir, head, own, carried)
+        opts.outside_folder_allow.extend(carried)
+        found, ws.extra["gate"] = gate_problems(ctx, ws, job.name, nested, opts, base=base)
+        return strays + found + worktree_sign_problems(ctx, ws, job.name, nested, head)
 
     def settling(self, ws: Workspace) -> list[str]:
         """`replies.settling_problems` for the round's report, against the reviews and comments its agent

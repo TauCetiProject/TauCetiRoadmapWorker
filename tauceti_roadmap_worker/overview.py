@@ -1,13 +1,15 @@
 """The opening overview of a roadmap README, written at scale with the AI acceptance kept.
 
-The README-shape brief opens a roadmap with an overview a mathematician can read cold: what the
-roadmap builds, its headline theorems in ordinary language with their real hypotheses, the few
-neighbours in Tau Ceti that place it, and a short guide to the layers. Older roadmaps open with a
-list of topics or of carriers. `tauceti-roadmap overview` has an agent (`prompts/overview.md`)
-rewrite ONLY the opening of each README of a pull request: everything between the `# Roadmap:` title
-and the first `##` heading. In the same pass the sections are put in the new order (`layout.reorder`),
-the direction words that the move made wrong inside the sections that moved are corrected, those a
-small tested list of patterns settles mechanically (`fix_directions`) and those the agent proposes
+The README-shape brief opens a roadmap with an overview a mathematician can read cold: for a
+roadmap written for a result it does not itself state, first that end goal and the roadmaps
+between; what the roadmap builds, its headline theorems in ordinary language with their real
+hypotheses, the few neighbours in Tau Ceti that place it, and a short guide to the layers. Older
+roadmaps open with a list of topics or of carriers. `tauceti-roadmap overview` has an agent
+(`prompts/overview.md`) rewrite ONLY the opening of each README of a pull request: everything
+between the `# Roadmap:` title and the first `##` heading. In the same pass the sections are put in
+the new order (`layout.reorder`), the direction words that the move made wrong inside the sections
+that moved are corrected, those a small tested list of patterns settles mechanically
+(`fix_directions`) and those the agent proposes
 when they are only such swaps (`apply_proposals`), and the agent may fold a short `## How to read the
 build` into the overview.
 
@@ -257,6 +259,9 @@ def propose(ctx, workdir: Path, folder: str, path: str, readme: str, lean: str, 
             settings_dir=ctx.wdir / "settings"), launch)
         if getattr(result, "limited", False):
             out.why = "the agent is at its usage limit"
+            return out
+        if getattr(result, "model_changed", ""):     # written by another model than the one asked for: not used
+            out.why = "the agent's session changed model"
             return out
         opening = (workdir / OUT_NAME).read_text(encoding="utf-8") if (workdir / OUT_NAME).is_file() else ""
         try:

@@ -1,11 +1,11 @@
-"""`targets file-many`: a list of targets filed once each, with GitHub faked."""
+"""`targets file-many`: a list of targets filed once each; and the measure `targets file` shares with it. GitHub faked."""
 
 import json
 
-from tauceti_roadmap_worker import targets
+from tauceti_roadmap_worker import cli, targets
 from tauceti_roadmap_worker.board import new_job
 
-from .fakes import FakeBoard, bot_context
+from .fakes import FakeBoard, bot_context, example_config
 
 
 class GH:
@@ -64,3 +64,50 @@ def test_a_body_over_the_limit_is_reported_and_not_filed():
         out = targets.file_many(ctx, entries, yes=yes)
         assert out[0].startswith("TooLong: the issue body would be ") and out[0].endswith("; skipped")
     assert out[1] == "Fits: filed #41 '[Target] Fits'" and len(gh.writes) == 1
+    # A body GitHub would take, but that leaves no room for the record `board sync` adds, is not filed either.
+    near = [{"name": "Near", "statement": "s" * (targets.BODY_LIMIT - 800), "why": "w"}]
+    assert targets.file_many(ctx, near, yes=True)[0].endswith("it can take in with the target's record; shorten it or "
+                                                             "split the target; skipped") and len(gh.writes) == 1
+
+
+def cli_filing(monkeypatch, gh):
+    """`targets file` as the command line runs it, with GitHub faked by `gh` and anyone a filer."""
+    cfg = example_config()
+    cfg.board.target_filers = []
+    monkeypatch.setattr(cli, "_load", lambda args: cfg)
+    monkeypatch.setattr(cli, "_bot_context", lambda args, c, dry: bot_context(cfg=c, gh=gh, board=FakeBoard(jobs=[])))
+    monkeypatch.setattr(cli, "GH", lambda **kwargs: gh)
+    monkeypatch.setattr(cli, "_board", lambda c, g: FakeBoard(jobs=[]))
+    return cfg
+
+
+def test_targets_file_refuses_a_form_over_the_bound_as_file_many_does(monkeypatch, capsys):
+    class Filing(GH):
+        def write(self, method, path, payload=None):
+            return {**super().write(method, path, payload), "html_url": "https://github.com/example/board/issues/41"}
+    gh = Filing()
+    cfg = cli_filing(monkeypatch, gh)
+    # The bound: 64,534 characters of issue body as `board sync` writes it (with the record, 65,536).
+    room = 64_534 - len(targets.issue_payload(cfg, {"statement": "", "why": "w", "name": "Edge"})["body"])
+    over = {"name": "Edge", "statement": "s" * (room + 1), "why": "w"}
+    argv = ["targets", "file", "--name", "Edge", "--why", "w", "--statement"]
+    assert cli.main(argv + [over["statement"]]) == 0
+    refused = targets.file_many(bot_context(cfg=cfg, gh=GH(), board=FakeBoard(jobs=[])), [over])
+    assert capsys.readouterr().out == refused[0] + "\n" and gh.writes == []
+    assert refused[0].endswith("over the 64536 it can take in with the target's record; shorten it or split the target; "
+                               "skipped")
+    assert cli.main(argv + ["s" * room]) == 0
+    assert capsys.readouterr().out == "https://github.com/example/board/issues/41\n"
+    [payload] = gh.writes
+    assert len(payload["body"]) == 64_534 and payload["labels"] == ["roadmap-job", "kind:target"]
+
+
+def test_file_many_measures_the_body_with_its_comment_marks_written_out():
+    gh = GH()
+    ctx = bot_context(gh=gh, board=FakeBoard(jobs=[]))
+    arrows = [{"name": "Arrows", "statement": "-->" * 13_334, "why": "w"}]        # 40,002 characters, 80,004 written out
+    assert len(targets.issue_payload(ctx.cfg, arrows[0])["body"]) < 64_534
+    for yes in (False, True):
+        [line] = targets.file_many(ctx, arrows, yes=yes)
+        assert int(line.split("would be ", 1)[1].split(" ", 1)[0]) > 80_000 and line.endswith("; skipped")
+    assert gh.writes == []

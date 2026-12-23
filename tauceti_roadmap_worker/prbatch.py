@@ -492,6 +492,63 @@ def tree_entries(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> di
     return out
 
 
+def folder_entries(gh, repo: str, folders, batch: int) -> dict[tuple[str, str], dict[str, object]]:
+    """(revision, folder) -> {name: mode} of each folder of `folders` that GitHub listed at that revision (a
+    commit, or a branch name: its head as GitHub has it now), read with `object(expression: "<rev>:<folder>")
+    { ... on Tree { entries { name mode } } }`, four times `batch` folders per GraphQL query. A folder GitHub
+    did not list (no such folder or revision, a failed query) is left out: nothing is known of it."""
+    found: dict[tuple[str, str], dict[str, object]] = {}
+    if not folders or not hasattr(gh, "graphql"):
+        return found
+    owner, name = repo.split("/", 1)
+    for chunk in chunks(sorted(set(folders)), max(batch, 1) * 4):
+        fields = " ".join(f"m{i}: object(expression: {json.dumps(f'{rev}:{folder}')}) "
+                          "{ ... on Tree { entries { name mode } } }" for i, (rev, folder) in enumerate(chunk))
+        try:
+            data = gh.graphql(f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) "
+                              f"{{ {fields} }} }}", owner=owner, name=name)
+        except GHError:
+            continue
+        nodes = (data or {}).get("repository") or {}
+        for i, pair in enumerate(chunk):
+            entries = (nodes.get(f"m{i}") or {}).get("entries") if isinstance(nodes.get(f"m{i}"), dict) else None
+            if isinstance(entries, list):
+                found[pair] = {str(e.get("name")): e.get("mode") for e in entries if isinstance(e, dict)}
+    return found
+
+
+def entry_modes(gh, repo: str, wanted: list[tuple[str, str]], batch: int,
+                found: dict | None = None) -> dict[tuple[str, str], str]:
+    """The git mode of each file of `wanted` ((revision, path) pairs) at that revision, as git writes it
+    (`100644`, `100755`, `120000` for a link, `160000` for a submodule), from its folder's entries
+    (`folder_entries`, or `found` when they were read already). A pair whose folder, or whose entry, GitHub
+    did not give is left out."""
+    if found is None:
+        found = folder_entries(gh, repo, {(rev, path.rpartition("/")[0]) for rev, path in wanted}, batch)
+    out: dict[tuple[str, str], str] = {}
+    for rev, path in wanted:
+        folder, _sep, leaf = path.rpartition("/")
+        mode = found.get((rev, folder), {}).get(leaf)
+        if isinstance(mode, int) and not isinstance(mode, bool):
+            out[(rev, path)] = f"{mode:06o}"
+    return out
+
+
+def absent_entries(gh, repo: str, wanted: list[tuple[str, str]], batch: int,
+                   found: dict | None = None) -> set[tuple[str, str]]:
+    """The pairs of `wanted` ((revision, path)) whose folder GitHub listed at that revision with no entry of
+    that name: positive evidence that the revision has no such file. A pair whose folder GitHub did not list
+    is not among them (`folder_entries`: nothing is known of it)."""
+    if found is None:
+        found = folder_entries(gh, repo, {(rev, path.rpartition("/")[0]) for rev, path in wanted}, batch)
+    out = set()
+    for rev, path in wanted:
+        folder, _sep, leaf = path.rpartition("/")
+        if (rev, folder) in found and leaf not in found[(rev, folder)]:
+            out.add((rev, path))
+    return out
+
+
 def blob_texts(gh, repo: str, wanted: list[tuple[str, str]], batch: int) -> dict[tuple[str, str], str | None]:
     """The text of each file at each commit (`wanted`: (commit, path) pairs), four times `batch` pairs
     per GraphQL query (`object(expression:) { ... on Blob { text isTruncated } }`); a text GraphQL cut

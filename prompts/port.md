@@ -40,7 +40,8 @@ First check that `git status --short` is empty and that `git rev-parse --short=7
 The source package, read-only: `__PACKAGE__/` (`README.md`, `Suggested.lean`, `metadata.toml`,
 `sources.toml`, the accepted review `review.json` and the reports under `reports/`; keep the review's
 decisions and apply its non-blocking remarks: the small corrections, and the format notes where they
-make the text clearer). The target folder is
+make the text clearer). The filed text, the specification of this roadmap (the section on the filed
+text below), read-only: __FILED__. The target folder is
 `__ACTIVE_DIR__/__ROADMAP__/{README.md,Suggested.lean,metadata.toml}`. Do not edit the top-level
 README's roadmap list (it is regenerated after merge) or anything outside the folder.
 
@@ -52,7 +53,8 @@ open roadmap pull requests at their heads, read-only: __SIBLINGS__.
 - **README.md** keeps the full detail of the package (every target with exact hypotheses and a
   locator, every definition with its API and the Checks the package gives it, worked examples,
   exact supplier contracts) in the shape below: the opening overview first (beginning
-  `**Summary.**`: what the roadmap builds, its headline theorems with their hypotheses, its two to
+  `**Summary.**`: for a supplier roadmap, its end goal and the chain to it in the first two
+  sentences; what the roadmap builds, its headline theorems with their hypotheses, its two to
   five nearest neighbours, a guide to the layers), then conventions and layers, with scope and
   ownership and the supplier contracts at the end before the references. A package README in the
   old order is brought into this order as a pure reordering (each section moved whole), and its
@@ -78,7 +80,8 @@ open roadmap pull requests at their heads, read-only: __SIBLINGS__.
 - **metadata.toml** follows the folders on main (compare one), with `core = true` only as "Core
   roadmaps" below says.
 - Read the whole README once more as an upstream reviewer would, and fix anything a mathematician
-  would flag as wrong, vacuous or unsourced; report each such fix.
+  would flag as wrong, vacuous or unsourced (a filed statement stays as filed, with the doubt in your
+  report: the section on the filed text); report each such fix.
 
 ## Checks, then commit
 
@@ -98,10 +101,15 @@ Then commit everything on `__BRANCH__` with the message `__ROADMAP__: roadmap (R
 
 Write `__REPORT__` with: the branch and the head commit; the exact build outcome line and the
 warning count; the gate summary line; a section `## Draft pull request body` whose first paragraph
-describes, in the style of the existing roadmap pull requests, what the roadmap builds and why (the
-worker adds the folder line, the dependencies, the merge order and the validation paragraph); the
+describes, in the style of the existing roadmap pull requests, what the roadmap builds and why, the
+why of a supplier roadmap opening with its end goal and the chain to it as the README's
+`**Summary.**` gives them (the worker adds the folder line, the dependencies, the merge order and
+the validation paragraph); the
 roadmaps this one depends on that are still pull requests (by name); what moved from the Lean to the
-README; the supplier replacements and duplication removals; and anything unresolved.
+README; the supplier replacements and duplication removals; anything unresolved; and the sections the
+section on the filed text asks for.
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/readme-shape.md -->
 

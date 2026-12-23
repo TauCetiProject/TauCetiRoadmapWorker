@@ -99,10 +99,14 @@ def render(lane: str, values: dict[str, str], root: Path | None = None, mode: st
 QUOTE_LIMIT = 20000     # characters of an untrusted text a brief or a scratch document quotes
 
 
-def quote_untrusted(text: str, limit: int = QUOTE_LIMIT) -> str:
-    """Untrusted text for a fenced ```text block: it cannot close the fence, and it is bounded."""
+def quote_untrusted(text: str, limit: int | None = QUOTE_LIMIT, whole: str = "") -> str:
+    """Untrusted text for a fenced ```text block: it cannot close the fence, and it is bounded (`limit`
+    characters; None: whole). A text cut short says so; `whole` names where the whole of it is."""
     text = (text or "").replace("```", "ˋˋˋ").replace("~~~", "∼∼∼")
-    return text if len(text) <= limit else text[:limit] + "\n[... truncated]"
+    if limit is None or len(text) <= limit:
+        return text
+    return text[:limit] + (f"\n[... cut at {limit:,} characters: the whole text is in {whole}]" if whole
+                           else "\n[... truncated]")
 
 
 def bullet_list(items: list[str], empty: str = "none") -> str:

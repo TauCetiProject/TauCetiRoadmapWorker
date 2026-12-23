@@ -198,6 +198,28 @@ def test_the_port_says_what_the_package_went_through(tmp_path):
     assert "author-side red-team passes by different agents follow on this draft" in legacy
 
 
+def test_a_model_id_that_ends_in_a_version_is_named_with_it():
+    """A board that reviews on a model whose id ends in a version (`claude-opus-5-6`) had its ports say that
+    the package was reviewed by "6 and Astra": the name was the id's last part."""
+    import dataclasses
+
+    from tauceti_roadmap_worker.lanes.port import model_name, model_names
+
+    from .fakes import example_config
+    assert [model_name(m) for m in ("fable", "gpt-6-astra", "gpt-6.1-sol", "claude-opus-5-6", "claude-fable-5-2", "opus")] == [
+        "Fable", "Astra", "Sol", "Opus 5.6", "Fable 5.2", "Opus"]
+    assert model_name("5-6") == "5-6" and model_name("") == ""          # nothing to name it by: the id as it is
+    assert [model_name(m) for m in ("claude-opus-5-6[1m]", "claude-opus-4-5-20251101", "claude-3-5-sonnet-20241022")] == [
+        "Opus 5.6", "Opus 4.5", "Sonnet"]                               # a variant and a snapshot date are no version
+    cfg = example_config()
+    lanes = dict(cfg.agents.lanes)
+    lanes["review"] = dataclasses.replace(lanes["review"], claude_model="claude-opus-5-6")
+    passes = [dataclasses.replace(p, model="claude-opus-5-6") if p.agent == "claude" else p for p in cfg.redteam.passes]
+    cfg = dataclasses.replace(cfg, agents=dataclasses.replace(cfg.agents, lanes=lanes),
+                              redteam=dataclasses.replace(cfg.redteam, passes=passes))
+    assert model_names(cfg) == "Opus 5.6 and Astra"
+
+
 
 def test_a_package_acceptance_lists_no_finding():
     from tauceti_roadmap_worker.lanes.review import verdict_problems

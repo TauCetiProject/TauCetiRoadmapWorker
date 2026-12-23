@@ -29,7 +29,9 @@ has failed.
 
 - **Say what the subject is before what the roadmap contains.** One or two sentences on the question
   or the phenomenon ("A polynomial with distinct roots can still have repeated factors modulo a
-  prime."), then what the roadmap does about it.
+  prime."), then what the roadmap does about it. For a roadmap written for a result it does not
+  itself state (below), the result it serves is the subject the opening begins with: those sentences
+  name it.
 - **Full sentences, one idea each.** No sentence that strings together more than three items. Never a
   run of noun phrases joined by commas ("the closure and summand theorems, the dual correspondence,
   isolation, and the spherical classification with its consequences"): pick the two to four results
@@ -47,6 +49,17 @@ has failed.
   draft once as its reader: where it sounds like a list being read aloud, rewrite it as explanation.
 
 ## What the opening says, in this order
+
+When the README says the roadmap is written for a result it does not itself state (it is a base
+text, a framework, a general roadmap written for a family, a part below the top of a roadmap in
+several parts, or its downstream consumers and supplier statements name a theorem of another roadmap
+it serves), the first two sentences say what that end goal is, in one plain clause of mathematics
+with the name of the roadmap that states it, and through which roadmaps it is reached; several such
+goals are all named, the shortest chain first. The result it serves is the subject the opening
+begins with (the first rule of the voice above), and what the roadmap builds follows. Take the goal,
+the roadmap that states it and the roadmaps between from the README alone, and leave out what it
+does not give: where it names no such goal, name none, and never guess any of the three from a
+roadmap's name. Then:
 
 1. **What the roadmap builds**, in one or two sentences: its main objects. If every statement of the
    roadmap rests on a standing hypothesis (all rings unital, all manifolds second countable), say it

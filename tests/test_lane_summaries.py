@@ -89,6 +89,7 @@ def test_a_lane_without_a_summary_still_says_what_it_submitted(live, monkeypatch
     ctx = dataclasses.replace(ctx, gh=FakeGH(), transport=FakeTransport())
     job = new_job(f"TARGET-{NAME}", inputs={"form": {"statement": "s", "why": "w"}})
     job.number = 1
+    ctx.board.issue = lambda number: {"number": number, "body": ""}     # its issue is on the board (no form)
     lane = lane_for(job)
     seen = []
     monkeypatch.setattr(lane, "finish", lambda job, ctx, ws: "")

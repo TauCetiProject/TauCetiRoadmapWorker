@@ -5,14 +5,17 @@ is the job's: its deliverables are at the head, its outcome is one the job's suc
 and a merge-order change only places the roadmaps it carries."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import board, claims, intake
+from tauceti_roadmap_worker import board, boardpr, claims, intake
 from tauceti_roadmap_worker.board import encode_submission, new_job
+from tauceti_roadmap_worker.gh import GHError, not_found
 
 from .fakes import FakeClaims, bot_context, example_config, head_tree
 from .test_boardpr import GH, Board
+from .test_gh_transient import _client
 
 HEAD, BASE = "e" * 40, "b" * 40
 PKG = "packages/Foo"
@@ -48,7 +51,7 @@ class SubmissionGH(GH):
         from tauceti_roadmap_worker.gh import GHError
         found = self.at_base.get(path) if ref == BASE else self.head_files.get(path)
         if found is None:
-            raise GHError(f"{path}: 404")
+            raise GHError(f"{path}: HTTP 404")       # (GitHub's words: a missing file, as `gh.not_found` reads it)
         return found
 
 
@@ -220,3 +223,21 @@ def test_a_package_stage_plan_keeps_every_gap_its_targets_name():
         f"{path}: at the package stage only its top-level `gaps` list may change"]
     assert board.plan_change_problems(path, plan(["a", "b"], ["gap:a"]), plan(["b", "c"], ["gap:c"])) == [
         f"{path}: at the package stage only its top-level `gaps` list may change"]
+
+
+def test_the_fakes_missing_file_is_githubs_404_as_gh_not_found_reads_it(monkeypatch):
+    """`boardpr.web_filed` tells a file missing at the head from a failed read by `gh.not_found`: the fake's words
+    for a missing file and the answer `gh` gives for one lead to the same brief, and another failure to none, so
+    that neither a change of the fake nor one of `not_found` can pass unseen."""
+    cfg, job = example_config(), new_job("REV-PKG-Foo~2", inputs={"origin": "target:12"})
+    fake = SubmissionGH("PKG-Foo", {})
+    with pytest.raises(GHError) as missing:
+        fake.raw_file("example/board", f"{PKG}/filed.md", HEAD)
+    assert not_found(missing.value)
+    via_fake = boardpr.web_filed(SimpleNamespace(cfg=cfg, gh=fake), job, PKG, HEAD)
+    real, _ran = _client(monkeypatch, [(1, "", "gh: Not Found (HTTP 404)")])
+    via_gh = boardpr.web_filed(SimpleNamespace(cfg=cfg, gh=real), job, PKG, HEAD)
+    assert via_fake == via_gh and via_gh.startswith(f"https://github.com/{cfg.repositories.board_repo()}/issues/12 (")
+    failing, _ran = _client(monkeypatch, [(1, "", "gh: Bad Gateway (HTTP 502)")] * 3)
+    with pytest.raises(GHError):
+        boardpr.web_filed(SimpleNamespace(cfg=cfg, gh=failing), job, PKG, HEAD)

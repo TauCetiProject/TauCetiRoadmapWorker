@@ -9,6 +9,12 @@ a full review (not an incremental one), test that directly, once:
    theorem its target issue asks for, what its "Why Tau Ceti wants it" and downstream consumers name
    (the plan's `consumers`), the result of the research paper it cites as its goal. Say which you
    took and from where. When the README names none, that is the first remark: ask for it.
+   A supplier roadmap (the section on the README's shape says which roadmaps are) names its end goal
+   and the chain to it in the first two sentences of its `**Summary.**`. A Summary that does not is a
+   small correction that asks for the sentence the files support, never a finding by itself; an end
+   goal the files contradict is weighed as any other false sentence of the opening, by the section on
+   writing remarks. When the files name no end goal for a supplier roadmap, ask for it under
+   `## Questions for the author`, and propose none.
 2. **Clause by clause.** Write each statement out as its clauses: every object, hypothesis and
    quantifier. For each clause name what provides it: a target of this README by its id, a supplier's
    section or declaration (resolved as that supplier is now), or a pinned declaration. A clause with

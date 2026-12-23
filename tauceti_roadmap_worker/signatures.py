@@ -234,10 +234,13 @@ def executes_code(text: str) -> list[str]:
     return sorted({m.group(0).strip() for m in EXECUTES.finditer(COMMENT.sub("", text))})
 
 
-def elaborate(command: str, lean: Path, out_dir: Path, cwd: Path, timeout: int = TIMEOUT) -> Transcript:
+def elaborate(command: str, lean: Path, out_dir: Path, cwd: Path, timeout: int = TIMEOUT,
+              text: str | None = None) -> Transcript:
     """Elaborate a copy of `lean` with the checks appended (`command` holds `{file}`, split like a
-    command line and run without a shell), in `cwd`; never a file that runs code (`executes_code`)."""
-    text = lean.read_text(encoding="utf-8")
+    command line and run without a shell), in `cwd`; never a file that runs code (`executes_code`).
+    `text`: the file's text when the caller has read it (a file of a pull request's head, read without
+    following a link); `lean` is then not read."""
+    text = lean.read_text(encoding="utf-8") if text is None else text
     runs = executes_code(text)
     if runs:
         return Transcript([], [], "the file runs code at elaboration (" + ", ".join(f"`{r}`" for r in runs)

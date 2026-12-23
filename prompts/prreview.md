@@ -61,11 +61,20 @@ report, `Automatic checks set aside as false positives: …`, describing each in
 operator can fix the scanner. A real failure of a substance check becomes a finding in your own
 words, or a small correction when it misleads without touching a stated result; a real failure of
 a form check becomes a format note. The targeted build failing, a cycle or an upward supplier in
-the dependency check, or a blocking line of the section check, is always a finding when real; the
+the dependency check, or a blocking line of the section check, is always a finding when real, and
+the verdict then asks for changes; the
 section check failing to run is the worker's failure, never the author's and never a finding (the worker
 gives no verdict at a head where its own run of it failed; one that fails when you run it goes under
-`## Not verifiable`). Acceptance is blocked by findings only. To run
+`## Not verifiable`). Those three checks carry a name in that list: “the targeted build”, “the
+dependency check” and “the section check”. Naming one does not make its
+failure a false positive: only a failure you have checked to be one is set aside, by its name and
+your reason on that one line, and the line names no check that did not fail at this head. The
+worker refuses an acceptance at a head where one of them failed and the line does not name it, and
+any acceptance at a head whose README.md or Suggested.lean it could not read as a regular file
+(the list then says that no other check ran). Acceptance is blocked by findings only. To run
 the checks yourself: `__GATE__`.
+
+<!-- include when add: sections/supplier-gap-check.md -->
 
 Previous AI review of this roadmap folder, if any: __PREVIOUS__. The change since the head it read
 (data): __CHANGES__.
@@ -74,6 +83,10 @@ __MODE__
 
 Context, read-only: the roadmap repository at its main branch `__CONTENT__`; open roadmap pull
 requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned libraries: __LIBRARY__.
+
+The filed text, the specification this roadmap is held to (the section on the filed text below, and
+step 10), read-only: __FILED__. The reports of the board's rounds on this roadmap, read-only, when the
+filed text is not `none`: `__PACKAGE__/reports/`.
 
 ## The review, in this order
 
@@ -155,7 +168,7 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    `__ELABORATE__` (`sorry` the only warning). A key definition with an evident plausible wrong
    variant and no Check is at most a format note suggesting one; the README's shape (the order of its sections, its headings, whether a layer ends with Examples and Dependencies) and the number of Checks a definition has are never a finding (at most a
    format note), and a roadmap in the older order, scope and supplier contracts near the top, is
-   not raised at all.
+   not raised at all.__FINGERPRINT_STEP__
 7. **Headline theorems and padding.** List the roadmap's headline theorems from the README. Are the
    headline theorems that are statable at the pins stated in `Suggested.lean`, and is each one that
    is not statable named in its module docstring? A statable headline that is absent, or one forced
@@ -179,7 +192,15 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    text. Each is a small correction: quote the sentence, or name the change it leaves out, and give
    the text that would be right. The summary block that opens the description (`<!-- roadmap-summary -->`) is read
    with the prose, as a summary of what its headings name; the other generated blocks are outside
-   this step.
+   this step. When the pull request adds a supplier roadmap (the section on the README's shape says
+   which roadmaps are), the block's paragraph **Why Tau Ceti wants it.** opens with the end goal and
+   the chain to it as the README gives them, since the block is written from the README alone: a
+   block that does not name what the README gives is a small correction, which the repair answers
+   with a new block. Where the README gives no end goal, nothing is asked of the block: when the
+   filed text gives one, the one small correction asks the README's `**Summary.**` to say it (the
+   repair that adds it there writes the block anew from it); when neither gives one, the block names
+   none and that is no remark. An end goal the files contradict is weighed as the downstream-use
+   check weighs a false one in the README's opening.
 9. **Copyright, licences and scope** (the section of that name below). The wording against the
    sources, the arrangement against the table of contents of the source cited most, and reuse: each
    is a finding as that section says. Close with the line `Source independence:`, the line
@@ -188,6 +209,28 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
    refused, and any report without the third. What a human must decide (whether the subject is
    mainstream research mathematics, a licence) is not a finding: it goes under
    `## For the human reviewers`, and a report without that section is refused.
+10. **Fidelity to the filed text** (the section of that name below). Compare the roadmap with the
+   filed text, section by section: every filed statement is carried as filed, with its status and
+   its citations. Each departure is a finding: P1 when a filed headline statement is dropped or
+   replaced by another form of the result, or a status is made weaker than filed (a statement filed
+   as proved made conditional, conjectural or "asserted by" a source); P2 when any other filed
+   statement is dropped, weakened or strengthened, or a citation is re-pointed to another roadmap.
+   What the roadmap adds beyond the filed text is reviewed like the rest of it: an addition that is
+   untrue or unsourced is a remark by the rules below.
+   A departure is a finding although no stated result becomes false (rule 6 of the section on
+   writing remarks does not apply to it). A statement carried as a citation of its owner, or stated
+   precisely where the filed text is informal, is carried. A filed statement you find false is a
+   finding by the rules below, whatever the filed text says; a row `corrected: <finding id>`, in a repair's report or
+   repeated in the report of the package or the port (the reports of the earlier rounds are under
+   the package's `reports/`), is checked against that finding and is no departure. Name a place in the filed text as
+   the filed text, by its section and its board issue written as `board issue 12` (never `#12`,
+   which GitHub links to an issue of another repository), never by a file or a job id.
+   In an incremental re-review and in a review of a change, this step reads the passages the diff
+   adds or changes; a departure in untouched text is a remark as that mode says. A review that
+   step 0 stops writes no `Filed text:` line.
+   One of the bullets of `## Verified sound` is `Filed text: <n> sections compared (or: one
+   paragraph); departures: <the finding ids, or none>`; when the brief has no filed text, it is
+   `Filed text: none found.` and no remark is about fidelity to it.
 
 ## Deliverables
 
@@ -253,6 +296,8 @@ requests at their heads: __SIBLINGS__; the merge order `__ORDER__`; the pinned l
   60,000 characters; address the mathematics, not the person.
 
 <!-- include: sections/remarks.md -->
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/gaps-and-order.md -->
 

@@ -213,7 +213,10 @@ checkout, submits a PR to the board, and the intake advances the state.
     since the merge base, reviews every passage it adds or changes and every untouched one it
     affects, and lists a defect in other untouched text as a non-blocking `Untouched text:` remark for
     a separate pull request, which a repair leaves alone; acceptance and the label are a full
-    review's. On a pull request whose author is in `[roadmap] pool`, a review that asks for changes
+    review's. An incremental re-review of such a pull request keeps that rule: it gets the change
+    since the merge base beside the change since the previous head, and its repair leaves the
+    untouched text alone too.
+    On a pull request whose author is in `[roadmap] pool`, a review that asks for changes
     (never a rejection), by a pool operator with `[prreview] repair_pool` on (the default), goes on
     in the same job, after its comment and before its board submission: the gate lane's steps
     answer that comment on the same worktree (the gate brief, its checks, the push with the lease on
@@ -309,10 +312,17 @@ Agents fetch what they need themselves, within rules:
   member's reply counts as the author's, and the repair is pushed onto the PR's own branch in
   its head repository. Reviews and red-team passes run under any other operator.
 - What a README looks like (the owner's rule of 2026-11-18): it opens with an overview a
-  mathematician can read cold (what the roadmap builds, its two to four headline theorems with their
+  mathematician can read cold (for a supplier roadmap, first in two sentences the end goal it serves
+  and the roadmaps between; what the roadmap builds, its two to four headline theorems with their
   real hypotheses, the two to five neighbours that place it in Tau Ceti, a guide to the layers),
   then the conventions and the layers, then scope and ownership and the exact supplier contracts,
-  and the references last (`prompts/sections/readme-shape.md`). Checks are sanity checks for key
+  and the references last (`prompts/sections/readme-shape.md`). The briefs that write a README
+  (design, package, fix and gate; a review's own repair runs on the gate brief and so carries them
+  as a writer) also keep two rules of writing (`prompts/sections/readme-authoring.md`): no sweeping
+  claim about what the rest of the project lacks ("no roadmap states …"), and classical facts cited
+  to the classical literature, not to a recent or machine-written manuscript alone, without ever
+  parking a job for a text that rule alone asks for. The reviewing briefs, the port and the overview
+  pass do not carry them, so no review raises them against a README written before. Checks are sanity checks for key
   definitions and theorems, with no quota. Tools find every section by its heading, wherever it
   stands; roadmaps written in the older order are brought into this one by a pure reordering
   (`layout`), with their openings rewritten by a checked pass (`overview`), and neither changes the

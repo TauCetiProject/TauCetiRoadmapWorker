@@ -15,7 +15,7 @@ from ..board import Job
 from ..config import gap_mode
 from .base import (BUILD_WAIT, Context, Lane, Workspace, count, dropped_names, gate_order_file, load_order, merged_for,
                    open_cycle_inputs, readme_sign_problems, repair_order_file, scan_problems, sibling_readmes,
-                   unbuilt_reason)
+                   unbuilt_reason, worktree_read)
 from .lake import MIN_FREE_GB_BUILD, free_gb, pin_lock
 from .design import manifest_problems
 
@@ -52,7 +52,7 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
                                          **open_cycle_inputs(ctx, ws))
     result = gates.scan_folder(name, readme, lean, opts)
     if ctx.cfg.gates.require_section_check:
-        gates.record_section_check(result, package_section_check(ctx, ws, name, readme))
+        gates.record_section_check(result, package_section_check(ctx, ws, name, readme, opts.open_suppliers))
     problems = [f"missing {', '.join(missing)}"] if missing else []
     problems += scan_problems(result)
     if (pkg / "sources.toml").is_file():
@@ -62,14 +62,18 @@ def package_gate(ctx: Context, ws: Workspace, name: str, pkg: Path,
     return problems + gap_reference_problems(readme, pkg / "design" / "plan.json"), result
 
 
-def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str) -> sections.SectionCheck:
+def package_section_check(ctx: Context, ws: Workspace, name: str, readme: str,
+                          suppliers: dict[str, sections.Supplier] | None = None) -> sections.SectionCheck:
     """The content repository's section check of a package README, over the round's content checkout
-    (`sections.check_overlay`), once per README text in a round: a fix checks the package before its
-    agent and again after it."""
+    (`sections.check_overlay`), with the roadmaps open pull requests add (`suppliers`,
+    `GateOptions.open_suppliers`), once per README text and supplier READMEs (their blobs) in a round: a
+    fix checks the package before its agent and again after it."""
     done = ws.extra.setdefault("section_checks", {})
-    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest())
+    key = (name, hashlib.sha256(readme.encode("utf-8")).hexdigest(),
+           tuple(sorted((supplier, s.pr, s.blob) for supplier, s in (suppliers or {}).items())))
     if key not in done:
-        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir)
+        done[key] = sections.check_overlay(ws.content, name, readme, ctx.cfg.roadmap.active_dir, suppliers,
+                                           ctx.cfg.roadmap.completed_dir)
     return done[key]
 
 
@@ -141,7 +145,8 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
     packages hold Tau Ceti's sources without object files, and the build makes them, once per
     machine, for every worker. When the elaboration cannot run — no command configured by the
     operator is the one silent case — the problem says why, so it reaches the report and the repair
-    pass instead of being skipped. The way taken is a note:
+    pass instead of being skipped. A file below the lane's worktree that `worktree_read` does not read (a
+    symbolic link) is not elaborated: the problem is why, in its fixed words. The way taken is a note:
     `Elaborate Suggested.lean: lake env lean …` or `… targeted build … (built N Tau Ceti modules, M s)`."""
     cfg = ctx.cfg
     if not cfg.gates.elaborate:
@@ -153,11 +158,14 @@ def elaboration_problems(ctx: Context, ws: Workspace, lean: Path, where: Path | 
     else:
         where = where or ws.content
         try:
-            text = lean.read_text(encoding="utf-8", errors="replace")
+            text, refused = worktree_read(ws, lean)
         except OSError:
-            text = ""        # a missing file is the package scan's finding: no import to build for
+            text, refused = None, ""
+        text = text or ""    # a missing file is the package scan's finding: no import to build for
         modules = gates.tauceti_imports(text)
-        if modules and cfg.gates.build:
+        if refused:          # below the worktree and not read: Lean would read what a link points at
+            raw = [refused]
+        elif modules and cfg.gates.build:
             raw, how = targeted_build(ctx, ws, lean, where, name or lean.parent.name)
         else:
             command = cfg.gates.elaborate.format(file=str(lean.resolve()))

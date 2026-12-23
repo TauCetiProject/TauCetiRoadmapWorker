@@ -10,7 +10,21 @@ always, what the roadmap uses from each supplier, the new sections included). Wh
 of this brief speaks of declared supplier gaps or of an acceptance conditional on them, this section
 decides. The statements the design planned for suppliers: __GAPS__
 
-**Writing an addition** (the package, a fix, the repair of a review):
+**At the design stage** none of this is written yet: a design plans. Its `design/plan.json` names
+each such statement as a `gaps` entry (the list above) and as the prerequisite `gap:<slug>` of the
+targets that use it; its README lists the statement under its supplier in `## Exact supplier
+contracts` as a section the package adds (a statement planned in this roadmap stands in a section
+of its own), and may cite that section by the id it expects it to take in the supplier, or by its
+layer and a description (an expectation: the package gives the unit its id and makes every citation
+follow it). The package stage writes the unit. A design and the repair of a design write no addition
+and change no supplier. At this stage, and at no other, a planned addition is not a gap the roadmap
+leaves: from the package on, a statement of the list above that is not written (as a unit, or as a
+section of this roadmap) is a gap, whatever the text calls it; the one exception is a statement that
+turned out to be stated already, which is cited and whose entry leaves the plan (step 7 below). The
+review of a design reviews each planned addition as a statement (under Reviewing, below).
+
+**Writing an addition** (the package, the fix of a package or of a pull request, the repair of a
+pull-request review):
 
 1. First check that the supplier, another roadmap of the repository, Mathlib or Tau Ceti does not
    already state it (the open roadmaps' search, the pinned sources). If one does, cite that and add
@@ -175,18 +189,26 @@ decides. The statements the design planned for suppliers: __GAPS__
    and this roadmap cites that id: the worker's check refuses another (an id the supplier has already
    would be renumbered at the port, and with it every citation of the supplier's own section). Every
    `gaps` entry of the accepted plan has a record under its slug: an addition, or a section of this
-   roadmap (this roadmap's name as `supplier`, no unit file). The worker applies each unit to the
-   supplier as it is on main, at the end of its layer, under the id the unit carries when the check
-   accepts it there, else under the worker's id; at the port it does so before the port starts, and
-   makes this roadmap's citations follow an id that main has taken meanwhile. The port itself edits no
-   other roadmap's folder. An addition is the one change outside this roadmap's folder that a lane
-   writing it makes; where this brief says "nothing outside the folder", it means nothing else.
+   roadmap (this roadmap's name as `supplier`, no unit file). An entry whose statement turned out to be
+   stated already (step 1) has none: in a package on the board it is removed from the plan's `gaps`,
+   with the `gap:<slug>` prerequisites that name it, nothing else in the plan changes, and the report
+   names the entry and what states it. The worker applies each unit to the supplier as it is on main,
+   at the end of its layer, under the id the unit carries when the check accepts it there, else under
+   the worker's id; at the port it does so before the port starts, and makes this roadmap's citations
+   follow an id that main has taken meanwhile. The port itself edits no other roadmap's folder. An
+   addition is the one change outside this roadmap's folder that a lane writing it makes; where this
+   brief says "nothing outside the folder", it means nothing else.
 
 The worker's checks refuse any other change in a supplier's folder, naming the line changed or
-removed, and refuse a gap anywhere in the roadmap. A finding about a gap is repaired by writing the
-addition (or by stating the statement in this roadmap) and citing it: "not actionable in this
-package: it asks another roadmap for something", or "outside this folder", is no answer to a gap whose
-supplier is a roadmap of the repository.
+removed, and, from the package stage on, refuse a gap anywhere in the roadmap (the plan of a design
+is not refused for its planned additions). A finding about a gap is repaired by writing the addition
+(or by stating the statement in this roadmap) and citing it. The repair of a design adds or corrects
+the plan's `gaps` entry and the README's entry for it under `## Exact supplier contracts` instead.
+Where a finding asks a design for the unit itself, it answers `applied differently` when the entry
+had to be added or corrected, and `disputed`, with this rule as the reason, when the entry was right
+already; what the finding says of the entry itself is settled like any other finding, never by this
+rule. In every repair, "not actionable in this package: it asks another roadmap for something", or
+"outside this folder", is no answer to a gap whose supplier is a roadmap of the repository.
 
 **Reviewing** (a review, the review of a pull request, a red-team pass):
 
@@ -200,6 +222,41 @@ supplier is a roadmap of the repository.
   <layer>, and cite it; or state it in this roadmap if it is special to it". A gap the roadmap already
   had on main (the automatic checks list them as inherited) is one remark, listed once and not
   blocking, offering the same repair.
+- **In the review of a design, a planned addition is no finding.** That a `gaps` entry of the plan
+  is not written yet as a unit, and that the supplier on main does not have the planned section yet,
+  follow from the order of the stages: the design plans, the package writes. Neither is a gap, an
+  unowned prerequisite, supplier drift (a citation of a section that does not exist) or a missing
+  delivery, and "write the addition now" is no repair a design can make. In the downstream-use check
+  the planned addition is the provider of its clause, and an `UNRESOLVED:` line of the section check
+  for a planned section is no defect of the README. A `*Needs:*` line that names the planned section
+  by its layer and in words ("the section this roadmap adds at the end of that layer") cites it as
+  one with the expected id does: it is neither "written as if supplied" nor a dependency with no
+  citation. Where a finding of an earlier round asked the design for the unit, that request is
+  closed and not raised again, whatever the repair answered. What the same finding said of the entry
+  itself (that nothing plans the statement, that it is not general, that it belongs elsewhere, that
+  it is already stated) is checked now, by the points below, like any other earlier finding. Review
+  each entry as the statement it plans:
+  - An entry whose supplier is another roadmap: it is general (the hypotheses a text on the
+    supplier's subject would use, not this roadmap's special case); that roadmap is on main under
+    `__ACTIVE_DIR__/`; the statement belongs to it and to the layer the entry's `section` names, a
+    layer the supplier on main has; no roadmap, Mathlib or Tau Ceti states it already (when one
+    does, the finding is "cite that, and drop the entry and the `gap:<slug>` prerequisites that name
+    it"); and the README lists it under that supplier as a section the package adds (a list entry
+    that is missing, or an expected id that the supplier already uses, is a small correction).
+  - An entry whose supplier is this roadmap (the statement's owner is a completed roadmap, or one
+    still in a pull request): the README states it in a section of its own that says where it
+    belongs.
+  - An entry with the supplier `none` names no owner (P1, unowned): the finding is "name the
+    roadmap it belongs to, or plan it in this roadmap".
+
+  These stay findings (P2) in a design, each with a repair a design can make (plan it: a `gaps`
+  entry, listed under its supplier as a section the package adds, or a section of this roadmap;
+  never "state it in <Supplier> in this pull request"): a `gap:<slug>` that no `gaps` entry
+  declares, a "must provide" contract in the README, an entry that fails a point of its kind above
+  (the small corrections aside), and a sentence that says the supplier states the planned statement
+  today. A citation by the expected id, or by the layer and a description, is no such sentence;
+  where the README does not list that section under its supplier as one the package adds, that is
+  the small correction above. This point is for the review of a design alone.
 - **Check every supplier citation of the changed sections.** For each item of a `*Needs:*` clause, in
   a section the change adds or changes, that cites another roadmap: open that roadmap (on main, or in
   the open pull request the citation is declared to depend on) and confirm that the cited section
@@ -208,7 +265,8 @@ supplier is a roadmap of the repository.
   ("written as if supplied"). The report carries the table of these citations, headed exactly
   `| section | cites | found | states what is used? | note |`, one row per citation (the section in the
   first column, the roadmap and section it cites in the second); a report without it, or without a
-  row for such a citation, is refused when a changed section cites another roadmap.
+  row for such a citation, is refused when a changed section cites another roadmap (the review of a
+  design owes no table).
 - **Dependencies with no citation.** A changed section whose statement or `*Needs:*` relies on
   something named only in prose ("the standard comparison", "the usual finiteness theorem for ...", a
   contract described in words) that no cited section, Mathlib or Tau Ceti declaration provides is P2:

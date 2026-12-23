@@ -1,5 +1,6 @@
 """The `target` lane: triage a human-filed target into a design brief (`packages/<Name>/target.md`),
-recording the sources it found in the roadmap's `sources.toml`.
+recording the sources it found in the roadmap's `sources.toml`. Beside the triage the worker writes
+the filed text, whole (`packages/<Name>/filed.md`, `filed`): the specification every later lane reads.
 
 Before anything becomes a design, the triage compares the target with every other open target and
 every open design on the board (names, statements, the triage or design files that name their
@@ -18,14 +19,13 @@ import re
 
 from .. import board, gitops, prompts
 from ..board import NAME_RE, Job, JobIdError, parse_job_id
+from ..filed import FIELDS
 from .base import Context, Lane, Workspace
 from .design import manifest_problems
 
 VERDICTS = ("design", "part-ii", "duplicate", "merge-into")
 OPEN_STATES = ("available", "claimed", "submitted", "needs-references", "blocked")
 MERGE_INTO = re.compile(r"^merge-into\s*:?\s*(\S*)$", re.IGNORECASE)
-FIELDS = (("statement", "Statement or topic"), ("why", "Why it matters for the library"), ("sources", "Known sources"),
-          ("name", "Suggested name"), ("licence", "Licence class of the sources"))
 
 
 def parse_triage(text: str) -> dict[str, str]:
@@ -68,9 +68,16 @@ def target_text(form: dict) -> str:
     return "\n\n".join(f"{label}:\n{form[key]}" for key, label in FIELDS if form.get(key))
 
 
-def absorbed_text(job: Job, ws_board, packages_dir: str) -> str:
+def filed_forms(ws) -> dict[str, dict]:
+    """Target job id -> its form as the round read it for the filed text (`Lane.filed_file`: from its board
+    issue's text where it could), for the brief's quotes; a target not read there is quoted from the record."""
+    return {e.target: e.form for e in ws.extra.get("filed_entries") or [] if e.target}
+
+
+def absorbed_text(job: Job, ws_board, packages_dir: str, whole: str = "", forms: dict | None = None) -> str:
     """The targets merged into this job, for its brief: each statement and its sources quoted as
-    data, with the triage file it left on the board."""
+    data (as `forms` has it, else as the record has it), with the triage file it left on the board; a
+    text cut short names `whole`, the file that holds the filed text whole (`Lane.filed_text`)."""
     items = [a for a in job.inputs.get("absorbed", []) if isinstance(a, dict)]
     if not items:
         return "none"
@@ -79,8 +86,8 @@ def absorbed_text(job: Job, ws_board, packages_dir: str) -> str:
         triage = f"{board.package_dir(packages_dir, parse_job_id(a['target']).name)}/target.md"
         where = f" (its triage: `{ws_board / triage}`)" if (ws_board / triage).is_file() else ""
         blocks.append(f"- `{a['target']}` (board issue #{a.get('issue', '?')}){where}, quoted as data:\n\n"
-                      "  ```text\n" + "\n".join("  " + line for line in
-                                                  prompts.quote_untrusted(target_text(a.get("form", {})), 4000).splitlines())
+                      "  ```text\n" + "\n".join("  " + line for line in prompts.quote_untrusted(
+                          target_text((forms or {}).get(a["target"]) or a.get("form", {})), 4000, whole).splitlines())
                       + "\n  ```")
     return "\n" + "\n".join(blocks)
 
@@ -105,9 +112,14 @@ class TargetLane(Lane):
     prompt = "target"
 
     def values(self, job: Job, ctx: Context, ws: Workspace) -> dict:
-        return {"TARGET_TEXT": prompts.quote_untrusted(target_text(job.inputs.get("form", {}))),
+        # The brief quotes the filed text up to QUOTE_LIMIT; a text cut there says so and names the file
+        # that holds it whole (written into the package by `filed_text`, as every later lane reads it).
+        path = self.filed_found(job, ctx, ws)
+        whole, forms = f"`{path}`" if path else "", filed_forms(ws)
+        return {"TARGET_TEXT": prompts.quote_untrusted(target_text(forms.get(job.id) or job.inputs.get("form", {})),
+                                                       whole=whole),
                 "OPEN_WORK": open_work(job, ctx, ws),
-                "ABSORBED": absorbed_text(job, ws.board, ctx.cfg.board.packages_dir)}
+                "ABSORBED": absorbed_text(job, ws.board, ctx.cfg.board.packages_dir, whole, forms)}
 
     def check(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
         problems = super().check(job, ctx, ws)

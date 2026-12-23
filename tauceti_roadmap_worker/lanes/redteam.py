@@ -16,6 +16,7 @@ job's report, so the fix lane reads one report per pass as before.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 
 from .. import additions, board, gates, gitops, prompts, prreviews, sectiontags
@@ -32,8 +33,11 @@ from .base import (
     checkout_board_pr,
     citable_names,
     open_roadmap_prs,
+    own_record_files,
     rev_dir,
     sibling_checkouts,
+    worktree_read,
+    worktree_text,
 )
 from .errata import pr_state
 from .review import package_citation_problems, sample_items
@@ -256,20 +260,34 @@ class RedTeamLane(Lane):
                       "missed (supplier names that do not match the siblings' current heads, padding in Suggested.lean "
                       "or a statable headline theorem it lacks, "
                       "locators the sample did not cover) as well as mathematical defects.")
+        record = ""
         if self.board_pr(job):
-            outside = f"git -C {ws.workdir} diff --stat origin/main...HEAD"
+            outside = f"git -C {shlex.quote(str(ws.workdir))} diff --stat origin/main...HEAD"
         else:
-            outside = (f"git -C {ws.workdir} diff --stat origin/{ctx.cfg.project.branch}...HEAD -- . "
-                       f"':!{ctx.cfg.roadmap.active_dir}/{job.name}'")
+            # The pull request's own fingerprint-change record is no change outside the folder: the command
+            # leaves it out (each word quoted for a shell, each exclusion a literal pathspec) and the policy says
+            # so without its names, which are the pull request's.
+            base = f"origin/{ctx.cfg.project.branch}"
+            records = sorted(own_record_files(ws.workdir, base, "HEAD", "diff", "--raw", "-z", "-M",
+                                              f"{base}...HEAD", project=base))
+            outside = (f"git -C {shlex.quote(str(ws.workdir))} diff --stat {shlex.quote(f'{base}...HEAD')} -- . "
+                       + " ".join(shlex.quote(spec) for spec in (
+                           f":(exclude,literal){ctx.cfg.roadmap.active_dir}/{job.name}",
+                           *(f":(exclude,literal){p}" for p in records))))
+            if records:
+                record = (", and its fingerprint-change record (" + ("one file" if len(records) == 1 else
+                                                                     f"{len(records)} files")
+                          + " under `goals/fingerprint-changes/`), which that command leaves out")
         return {"PR": str(ws.extra["pr"]), "HEAD": ws.extra["head"][:7], "PASS": f"{j.pass_} ({ctx.agent})",
-                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "FOLDER": str(ws.extra.get("folder", ""))}
+                "SECOND_PASS": second, "OUTSIDE_CHECK": outside, "OUTSIDE_RECORD": record,
+                "FOLDER": str(ws.extra.get("folder", ""))}
 
     def briefs(self, job: Job, ctx: Context, ws: Workspace, values: dict) -> list[tuple[str, str]]:
         runs = super().briefs(job, ctx, ws, values)
         if not ctx.cfg.redteam.sharded:
             return runs
         readme = ws.extra.get("readme")
-        text = readme.read_text(encoding="utf-8") if readme and readme.is_file() else ""
+        text = (worktree_text(ws, readme, errors="strict") if readme else None) or ""
         # (read without the anchors of section tags: the titles carry none, and every line keeps its
         # number, so the ranges are those of the file the agent opens)
         text = sectiontags.strip_tags(text)
@@ -315,6 +333,8 @@ class RedTeamLane(Lane):
                                         f"{j.pass_} ({ctx.agent})")
             if not prreviews.report_findings(report)[0] and not prreviews.adversarial_rows(report):
                 problems.append("report: " + prreviews.EVIDENCE.replace("an acceptance", "a pass with no finding"))
+            if not prreviews.report_findings(report)[0]:
+                problems += self.unread_problems(job, ctx, ws)
             problems += self.provenance_problems(ws, report, line=True,
                                                  scope_decisions=bool(ctx.cfg.prreview.scope_decisions))
             if self.adding(job, ctx, ws):
@@ -325,6 +345,24 @@ class RedTeamLane(Lane):
         if self.board_pr(job) and not problems and ws.report.is_file():
             problems += self.comment_problems(self.comment_body(job, ctx, ws), job)
         return problems
+
+    def unread_problems(self, job: Job, ctx: Context, ws: Workspace) -> list[str]:
+        """Why a pass with no finding cannot stand on a pull request's head: the roadmap's README.md or
+        Suggested.lean there is missing, or not read (`worktree_read`: a symbolic link, not a regular file),
+        so the pass had nothing to accept. A pass on a board pull request reads the board's package: none."""
+        if self.board_pr(job):
+            return []
+        folder = ws.workdir / ctx.cfg.roadmap.active_dir / job.name
+        unread = []
+        for name in ("README.md", "Suggested.lean"):
+            text, refused = worktree_read(ws, folder / name)
+            if text is None:
+                unread.append(refused or f"{ctx.cfg.roadmap.active_dir}/{job.name}/{name} is missing")
+        if not unread:
+            return []
+        return ["report: at this head the worker could not read the roadmap's README.md or Suggested.lean as a "
+                "regular file (" + "; ".join(unread) + "): a pass with no finding is not possible; report it as a "
+                "finding"]
 
     def gap_mode(self, job: Job, ctx: Context, ws: Workspace) -> str:
         """The mode the package was accepted in (`accepted_mode`): a red team follows the acceptance. A pass
@@ -340,7 +378,7 @@ class RedTeamLane(Lane):
         if self.board_pr(job):
             return package_citation_problems(ctx, ws, job.name, report)
         readme = ws.extra.get("readme")
-        new = readme.read_text(encoding="utf-8") if readme and readme.is_file() else ""
+        new = (worktree_text(ws, readme, errors="strict") if readme else None) or ""
         rel = f"{ctx.cfg.roadmap.active_dir}/{job.name}/README.md"
         mb = gitops.git(ws.workdir, "merge-base", f"origin/{ctx.cfg.project.branch}", "HEAD", check=False).strip()
         return additions.citation_table_problems(report, gates.file_at(ws.workdir, mb, rel) if mb else None, new,

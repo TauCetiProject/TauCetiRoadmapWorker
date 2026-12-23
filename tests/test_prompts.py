@@ -104,11 +104,106 @@ def test_readme_api_bullets_and_checks_are_prose_and_a_lean_name_is_a_claim(lane
     assert "a Check never names or claims a Lean counterpart" in text
 
 
+# A supplier roadmap says what its end goal is and through what it is reached, first in its README's opening;
+# a review asks for a missing one as a small correction, never a finding by itself.
+END_GOAL_SHAPE = "says in the first two sentences of its Summary what its end goal is and through what it is reached"
+
+
+@pytest.mark.parametrize("lane", ["design", "package", "port", "fix", "gate", "review", "review-web", "prreview"])
+def test_briefs_that_write_or_review_a_readme_ask_a_supplier_for_its_end_goal(lane):
+    text = " ".join(prompts.render(lane, all_values()).split())
+    assert text.count(END_GOAL_SHAPE) == 1, lane
+    assert "never one guessed from a name" in text and "what they do not give is left out" in text
+    assert "The result it serves is the subject the opening begins with, and what the roadmap builds follows." in text
+    if lane in ("design", "package", "port"):                 # the brief's own account of the opening says so too
+        assert "end goal and the chain to it" in " ".join((PROMPTS / f"{lane}.md").read_text(encoding="utf-8").split())
+    if lane in ("review", "review-web", "prreview"):
+        assert "small correction that asks for the sentence the files support, never a finding by itself" in text
+        assert "an end goal the files contradict is weighed as any other false sentence of the opening" in text
+
+
+# Two rules of writing: nothing about what the rest of the project lacks, and classical facts cited to the
+# classical literature and not to a recent manuscript alone. They stand in the briefs that write a README; no
+# reviewing brief carries them, so no review raises them against a README written before them.
+NO_SWEEPING = "No sentence says that no roadmap, or nobody, states, defines or proves something"
+CLASSICAL = "Classical mathematics is cited to the classical literature."
+README_WRITERS = ("design", "package", "fix", "gate")
+
+
+def mode_values(mode):
+    keys = set()
+    for lane in prompts.BRIEFS:
+        keys |= prompts.placeholders(lane, mode=mode)
+    return {k: f"<{k.lower()}>" for k in keys}
+
+
+@pytest.mark.parametrize("mode", ("contract", "add"))
+@pytest.mark.parametrize("lane", sorted(prompts.BRIEFS))
+def test_only_the_briefs_that_write_a_readme_carry_the_two_rules_of_writing(lane, mode):
+    raw = prompts.render(lane, mode_values(mode), mode=mode)
+    text = " ".join(raw.split())
+    expected = 1 if lane in README_WRITERS else 0
+    assert (text.count(NO_SWEEPING), text.count(CLASSICAL)) == (expected, expected), lane
+    if lane in README_WRITERS:
+        assert "Nothing is cited from memory." in text
+        # The rule never parks a job: a work it alone makes the agent look for is fetched without a request.
+        assert "This rule alone never asks for a text" in text and "without `--missing-out` and the path after it" in text
+        assert "for a work you then do not cite is taken out of `sources.toml` again" in text
+        # What the shape of a README asks for is no sweeping claim.
+        assert "what `## Exact supplier contracts` says of a named supplier" in text
+        # A repair applies them to what it writes and does not rewrite the rest of the README for them.
+        assert "it does not rewrite the rest of the README for them" in text
+        # "the rules on sources below": the section on sources follows in every brief that carries the rules.
+        assert raw.index(CLASSICAL) < raw.index("\n## Sources\n")
+    else:
+        # A reviewing brief asks for neither, and for no series opening: a review raises none of them.
+        assert "series of roadmaps" not in text
+
+
+@pytest.mark.parametrize("mode", ("contract", "add"))
+def test_the_overview_pass_carries_neither_rule_of_writing(mode):
+    text = " ".join(prompts.template("overview", mode=mode).split())
+    assert NO_SWEEPING not in text and CLASSICAL not in text and "series of roadmaps" not in text
+
+
+def test_the_pull_request_review_and_the_overview_pass_carry_the_end_goal():
+    text = " ".join(prompts.render("prreview", all_values()).split())
+    assert "the block's paragraph **Why Tau Ceti wants it.** opens with the end goal and the chain to it" in text
+    # What a review asks of the block is what its repair can write: what the README gives.
+    assert ("a block that does not name what the README gives is a small correction, which the repair answers with "
+            "a new block") in text
+    assert "Where the README gives no end goal, nothing is asked of the block" in text
+    assert "when neither gives one, the block names none and that is no remark" in text
+    overview = " ".join(prompts.template("overview").split())
+    assert "the first two sentences say what that end goal is" in overview
+    assert "a part below the top of a roadmap in several parts" in overview and "later part" not in overview
+    assert "The result it serves is the subject the opening begins with (the first rule of the voice" in overview
+    assert "the result it serves is the subject the opening begins with: those sentences name it" in overview
+    assert "leave out what it does not give" in overview and "where it names no such goal, name none" in overview
+    assert "never guess any of the three from a roadmap's name" in overview
+
+
 def test_the_package_brief_lists_the_headline_theorems_first():
     text = prompts.render("package", all_values())
     step = text.index("**Headline theorems first.** Before writing `Suggested.lean`, list the roadmap's headline")
     assert step < text.index("Elaborate it with")
     assert "the headline theorems you listed, each marked stated" in text
+
+
+def test_the_target_brief_checks_requested_additions_against_the_libraries():
+    text = " ".join(prompts.render("target", all_values()).split())
+    rule = text.index("Where the filed text asks a supplier for an addition")
+    assert text.index("5. **Suppliers and consumers.**") < rule < text.index("6. **Sources.**")
+    assert ("search the pinned Mathlib and Tau Ceti, the supplier's own text and the other roadmaps for each one, "
+            "by mathematical object and not only by names, before you record it under `## Suppliers`") in text
+    assert "(read the statement where it stands: a like name is not enough)" in text
+    assert ("is recorded as a citation, by the exact declaration name or by roadmap and section, and not as an "
+            "addition") in text
+    assert "Where only some of its clauses are stated, cite those and record the rest as the addition" in text
+    assert ("Where only a special case of it, or a statement of another generality, is stated, name that and "
+            "record the whole statement as the addition") in text
+    assert ("Write that the libraries lack an object only after searching for it, and say in the report what you "
+            "searched") in text
 
 
 def test_missing_values_are_refused():

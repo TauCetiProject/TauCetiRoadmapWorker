@@ -45,6 +45,7 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 
 ## Inputs (read-only)
 
+- The filed text, the specification of this roadmap (the section on the filed text below): __FILED__.
 - The accepted design: `__PACKAGE__/design/README.md`, `__PACKAGE__/design/plan.json` and the
   review that accepted it, `__PACKAGE__/design/review.json` and `__PACKAGE__/reports/` (apply its
   non-blocking notes).
@@ -56,7 +57,8 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 
 1. Generate the README skeleton from `plan.json` (layers, targets, statements, hypotheses, API,
    tests, locators, prerequisites) and then write it into prose in the shape below: the opening
-   overview first (what the roadmap builds, its headline theorems with their hypotheses, its two to
+   overview first (for a supplier roadmap, its end goal and the chain to it in the first two
+   sentences; what the roadmap builds, its headline theorems with their hypotheses, its two to
    five nearest neighbours, a guide to the layers), then conventions and the layers, and the scope
    and the supplier contracts at the end. Every target, Check and worked example of the design
    stays; size is whatever the content needs.
@@ -87,9 +89,14 @@ write "the congruence kernel is closed under inverses", not a new declaration.
 - `__REPORT__`: the headline theorems you listed, each marked stated (with its Lean name) or not
   statable at the pins (with what it lacks); what the README could not support, notions moved down
   from later roadmaps, duplication removals, the adversarial-pass table, the elaboration outcome
-  (the exact count of `sorry` warnings, any other message verbatim) and the dependency-check output.
+  (the exact count of `sorry` warnings, any other message verbatim), the dependency-check output, and
+  the sections the section on the filed text asks for.
+
+<!-- include: sections/filed-text.md -->
 
 <!-- include: sections/readme-shape.md -->
+
+<!-- include: sections/readme-authoring.md -->
 
 <!-- include: sections/record.md -->
 

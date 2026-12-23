@@ -75,7 +75,9 @@ __BOARD_EDITS__
 
 For each point: verify it against the sources (legal sources only), the roadmap's own definitions,
 the roadmaps on main and the open roadmap pull requests (read-only: __SIBLINGS__) and the pinned
-libraries (__LIBRARY__). If it is right, repair it (or repair it correctly and say why the
+libraries (__LIBRARY__). The roadmap's filed text, its specification (read-only; the section on the
+filed text below): __FILED__. A comment that is right about a filed statement is repaired like any
+other, and the row says so. If it is right, repair it (or repair it correctly and say why the
 suggested repair would be wrong); if it is wrong, gather the evidence. Repair the pattern, not
 only the line: search the roadmap for other occurrences of the defect, and run the adversarial pass
 on every statement your repair adds or changes. Keep README and Lean in agreement, and do not widen
@@ -109,9 +111,13 @@ leaves a point to anyone in other words than `operator:`, is refused. Address th
 the person; no thanks, no apologies, no mention of tools or models in the first line of any section.
 Then the exact build outcome and the gate summary line.
 
+<!-- include: sections/filed-text.md -->
+
 <!-- include: sections/lean-form.md -->
 
 <!-- include: sections/readme-shape.md -->
+
+<!-- include: sections/readme-authoring.md -->
 
 <!-- include: sections/record.md -->
 

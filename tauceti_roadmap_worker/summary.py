@@ -3,8 +3,10 @@
 `<!-- roadmap-summary -->` … `<!-- /roadmap-summary -->` holds three short paragraphs for a reader who
 has not opened the README. What they say depends on what the pull request does:
 
-- a pull request that **adds** a roadmap gets a summary of the roadmap: what it builds, why Tau Ceti
-  wants it, its approach and generality;
+- a pull request that **adds** a roadmap gets a summary of the roadmap: what it builds (for a roadmap
+  the README places in a series, first what the series is after and which part this is:
+  `SERIES_OPENING`), why Tau Ceti wants it (for a supplier roadmap, first the end goal it serves and the
+  chain to it: `SUPPLIER_WHY`), its approach and generality;
 - a pull request that **revises** a roadmap already on its base branch gets a summary of the
   revision: what it changes, why, and what the roadmap keeps. A summary of the whole roadmap would
   say nothing about the change the reader is asked to look at.
@@ -64,14 +66,23 @@ RULES = FORM_RULES + f"""
 
 Write the three paragraphs, separated by blank lines, to the file `{OUT_NAME}` in the working directory, and write nothing else there. Change no other file."""
 
+# What the second paragraph of a summary of a new roadmap opens with when the roadmap is a supplier, whoever
+# writes it (`refresh`'s agent here, a review's repair in `lanes.prreview`); a summary of a revision has no such rule.
+SUPPLIER_WHY = """For a supplier roadmap (its own headline theorems are not the result its programme is after: a base text, a framework, a general roadmap written for a family, a part below the top of a roadmap in several parts, a roadmap the README says serves another), the paragraph OPENS with the end goal and the chain to it, before what the theory unlocks: its first sentence names the headline theorem or theorems the roadmap ultimately serves, by the name of the roadmap that states them and in one plain clause of mathematics, and the roadmaps that stand between. A roadmap that serves several headlines names them all, the shortest chain first; one that is general mathematics in its own right still names the result it was written for, where the README says so. Take the end goal, the roadmap that states it and the roadmaps between from the README's opening summary, its downstream consumers and its supplier statements, and leave out what the README does not give (an end goal with no roadmap named for it is given as mathematics alone): where the README names no end goal, name none, and never guess any of the three from a roadmap's name. A roadmap whose own headline is the result needs nothing more."""
+
+# What the first paragraph of a summary of a new roadmap opens with when the README places the roadmap in a
+# series, whoever writes it (`refresh`'s agent here, a review's repair in `lanes.prreview`). A reader of the
+# description alone otherwise sees that the roadmap is preliminary to something and not to what.
+SERIES_OPENING = """Where the README says the roadmap is the first, or one, of a series of roadmaps, or is preliminary to a result that later roadmaps are to prove, the paragraph OPENS by saying so: what the series is after, in one plain clause of mathematics, and which part of it this roadmap holds. Take both from the README alone; where it names no series, name none. Where the roadmap is also a supplier, state that result in full here and name it in the next paragraph by a short phrase before the chain."""
+
 BRIEFS = {
     "new": """You write the opening of a pull request description for a roadmap in the Tau Ceti project, a Lean 4 library built on Mathlib. A roadmap is a README that plans a body of mathematics for formalisation as layers of precisely stated targets, with a Suggested.lean that states the headline theorems. This pull request ADDS the roadmap {names}. Its README is `{readme}` in the working directory: read it.
 
 Write exactly these three bold-led paragraphs:
 
-**{h0}** Two to four sentences: the mathematical content, named by its theorems, objects and the final results of the top layers; the setting (what structures, what hypotheses); what it supplies to later roadmaps if the README says so.
+**{h0}** Two to four sentences: the mathematical content, named by its theorems, objects and the final results of the top layers; the setting (what structures, what hypotheses); what it supplies to later roadmaps if the README says so. {series}
 
-**{h1}** Two to three sentences: what this theory unlocks in the library (later roadmaps, classical theorems, bridges to Mathlib), judged from the README's own supplier and consumer statements and its layers. No marketing adjectives.
+**{h1}** Two to three sentences: what this theory unlocks in the library (later roadmaps, classical theorems, bridges to Mathlib), judged from the README's own supplier and consumer statements and its layers. {supplier} No marketing adjectives.
 
 **{h2}** Two to four sentences: which route the roadmap takes and, where the README makes or implies a choice, why that route: the modern proof where one exists, the theory in its natural generality, reuse of what Mathlib and Tau Ceti already have. If the README states no such choice, describe its generality honestly in one or two sentences and invent no comparison.
 
@@ -305,7 +316,7 @@ def brief_for(subject: Subject, title: str, written: list[str], problems: list[s
     text = BRIEFS[subject.kind].format(
         names=shown, readme="README.md", exist="exists" if len(names) == 1 else "exist",
         listing="\n".join(f"- `{w}`" for w in written), h0=heads[0], h1=heads[1], h2=heads[2], rules=RULES,
-        title=" ".join((title or "").split()))
+        supplier=SUPPLIER_WHY, series=SERIES_OPENING, title=" ".join((title or "").split()))
     if problems:
         text += ("\nYour previous attempt was refused: " + "; ".join(problems)
                  + f". Write `{OUT_NAME}` again and obey every rule.\n")
@@ -323,6 +334,8 @@ def write_summary(workdir: Path, subject: Subject, title: str, written: list[str
         result = run(brief_for(subject, title, written, problems), attempt)
         if getattr(result, "limited", False):
             return "", [f"the agent is at its usage limit ({getattr(result, 'message', '') or 'no message'})"]
+        if getattr(result, "model_changed", ""):     # written by another model than the one asked for: not used
+            return "", ["the agent's session changed model"]
         text = out.read_text(encoding="utf-8").strip() if out.is_file() else ""
         problems = validate(text, subject.kind) if text else [f"it wrote no `{OUT_NAME}`"]
         if not problems:

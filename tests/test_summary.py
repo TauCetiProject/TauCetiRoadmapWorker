@@ -122,6 +122,87 @@ def test_a_revision_gets_both_texts_and_their_differences_and_a_new_roadmap_its_
     assert "ADDS the roadmap Alpha" in summary.brief_for(new, "Alpha: roadmap", ["README.md"])
 
 
+END_GOAL = "OPENS with the end goal and the chain to it"
+
+
+def test_a_new_roadmaps_brief_asks_a_supplier_to_open_why_with_its_end_goal_and_a_revisions_does_not(tmp_path):
+    """A supplier roadmap's summary says what the end goal is, first in the paragraph on why Tau Ceti wants
+    it; a summary of a revision is about the change, and its brief has no such rule."""
+    briefs = {}
+
+    def agent(kind, text):
+        def run(brief, attempt):
+            briefs[kind] = brief
+            (tmp_path / summary.OUT_NAME).write_text(text)
+            return SimpleNamespace(limited=False)
+        return run
+
+    new = summary.classify([changed(f"{ACTIVE}/Alpha/README.md", "added")], ACTIVE)
+    rev = summary.classify([changed(f"{ACTIVE}/Alpha/README.md")], ACTIVE)
+    assert summary.write_summary(tmp_path, new, "Alpha", ["README.md"], agent("new", NEW_TEXT)) == (NEW_TEXT, [])
+    assert summary.write_summary(tmp_path, rev, "Alpha", [], agent("revision", REV_TEXT)) == (REV_TEXT, [])
+    why = briefs["new"].split("**Why Tau Ceti wants it.**", 1)[1].split("**Approach and generality.**", 1)[0]
+    assert END_GOAL in why and "the shortest chain first" in why
+    # Taken from the README, never supplied: the end goal, its roadmap and the chain alike.
+    assert "leave out what the README does not give" in why and "where the README names no end goal, name none" in why
+    assert "never guess any of the three from a roadmap's name" in why and "needs nothing more" in why
+    assert END_GOAL not in briefs["revision"] and "end goal" not in briefs["revision"]
+
+
+def test_a_reviews_repair_of_a_new_roadmaps_block_is_held_to_the_same_end_goal_rule(tmp_path):
+    def repair_brief(kind):
+        return lane_prreview.summary_brief(SimpleNamespace(extra={"pr_summary": kind}, scratch=tmp_path))
+
+    new, rev = repair_brief("new"), repair_brief("revision")
+    assert summary.SUPPLIER_WHY in new and END_GOAL in new and "a supplier roadmap's end goal it does not name" in new
+    assert "also one your repair adds to the README" in new     # the block follows the README the repair leaves
+    assert "end goal" not in rev
+    assert summary.FORM_RULES in new and summary.FORM_RULES in rev                # the form rules stand for both
+    assert repair_brief("other") == ""
+
+
+SERIES = "OPENS by saying so: what the series is after"
+
+
+def test_a_new_roadmaps_brief_opens_with_the_series_the_readme_names_and_a_revisions_does_not(tmp_path):
+    """A reader of the description alone is told what a preliminary roadmap is preliminary to: the first
+    paragraph of a new roadmap's summary opens with the series, when the README names one."""
+    briefs = {}
+
+    def agent(kind, text):
+        def run(brief, attempt):
+            briefs[kind] = brief
+            (tmp_path / summary.OUT_NAME).write_text(text)
+            return SimpleNamespace(limited=False)
+        return run
+
+    new = summary.classify([changed(f"{ACTIVE}/Alpha/README.md", "added")], ACTIVE)
+    rev = summary.classify([changed(f"{ACTIVE}/Alpha/README.md")], ACTIVE)
+    assert summary.write_summary(tmp_path, new, "Alpha", ["README.md"], agent("new", NEW_TEXT)) == (NEW_TEXT, [])
+    assert summary.write_summary(tmp_path, rev, "Alpha", [], agent("revision", REV_TEXT)) == (REV_TEXT, [])
+    builds = briefs["new"].split("**What this roadmap builds.**", 1)[1].split("**Why Tau Ceti wants it.**", 1)[0]
+    assert summary.SERIES_OPENING in builds
+    # Taken from the README, never supplied.
+    assert "Take both from the README alone; where it names no series, name none." in builds
+    # A supplier in a series states the result once in full: here, and by a short phrase in the next paragraph.
+    assert "Where the roadmap is also a supplier, state that result in full here" in builds
+    assert SERIES in summary.SERIES_OPENING
+    assert briefs["new"].count(summary.SERIES_OPENING) == 1 and "series" not in briefs["revision"]
+
+
+def test_a_reviews_rewrite_of_a_new_roadmaps_block_opens_the_same_way_and_a_missing_opening_is_no_finding(tmp_path):
+    def repair_brief(kind):
+        return lane_prreview.summary_brief(SimpleNamespace(extra={"pr_summary": kind}, scratch=tmp_path))
+
+    new, rev = repair_brief("new"), repair_brief("revision")
+    assert f"In **What this roadmap builds.**: {summary.SERIES_OPENING}" in new and SERIES in new
+    assert new.index(summary.SERIES_OPENING) < new.index(summary.SUPPLIER_WHY)        # in the order of the paragraphs
+    assert "series" not in rev
+    # A rule of writing, not a finding: the list of what a repair of the block answers does not name it.
+    findings = new.split("for findings about it only:", 1)[1].split("Write `", 1)[0]
+    assert "a supplier roadmap's end goal it does not name" in findings and "series" not in findings
+
+
 def test_a_renamed_file_is_compared_with_its_text_under_the_old_name(tmp_path):
     seen = []
 

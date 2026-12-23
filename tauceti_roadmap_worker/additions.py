@@ -2615,7 +2615,10 @@ def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> l
         slug = str(g.get("slug") or g.get("id") or "") if isinstance(g, dict) else ""
         if slug and slug not in slugs:
             problems.append(f"design/plan.json gap {slug}: no supplier addition and no section of its own: write it "
-                            f"as a new section of its supplier (or here) and record it in {RECORDS}")
+                            f"as a new section of its supplier (or here) and record it in {RECORDS}; or, when it is "
+                            f"stated already, cite what states it, remove the entry from `gaps` with the "
+                            f"`gap:{slug}` prerequisites that name it, and name the entry and what states it in "
+                            "the report")
     own = outline(readme)
     carried, found = apply_package(pkg, name, active, records)
     problems += found
@@ -2870,14 +2873,16 @@ def speaks_of_gap(text: str, roadmaps: Collection[str] | None = None) -> bool:
 
 
 def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: Collection[str] | None = None,
-                        own: str = "") -> list[str]:
+                        own: str = "", design: bool = False) -> list[str]:
     """Under the "add" mode, the findings about a supplier gap that a repair report leaves to another
     roadmap: marked `not actionable in this package`, or `outside this folder` (a repair of a pull-request
     review). A gap is repaired by the supplier addition (or by stating it here), so that answer is refused
     when the finding itself speaks of a gap and names a roadmap on main other than `own` (`roadmaps`; any
     roadmap when None). The finding is read in the review (its title and text) when the section names one
     of its findings; a section of a repair that numbers the points it answers itself (`H01`) is read as
-    the finding it restates."""
+    the finding it restates. `design`: the repair is of a design, which writes no unit, so the refusal
+    names what a design can do: add or correct the plan's entry, or dispute a finding that only asks for the
+    unit."""
     from . import prreviews, replies
     found = prreviews.review_findings(reviews)
     leaf = own.rsplit("/", 1)[-1]
@@ -2897,6 +2902,12 @@ def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: C
         if not speaks_of_gap(text, others):
             continue
         if others is not None and not any(re.search(rf"(?<![\w/]){re.escape(r)}\b", text) for r in others):
+            continue
+        if design:
+            out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: a design plans the "
+                       "statement, so add or correct its `gaps` entry in the plan and the README's entry for it "
+                       "under the supplier contracts; when the entry is right and the finding only asks for the "
+                       "unit, answer it `disputed` (the package writes the unit, not the design)")
             continue
         out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: write the statement as a "
                    "supplier addition (a new section at the end of a layer of the supplier, cited from here) or state "

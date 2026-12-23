@@ -444,6 +444,49 @@ limit that names a reset time, a limit of the account (credits, a weekly or per-
 run that reached its timeout are never run again. The summaries `tauceti-roadmap summary` writes
 run their agent outside the lanes and are not tried again.
 
+A Claude session can also change model while it runs: the CLI, after a notice from the first model's
+service, carries on with another one. Work is recorded under the model the worker asked for, and the
+independence of a review is decided by that record, so nothing such a run wrote is submitted, kept on
+a `wip/` branch or handed to the next attempt: the round ends ``failed: the agent's session changed
+model (`<first> -> <second>`): nothing of this run is submitted``, and in the repair that follows a
+posted review the review is submitted and the repair is not pushed. The board checkout goes back to
+the board's main, the job's scratch folder, its `unsubmitted/` copy and its problems file are removed,
+and the port lane removes its worktree and the roadmap's branch. The worker compares the model the
+session started on with the model of each answer, leaving out the sub-agents an agent starts, and the
+model it asked for with the model the session started on (a full id with the id, an alias such as
+`opus` with the id's family; any other name is not compared; when the CLI starts a session under a
+name that is no `claude-` id, the first model that answered stands for the start, in this comparison
+and in the one with the later answers); a repair that
+runs on another model by `[prreview] repair_models` asks for it and starts on it, so that is no change.
+Names are compared by their id: a context-window suffix (`[1m]`), a provider's prefix that ends at a
+`.`, `/` or `:` before `claude-`, `-latest` and a minor version `-0` are left out. A release date
+(`-20251001`, `@20251001`) or a provider's version (`-v1`, `-v1:0`) counts only where both names carry
+one: two different dates are two models, a name without a date is any release of its id. Each
+answer is compared with the start and with the first answer, so a session that moves between two
+releases is seen unless the later answer carries no date, or neither the start nor the first answer
+carries one. A session whose events could not be read to their end counts as changed too (the line
+names the error that ended the reading), since what it answered after that is not known. An agent of
+either CLI whose events can no longer be read is stopped at once, with the processes it started: the
+run's log then has the line `the agent's events were not read to their end (<error>)` and ends with
+`EXIT -9`, whenever the log itself can be written. When the log or the file of the events beside it
+cannot be written (a full disk, for one), the round ends with that error, whatever the log shows. Token
+usage that the CLI reports in a shape the worker does not read is left unknown, with the line
+`the agent's usage was not read (<error>)`. A process the agent left behind does not hold the run:
+after the agent has ended the worker waits a minute for the rest of its events, then writes
+`the agent's output was still being read when the wait for its end was over` into the log and goes
+on. What such a process writes after the run's closing lines is no part of the run; at the first whole
+line it writes then the worker closes its end, and that process's later writes fail. The run's log has a
+`MODEL-CHANGED` line before its `EXIT` line, and its usage record a `model_changed` field. A line of
+the agent's own words that would read as either is written to the log after a space. The next
+round of the job reads the `MODEL-CHANGED` line before it keeps anything the run left, so a worker stopped between
+the run's end and the round's own check delivers nothing either. A run the worker was stopped under
+has neither line: the next round reads that run's raw events instead, and keeps nothing when its
+session had changed model. When such a job's folder is pruned (`[worker] keep_job_days`) before the job
+runs again, a note of the change (`model-changed.txt`) stays in the logs' place and the next round
+reads that. A round whose run ended with a changed session counts as a failed attempt of the job; a run the worker was
+stopped under counts as none. A summary (`tauceti-roadmap summary`, and the one a port writes) and an
+overview written by a session that changed model are refused in the same words as any other refusal.
+
 A fault before any agent runs (a brief that does
 not render, a checkout that fails) is on the operator's side: the job is released as
 `setup-failed`, not counted against it, and the worker process leaves it alone until it restarts.
@@ -517,6 +560,25 @@ every round boundary it compares the installed build with the one it started on;
 it logs `installed build changed (old → new); exiting for restart` and exits 0, so run workers under
 a service that restarts them (`Restart=always`), or start them again by hand.
 
+**Upgrading to a build that changes what a review must hold.** A build that changes the review lane's
+checks of a report, or what its gate reads, meets two kinds of work kept from the old one; handle both
+when the workers stop for the upgrade.
+
+1. *Kept review runs.* A run whose submission stopped part-way is kept in the worker's
+   `pending-push.json` and finished at its next round, with the report checked again by the new build. Look
+   in each worker's file for jobs `PRREVIEW-…`. With none, nothing is to do. Otherwise let those workers
+   finish them (one more round) before the upgrade, or accept that each is refused once after it ("the
+   kept run no longer passes its checks") and runs again from its agent; a review comment already posted
+   is posted again only if the verdict changes.
+2. *Kept gate records.* A review keeps its gate's result at the head reviewed (`gate.json` in the job's
+   folder) and uses it again at that head. A record made by the old build differs from a new one only where
+   the change matters (for the reading of a checked-out tree without following links: a head where a
+   roadmap file is a symbolic link or not a regular file). With the workers stopped, look for symbolic links
+   below the snapshots of pull requests in the state directory (`rev/`, leaving out `.git` and `.lake`). If
+   none lies below a roadmap directory, keep the records. If one does, or to be safe without looking,
+   delete the review jobs' gate records (`workers/*/jobs/PRREVIEW-*/gate.json` in the state directory):
+   each review in flight then runs its gate once more, with its build.
+
 **A changed configuration.** A worker holds the configuration it loaded when it started. A looping
 worker therefore looks again at every round boundary, at most every five minutes: when the
 project's file or the operator's overlay differs from what it loaded, it logs
@@ -559,6 +621,15 @@ age:
   `unsubmitted/`;
 - the folder of every job with a record in `pending-push.json` (a submission that stopped part-way:
   the next attempt finishes it from that folder).
+
+A folder whose last run's session changed model is emptied all the same, but the folder stays with
+one small file, `model-changed.txt`, that says how the session changed: the job's next round on this
+worker reads it and keeps nothing of that run (`N job folder(s) whose last run changed model keep
+only the note of it: <names>`). Once the job has run again on this worker the note counts for
+nothing, and the folder goes like any other. A job that never runs here again keeps that one file for
+good; remove it by hand if you want the folder gone. A job's runs are numbered above every file an
+earlier run left in its folder, so a run after a pruning that was stopped half-way is never taken for
+the one before it.
 
 The logs of a job that failed or was parked go with its folder, so read them within those days.
 Nothing outside the worker's own `jobs/` is touched, and a symbolic link there is neither followed
@@ -669,7 +740,8 @@ the findings named on the review's issue: a human decides them, then moves the f
 `state:available` to run it, or closes it. A design's declared supplier gaps (`gap:<slug>` with a
 named supplier and a one-sentence `needs`) are contracts, not findings. The package stage (the
 package, its fixes, a red-team fix on its board pull request) may add gaps to the top-level `gaps`
-list of `design/plan.json` and nothing else in it (every gate refuses another change), stating each
+list of `design/plan.json` and nothing else in it (every gate refuses another change, but for the
+`gap:<slug>` prerequisites that named an entry removed from the list), stating each
 under the README's "Exact supplier contracts" as `What <Supplier> must provide (gap:<slug>): ...`;
 the intake announces such gaps on the supplier's job when the package is accepted. A review may accept
 conditional on them (`conditional_gaps` in the verdict, or a `Conditional on the announced gaps:`
@@ -1005,7 +1077,12 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `{"additions": [{"slug", "supplier", "layer", "group", "id", "title"}]}` (`{"additions": []}` when it
   adds nothing; `group` only in a layer of groups, a flat group's being its `X.g`, `F.0`). Every `gaps`
   entry of the accepted plan has a record (a section of the roadmap itself names the roadmap as its
-  supplier and has no unit file). `additions.apply_addition` puts a unit right after the last unit of
+  supplier and has no unit file). The briefs ask that the plan gain no entry at this stage and name
+  one change to it: an entry whose statement turned out to be stated already is removed, with the
+  `gap:<slug>` prerequisites that name it, the roadmap cites what states it and the report says so
+  (the check's line for an entry with no record names this way out; the plan's own gate at this
+  stage admits any change within `gaps`).
+  `additions.apply_addition` puts a unit right after the last unit of
   its layer in the supplier's README as it stands, or, in a layer of groups, of the group the record's
   `group` names (its heading's text or its id; when it names none, the group whose numbering the unit's
   id goes on with; a heading at the level of a group whose units end the layer, `### D7.8`, ends the
@@ -1025,7 +1102,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
   its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
   are planned additions, each general, belonging to its supplier, its `section` naming the layer it
-  goes in.
+  goes in. The review of a design is told to read them as such: that a planned unit is not written,
+  and so is not in the supplier yet, is no finding at that stage, while an entry that is not
+  general, belongs elsewhere or is already stated is one.
 - **The port** applies the units to the supplier folders of its worktree before its agent runs, and
   commits them. When main has since taken an id, the unit takes the next free one, and after the
   agent's commit the port makes the roadmap's citations follow, once (a later pass of the repair loop
@@ -1036,7 +1115,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `layer` or `group` in `additions.json`, or the unit under `additions/`) and makes the job available
   again.
 - **Fixes and repairs** write the addition (or state the statement in the roadmap) for a finding about
-  a gap. A fix report that marks such a finding `not actionable` is refused when the finding, in the
+  a gap (the repair of a design adds or corrects the plan's entry and writes no unit; its refusal says
+  so). A fix report that marks such a finding `not actionable` is refused when the finding, in the
   review, speaks of a gap (`gap:<slug>`, "supplier gap", "to be provided", `What <Supplier> must
   provide`, or `<Roadmap> must provide` for a roadmap on main) and names a roadmap on main other than
   the roadmap repaired; "the README must provide its scope" speaks of none. What a repair writes in a
@@ -1232,6 +1312,249 @@ the gate again there, and pushes nothing if it fails. The briefs give the agents
 the sentence that it is unavailable in this checkout. `[gates] require_section_check = false` turns
 it off in every gate, and the briefs then say that it is off instead of giving the command.
 
+The script resolves a cited roadmap among the READMEs of the tree it runs in, where a roadmap that
+only an open pull request adds is a name no roadmap has. With the dependency check on, every gate
+(and the agents' `gate --sections`, from the host's index as it stands) knows each roadmap an open
+pull request adds, at the head of the pull request the merge order records as adding it: the pool's
+own pull request when one adds it (the port's, by its marker, draft or not, else one an operator or a
+pool member opened that adds a roadmap of the merge order), never another author's folder of the same
+name in its place; otherwise a ready one before a draft, then the lowest number, never one listed in
+`dropped-external.txt`; and never the pull request of the roadmap checked (`overlaps.added_suppliers`,
+`mergeorder.pool_adders`; the README is named in the host's mirror and read as a blob only when
+needed). The check runs first as it always did. Only when it prints `<Name> …: no roadmap has that
+name` for such a roadmap does it run again, with the READMEs of exactly those roadmaps written as
+plain files into a throwaway clone (for a check that runs in place, a clone of the working tree as it
+is, uncommitted changes included), never into a checkout; a roadmap the README does not cite, or
+names only in passing, never enters the tree checked. A citation of such a roadmap is then checked
+against the README that head proposes, section by section: a section the head does not have stays
+`UNRESOLVED`, and so does a name that neither the tree nor an open pull request has; a cycle through
+one of its sections is a `CYCLE`, and a cycle between whole pull requests is the dependency check's
+line above. The gate's notes, which the review's agent reads, name each roadmap read this way with
+its pull request and head, and each one left out with why, in fixed words that carry no output of
+the script and no path. A roadmap is left out, and its citations stay `UNRESOLVED`, when its README
+is over 4 MB (`sections.MAX_SUPPLIER_BYTES`: "its README is larger than the bound"), beyond the
+first 32 cited (`sections.MAX_SUPPLIERS`: "over the bound on suppliers", each named), when its README
+cannot be read, when the tree has a roadmap of that name in another case, and when the check does
+not complete with it ("the checker stopped on its README", "the checker did not finish in time").
+That path is bounded to three runs besides the first, so at most four times the check's five
+minutes: one with all the suppliers; then one without those the script's error names, or, when it
+names none, one with each half of them, the half that completes alone being read. When the last run
+fails too the first run stands. Such a supplier never fails the section check of the roadmap that
+cites it. The dependency itself is the README's citation, from which the "Merge order" paragraph of
+the port's pull request and the dependency labels are computed, as for any supplier not on main. On
+a host with no index, or with the dependency check off, such a citation is `UNRESOLVED` as before.
+
+**The fingerprint-change record.** The content repository fingerprints every unit of a roadmap (a
+section, a layer, an item an id resolves to: a hash of the text that defines what it requires). A pull
+request that changes the fingerprint of a unit main has adds one file of its own,
+`goals/fingerprint-changes/NAME.toml`, classifying each change, by its key and its fingerprints before
+and after, as `editorial` (what must be proved is unchanged: recorded completion carries forward) or
+`strengthened` (the section requires more, or lost a result it rested on: it is open again). The goals
+workflow's `sections` job runs `.github/scripts/check_fingerprint_changes.py --base HEAD^1` on GitHub's
+merge commit and fails while a change is unclassified or a record file is wrong. The step is not
+required for merging, but a change that lands unclassified cannot be classified later (record files are
+history: one that has landed is never edited or removed), and the completion recorded for those
+sections stops counting. `tauceti-roadmap fingerprints` runs the same check by hand:
+
+```bash
+tauceti-roadmap --conf $CONF fingerprints --pr 1201                           # each roadmap's changes and their state
+tauceti-roadmap --conf $CONF fingerprints --prs 1201,1202 [--json]            # one line of counts a pull request
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --template kinds.toml     # a kinds file to fill: one entry a change
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml        # the record it would write, and its diff
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml --yes  # committed and pushed to the branch
+```
+
+It keeps a checkout of the content repository under `<state>/fingerprints/` (one run at a time fetches
+into it, under a lock), fetches the pull request's head and GitHub's merge commit into refs of its own
+(`refs/fprecords/<N>/`), checks out once each commit a merge reads (the merge bases included, so that the
+blobless checkout holds every file), and runs main's copy of the script, never the one the pull request
+carries, in a throwaway clone that holds the merge with main's scripts directory, as the PR-review lane
+runs the section check: GitHub's merge commit when its parents are the base branch's head as just fetched
+and the pull request's head, else the head merged into the base branch there. Every form of the command
+reads the same merge, so the changes `--pr N` lists are the ones `--kinds` builds the record from. A link
+of the pull request's tree that leaves it is removed from the throwaway clone before the script reads it,
+and said in what each form of the command prints (and in the reviewer's report, when there is one). A
+records folder, or a record file of the pull request's own, that is a link or anything but a folder or a
+regular file, an own record whose name the check would not take (`NAME.toml`, NAME of letters, digits,
+`.`, `_` and `-`, directly in the folder), and a path under `TauCetiRoadmap/`, `Completed/` or `goals/`
+that holds a character that is not printable (a line break, a control character, a byte that is not UTF-8:
+the script prints such paths in its lines, and one such name could forge a line) are reported as what they
+are, their names quoted with escapes, and nothing is read or written through them, whichever form of the
+command runs; the script does not run on such a merge. The script's output is read only when every path,
+key and roadmap id in it has the form the content repository gives one: a path, key or roadmap id of
+another form is a name of the pull request's tree shaping the script's lines. The exit status is 0 when
+nothing is unclassified and there is no problem; 1 for a change unclassified, a problem with the record
+files, a merge that conflicts ("cannot be computed until the conflict with main is resolved"), or a
+problem of the pull request that keeps the check from reading it (the refusals above, a record file main
+has that the pull request edits, an error the script itself reports, such as a goal that does not resolve,
+an output whose lines a name of the tree shapes); 2 when the check or the command failed (a crash, a run
+that outlives five minutes, an output whose transitions cannot all be listed): that is never a finding.
+Every line the command prints has each character that is not printable (a control character, a byte that
+is not UTF-8) written as its escape: the script's lines quote the tree. Throwaway trees an earlier run
+left in `<state>/fingerprints/trees/` are removed after a day. The script lists ten unclassified changes a
+roadmap and counts the rest, and gives the classified ones only as counts, so the command runs it again
+with the pull request's own record file set aside, then with the changes listed so far classified in a
+scratch record of the throwaway tree, until every change is listed and their number is the one the script
+counts (a pull request that changes 318 units of 16 roadmaps takes six runs, about a minute and a
+quarter); nothing that scratch record says is read as a classification, and no fingerprint or digest is
+computed by the worker. The report names each roadmap's changes with the state the worker carries from the
+pull request's own record file (editorial, strengthened or unclassified: a kind only where the script
+itself reads it, below), that file, its entries that classify nothing any more, every problem the check
+prints, what of the script's output it could not read, and the head's full sha on a line of its own, `head
+= "<sha>"`, the value for a kinds file written from the report.
+
+The kinds file is TOML that a person, or an agent asked to classify the changes, writes from a report. Each
+entry names the exact change its author saw, as the content repository's own entries do:
+
+```toml
+head = "0123456789abcdef0123456789abcdef01234567"   # optional: the head the report was read at, as it prints it
+
+[[section]]               # one change: its key and fingerprints, as the report prints them
+key = "Alpha.2.2"
+from_fp = "0123456789ab"
+to_fp = "ba9876543210"
+kind = "editorial"
+note = "a citation renumbered"
+
+[[roadmap]]               # Beta's changes that no [[section]] of this file names, by the check's count and digest
+roadmap = "Beta"
+sections = 3
+digest = "…the 64 hex digits the check prints for that set…"
+kind = "strengthened"
+```
+
+`fingerprints --pr N --template FILE` writes such a file to a new FILE: one `[[section]]` entry for each change
+nothing classifies, with an empty kind, and before each roadmap's entries its `[[roadmap]]` entry for the
+roadmap's whole set, commented out, with the line saying it may take the place of those entries only when
+they all have one kind. Its comments hold keys, fingerprints, README paths and the check's words for what
+changed, never a title or a note of the pull request. An empty kind is refused, with its line.
+
+An unknown key, a kind other than the two words (the check's placeholder included), a `fp_rule` other than
+the script's, or an entry that names no change of the pull request is an error naming its line (exit 2),
+and so is each error of an entry below; a head that does not match exits 1. The record is rebuilt from the
+changes the check reports now. A `[[section]]` entry needs `key`, `from_fp` and `to_fp` and classifies
+only the change with exactly those three; an entry by key alone is an error naming its line, saying to add
+the fingerprints. When the pull request or main has moved since the report, so that the change an entry
+names no longer exists, that entry is an error naming its line, and nothing is written: read the report
+again. A `[[roadmap]]` entry needs `roadmap`, `sections` and `digest`, as the check prints them for the
+set of that roadmap's changes that no `[[section]]` entry of the file names; it classifies that set only
+when the check, run on this merge with the pull request's own record files set aside and the file's
+`[[section]]` entries in place, prints exactly that digest and count for the roadmap, else it is an error
+naming its line and nothing is written. A kind the file gives wins over the pull request's own record (for
+the change, then for its roadmap). `head` is optional: the pull request's head at which the report was
+read (the report prints it, `head = "<sha>"`, and `--json` gives it as `head`), the full sha or a prefix
+of at least seven hex digits that names that commit alone; when it is given and the pull request's head is
+another commit, nothing is written and the command says to read the report again. The entries bind more
+exactly than the pin: a change of the base's fingerprint by main alters a change's `from_fp`, and so its
+`[[section]]` entry and the digest of any set that holds it. The preview prints the head the record is
+built for. A kind the pull request's own record gives is carried only where the script itself bears it
+out. A `[[section]]` entry counts when its key and fingerprints name a change the script lists and every
+entry of the record for that change has that one kind (two kinds for one change classify nothing, as the
+script reads them). A `[[roadmap]]` entry counts only when the script, run with the record as it stands,
+reports no problem with the record files other than entries that classify nothing, no `[[section]]` entry
+of the record for that roadmap is left out, and the script, run with only the `[[section]]` entries kept
+in place, prints for that roadmap exactly the entry's digest and count (the digest of the very set the
+entry would classify). Then the script runs with exactly the record the worker would carry in place, and
+the kinds are carried only when it reports no problem, every change it leaves unclassified is one that
+record does not classify and every other one it does (sets of changes, from the script's own lines for
+that run, every change listed), and its counts are main's records' plus that record's kinds; otherwise
+none is. A record that holds a key, a fingerprint, a roadmap id or a digest of a form the script never
+prints is not read at all. When the script's output was not read in full (a line this reader does not
+know, a count that does not cross-check), nothing is carried from the record and nothing is written. A
+note that is not text is dropped, its kind carried; every entry that is not carried is listed with why.
+The record is written as `[[section]]` entries sorted by key, as text (`Alpha.10` before `Alpha.2`), then
+by fingerprints, each bound to its own section's change and to nothing else. With `--roadmap-entries
+[NAMES]` (bare: every roadmap) a roadmap whose changes that no `[[section]]` entry names all have one kind
+gets one `[[roadmap]]` entry instead, with the digest the check prints for exactly those changes; such an
+entry stops matching as soon as main moves in that roadmap or the pull request alters one more of its
+sections, which is why it is not the default. The file is the pull request's own: the one its head adds
+under `goals/fingerprint-changes/`, rewritten in place, else a new one under the name the check suggests
+(and removed when nothing is left for it to classify). A pull request with several such files is left to a
+person, and a record file main has is never touched. A change nobody classified stays unclassified: the
+record is then written only with `--partial`, and the output lists what remains. The record is printed as
+one to write only when the script, run on the merge with it in place, reads exactly the kinds it gives and
+nothing else, in the same sense as above. Without `--yes` (or with `--dry-run`) nothing is written to
+GitHub or to the pull request's branch, and nothing outside the command's own checkout (which it fetches
+into and checks commits out in, as above) and its throwaway clones: the command prints the record, its
+diff against the present file, and what the check says of the merge with it in place. With `--yes` it
+writes the record inside a worktree of its checkout at the head it read (never through a link), stages
+that one path as a literal path, commits it (`Record the fingerprint changes`), refuses a commit that
+changes anything else, runs the check again on the merge of that commit with the base, and pushes only
+when that reports no problem and nothing unclassified (or `--partial`), with a lease on the head it read:
+a branch that moved is "run the command again", never a force, and a record the branch already holds is
+not pushed again. It pushes only where the fix jobs push (the pull request's author is the operator, or
+both are in `[roadmap] pool`), and, as `layout` does, never to a pull request a human approved, one in the
+merge queue, or one a review or gate round is reading.
+
+The classification is a judgement about the mathematics, and the pull request's reviewer reads it with
+the change: the worker never chooses a kind, never writes the check's placeholder (`kind = "editorial or
+strengthened"`), and never marks a change `editorial` to make the check pass.
+
+The pull request's own record file is no change outside its roadmap folders: a regular file (git mode
+100644 or 100755: not a link, not a submodule) directly under `goals/fingerprint-changes/`, under a name
+the check takes (`NAME.toml`, NAME of letters, digits, `.`, `_` and `-`), that the pull request adds, one
+that neither the branch it merges into, nor its merge base with it, nor the project branch has (a pull
+request stacked on another branch merges into a base that may lack a record main has;
+`fprecords.is_record_path`, `own_records_in`, read from git's NUL-separated `--raw` listing; where the
+project branch cannot be read, no file is the own record). The push gate does not count it under
+`outside-folder`, so no `[gates] outside_folder_allow` entry is needed for it; the review's brief says
+that the pull request adds such a file, names it only in a data file of the job's scratch folder
+(`own-records.md`), and its outside check leaves it out, as does the red team's policy step (each such
+exclusion a literal pathspec, the whole command quoted for a shell); a commit that touches only it leaves
+the roadmap folders byte for byte as they were reviewed, so an AI acceptance stays (`[prreview]
+carry_unchanged`); a reply that records small repairs (`carry_accept`) carries across a push that also
+adds it, and its lines do not count; the record of a review's small repairs (`carry_minor`) does not take
+it for a change outside the folders; a folder changed in its section tags alone beside it is still not
+reviewed (`tags_only`); and a review's repair is made, and carried, over a head that gained it while the
+review or the repair ran. Everything else stays outside, as before: a record file the base has, edited,
+removed or renamed (the content repository's check fails on it, and a reviewer must see it), the folder's
+README, a file in a subfolder, a link or a submodule at a record's place, a file under a name the check
+would not take, the path a rename removes (every listing of the worker names both paths of a rename), and
+any other path beside the record, in the same commit or not. Where the worker reads GitHub's listing of
+the files between two heads instead of git (carried acceptance, the tags-only rule), a record file counts
+as the pull request's own only on positive evidence: the listing gives it as added, GitHub's tree gives it
+as a regular file at the later head, and the folder's entries GitHub gives show that the base branches
+have no file of that name (for carried acceptance, the branch the pull request merges into, read from the
+pull request, the merge base of the later head with it, and the project branch; for the tags-only rule,
+whose listing is against the merge base, the project branch) (`intake.regular_records`,
+`prbatch.folder_entries`). A listing alone cannot tell a record the pull request adds from one main has,
+merged into the branch and edited in the same span: without that evidence (a read that fails, a pull
+request whose base cannot be read) the file counts outside. One an earlier head already had and a later
+commit edits counts outside there too, and a comparison that lists 300 files (the most GitHub lists)
+carries nothing; that costs a review, never an acceptance a change outside earned. The kinds are read by a
+reviewer only when the record is there while a review runs (below): a record added or rewritten
+afterwards, in a push that changes no roadmap folder, keeps the acceptance by the rules above, and a
+repair or fix agent may add, edit or remove it too; such a record is read by the content repository's
+check alone until a later review of the folder.
+
+**The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
+the check, the project branch's copy, on the merge of the head it reviews with the pull request's base
+(first letting the lanes' blobless checkout fetch every file that merge reads, then one to several runs of
+about 15 s: the fetch and the runs take twenty minutes at most in all, the making of the throwaway clone
+and its merge aside, two minutes at most each; the result is kept in the job folder for that head and
+base, so a second attempt runs nothing), and hands the reviewer `scratch/fingerprints.md`: the check's
+counts, the pull request's record file, and each unit of the folder under review whose fingerprint the
+pull request changes, with what the record says of it (`editorial`, `strengthened`, both kinds, or
+nothing), what the check reads of that record (`editorial`, `strengthened`, unclassified, "classified"
+where its output does not tell the kind, or "not known here" where it lists only ten of a roadmap), said
+plainly where the two differ, and the entry's `note` (cut at 600 characters); then why the worker's own
+reading of the record falls short, where it does, and the problems the check reports. Names, titles and
+notes in it are the pull request's text, quoted as data. Step 6 of the brief then has the reviewer read
+each unit the record calls `editorial` as the branch it merges into has it and at the head: when the new
+text requires more, changes a hypothesis or a conclusion, loses a result the unit rested on, or the id now
+names another section, the kind is a finding (P2: the completion recorded for the unit would carry over to
+a statement nobody proved); `strengthened` for a pure rewording is a small correction, and so is a unit
+left unclassified, or one the check does not read as the record says, whose repair names `tauceti-roadmap
+fingerprints --pr N --kinds FILE`. The reviewer never writes or edits the record. When the check cannot be
+made (the project branch has no script, the merge conflicts with the base, the pull request's tree keeps
+the check from reading it, a run crashes or the time runs out, the worker could not run it), the step is
+one line that says which in the worker's own words, with no text of the pull request, and asks the
+reviewer to say so under `## Not verifiable` and not to guess; the review goes on, and a check that failed
+is tried again by the next attempt. With the setting off no check runs, there is no report, and step 6
+reads as it did without it; that is all the setting switches off. The pull request's own record is no
+change outside its folders whatever it says, for the push gate, the brief's sentence and outside check,
+the red team's policy step and the carried acceptances above, none of which reads the kinds.
+
 The outside-folder check diffs a pull request's branch against the merge base with the branch it
 merges into. For most that is the project branch; a stacked pull request, whose base is another
 roadmap pull request's branch (`roadmap/<parent>`), carries the parent's folder relative to main, so
@@ -1239,6 +1562,20 @@ it is checked against `origin/<its base branch>`, which the worker fetches first
 (its review gate and its repair), the gate lane and their briefs' gate commands read the base from
 the pull request (`base.ref`); `tauceti-roadmap gate <worktree> <Name> --base origin/roadmap/<parent>`
 does the same by hand. The dependency check still reads the board's merge order.
+
+A gate round answers for one roadmap folder of a pull request that may add or edit others. In a mode
+other than "add", what the pull request held in its other roadmap folders when the round began is no
+change outside the folder, as in the review lane's repair: the roadmap folders it adds or edits, found
+as the intake finds them, from its changes at the commit the round took since the merge base with its
+base branch (for a stacked pull request, the branch below it) and the folders holding a README.md
+there, and the index files of the families above them and above the round's own folder. What the round
+itself changes there since that commit is a problem of its check, listed with the gate's: a request
+about another folder is left to the pull request's author. Where the pull request holds any of these, a
+round that merged a branch into the pull request's or rewrote its commits is a problem as well, since its
+own changes can then not be read. When the commit or
+the base is not known, or git cannot say, nothing more is allowed than before. The gate command in the
+round's brief carries `--round-head <commit>` and reads all of this the same way. Under "add" nothing
+changes: another roadmap's folder is held to the additive rule.
 
 States are the labels `state:available`, `claimed`, `submitted`, `done`, `blocked` and
 `needs-references`. A job issue carries exactly one: every state change adds the new label first and
@@ -1255,11 +1592,11 @@ read as an instruction.
 
 | Kind | Reads | Writes | Who may take it | Checked before submission |
 | --- | --- | --- | --- | --- |
-| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages | `packages/<Name>/target.md`, `sources.toml` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
-| design | `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml` | daily cap | plan.json schema, sources manifest, residue, dependency check |
-| package | accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml` | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
+| target | the filed form (quoted as data), roadmaps, open roadmap PRs, packages, libraries | `packages/<Name>/target.md`, `sources.toml`; the worker writes `filed.md` | anyone | Verdict/Name/Base/Owner header, sources manifest if changed |
+| design | `filed.md`, `target.md`, roadmaps, libraries, merge order | `design/README.md`, `design/plan.json`, `sources.toml`; the worker writes `filed.md` | daily cap | plan.json schema, sources manifest, residue, dependency check |
+| package | `filed.md`, accepted design and its review | `README.md`, `Suggested.lean`, `metadata.toml`, `sources.toml`; the worker writes `filed.md` when the package has none | anyone | every text gate, the section check, the citations of other roadmaps on its supplier lines, sources manifest, elaboration |
 | review | the board PR's head (read-only) | a comment on the board PR in the review shape (from its report and verdict) | not an author's operator (or, with `separation = "agent"`, not the authoring agent and model; with `"family"`, not the authoring family of models) | verdict schema, report header, reviewed files untouched, an acceptance's adversarial table with computed values |
-| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes |
+| fix (design/package) | the review's comments | commits pushed to the board PR's branch | its owner (a fresh review follows) | a section for every finding of the review, gates, the citations of other roadmaps on the supplier lines its change writes; for a design, the problems of the plan's check that the plan did not have before the repair (a `gap:<slug>` prerequisite left behind by an entry it removed) |
 | redteam | the board PR's head (read-only) | a comment on the board PR in the red-team shape | the agent and model the pass requires | report header, checkout untouched, a pass with no finding has its adversarial table with computed values |
 | fix (red team) | the round's pass reports | commits pushed to the board PR's branch | its owner | a section for every finding of the round's passes, the package's gates, the citations of other roadmaps on the supplier lines its change writes, elaboration, the targeted build in a roadmap checkout |
 | port | the merged, red-teamed package | branch `roadmap/<kebab-name>` on the operator's fork, the roadmap PR; the merge-order file when it places the roadmap | anyone | commit made, full gate with build, the citations of other roadmaps on its supplier lines, synopsis |
@@ -1280,6 +1617,57 @@ backticked Lean name only for a declaration of `Suggested.lean`. The text gates 
 the roadmap's own the README claims exists in the file, a name on a completed item's `*In Tau Ceti:*`
 line being a library declaration and not such a claim); none counts declarations or examples, and
 there is no minimum size.
+
+**The filed text.** What was filed for a target (its form: statement, why it matters, known sources,
+suggested name, licence class) is the specification of the roadmap made from it. The worker writes it
+whole to `packages/<Name>/filed.md`, one section per target (its job and board issue, a line saying
+where its text was read, then each field under a fixed heading, every line quoted and neutralised as
+data): the target lane when it triages the target (its brief quotes the text up to 20,000 characters
+and, where it cuts, says so and names the file), and the design lane into its own package, with every
+target merged into it (`absorbed`). Each target's text is read from its own board issue as it stands
+when the file is written, split only at the form's own five field headings (`board.split_target_form`:
+a filer's own `### ` lines stay in their field), so the file follows an edit of the issue until the
+design has written it. The board's record of a target, the form in the job's spec that `board sync`
+appends to the issue and that the design job and every job a target is merged into carry, is bounded:
+each field keeps at most 4,000 characters, less when the issue body would pass GitHub's limit of 65,536
+characters (`board.fit_spec`), and none at all when even that does not fit, and says where it stops; the
+record is only the fallback, and the issue number the pointer. No body is sent over the limit: a target
+merged into one whose issue has no room left is parked for a person, with a note on the merged target's
+issue. A filed form too long to leave room for the record (more than 64,534 characters once its comment
+marks are written out) is left unsynced, with a line in `board sync`'s output; `targets file` and
+`targets file-many` measure a form the same way before filing it, and file none that long, each with a line
+saying so. When an issue is not on the board, or was deleted, the record is used, and the file and every
+brief that names it (the brief pinned for a browser model included) say that a field may be cut; a file
+written so is rebuilt from the issues at the next round that can read them all, when its headings name at
+most 21 issues, its roadmap's own target among them. Any other failed read ends the round, to be tried
+again. A target imported from an intention is named as such (split at the intention form's own headings),
+with each field its import or the board's record cut marked; a target the explorer's queue moved here has
+no filed text. Every brief that writes or judges the roadmap text (design, package, port, the fixes, the
+gate rounds, the reviews, the red-team passes, the pull-request reviews and the brief pinned for a browser
+model) names the file and includes `prompts/sections/filed-text.md`: each filed statement is carried as
+filed, with its status and its citations (where a standing rule meets it, in the form that lets it stay:
+a citation of its owner, a precise statement of an informal one); what an agent adds is listed apart; its
+own doubts are reported, never acted on; but a review's finding that a statement is false stands, the
+repair that answers it records the change (`corrected: <finding id>`), and every later round carries the
+corrected statement and repeats the row (the reports are under the package's `reports/`, which the
+pull-request review is also given). The report of a design, package or port maps each numbered section of
+the filed text to its place in the roadmap (a one-paragraph target gets one line). The reviews hold the
+roadmap to it in a step of their own: a filed headline dropped or replaced, or a status made weaker than
+filed, is P1; any other filed statement dropped, weakened, strengthened or re-pointed is P2. A package
+made before the file existed gets it from the next lane that needs it, rebuilt from the board issue of
+the target its jobs name as their origin (`target:<issue>`, recorded by `board sync`): the package lane
+writes it into the package, every other lane into its scratch folder (`the filed text, rebuilt from board
+issue #N, is in …` in the round log). A pull-request review holds a roadmap to the filed text only when
+the board's port opened that pull request; another author's roadmap of the same name gets none. A roadmap
+with no filed text (an import, another author's pull request, a target issue that is not on the board)
+gets a brief that says so in fixed words, each starting with `none`, and its reviews make no remark about
+fidelity. The file is the worker's alone: after every agent run it is put back as the worker wrote or
+found it (written beside and moved into place, never through a link or a hard link), and whatever an
+agent puts in its place, or creates where there is none (a file, a link, a folder), is removed; a failed
+round's work in progress never brings it back. The file repeats what the filer wrote in the public issue.
+Deploy the intake before the workers: an intake of an older version refuses `filed.md` in a triage or
+design submission. A known limit: a target merged into a design after the design ran is in the design
+job's inputs, but not in the `filed.md` that design wrote, nor in a copy rebuilt from the origin target.
 
 Before the agent of a package fix (or of a red-team fix on a board pull request) runs, the lane runs
 the package gate on the package as it stands. It removes `<a id>` anchor tags itself (internal links
@@ -1325,10 +1713,24 @@ is given the material as files and whose text is checked (three headed paragraph
 pull-request number, date, file name or review history) before anything is written. What it
 summarises depends on the pull request's files. One that adds a roadmap's README gets a summary of
 the roadmap, read from the README at its head (**What this roadmap builds.**, **Why Tau Ceti wants
-it.**, **Approach and generality.**). One that changes the README or `Suggested.lean` of a roadmap
-already on its base branch gets a summary of the revision, read from the two texts, their
-differences against the merge base and the author's description (**What this revision changes.**,
-**Why the change is made.**, **What the roadmap keeps.**). A pull request that changes no roadmap
+it.**, **Approach and generality.**). For a supplier roadmap (its own headline is not the result its
+programme is after: a base text, a framework, a general roadmap written for a family, a part below
+the top of a roadmap in several parts, one that says it serves another), the agent is asked to open
+**Why Tau Ceti wants it.** with the end goal: its first sentence names the headline theorem or
+theorems the roadmap ultimately serves, by the name of the roadmap that states them and in one plain
+clause of mathematics, and the roadmaps between; then what the theory unlocks. The end goal is taken
+from the README (its **Summary.**, downstream consumers and supplier statements), and none is named
+when the README names none. A review's repair of such a block is held to the same rule
+(`summary.SUPPLIER_WHY`); a summary of a revision has no such rule. Where the README places the
+roadmap in a series of roadmaps, or says it is preliminary to a result that later roadmaps are to
+prove, the agent is asked to open **What this roadmap builds.** with what the series is after and
+which part this roadmap holds, taken from the README alone (`summary.SERIES_OPENING`); a review's
+repair that writes the block anew follows the same rule, and a block that lacks the opening is not a
+finding by that alone. One that changes the README or
+`Suggested.lean` of a roadmap already on its base branch gets a summary of the revision, read from
+the two texts, their differences against the merge base and the author's description (**What this
+revision changes.**, **Why the change is made.**, **What the roadmap keeps.**). A pull request
+that changes no roadmap
 text, or that adds several unrelated roadmaps without a marker naming one, gets none. A block of the
 right kind is left alone (`--force` rewrites it); a block of the other kind, such as a summary of the
 whole roadmap on a revision, is replaced; a description without a block gets one for a pull request
@@ -1372,6 +1774,15 @@ the copy.** `tests/test_citereader.py` compares the two when the environment var
 `TAUCETI_ROADMAP_READER` names the reader's file in a content checkout, and is skipped otherwise:
 
     TAUCETI_ROADMAP_READER=~/TauCetiRoadmap/.github/scripts/gen_umbrella.py .venv/bin/python -m pytest tests/test_citereader.py
+
+The section check's tests that run the content repository's own scripts (`tests/test_section_check.py`,
+the `real` fixture: a cited roadmap of an open pull request, a source's lemma on a needs line, a name in
+words, a cycle through a supplier, a supplier the script stops on) run when the environment variable
+`TAUCETI_ROADMAP_SCRIPTS` names the `.github/scripts` directory of a content checkout, and are skipped
+otherwise. They copy the directory into a temporary repository and run the copy there; the directory
+named is only read, so it is as trusted as whoever sets the variable:
+
+    TAUCETI_ROADMAP_SCRIPTS=~/TauCetiRoadmap/.github/scripts .venv/bin/python -m pytest tests/test_section_check.py
 
 Every copied constant must have the reader's value, and every copied function the reader's code
 (docstrings and comments aside); a difference names what to mirror. One input of the reader comes from
@@ -1801,7 +2212,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `max_folders` | `10` | a pull request editing more roadmap folders than this is a chore and not reviewed, unless it adds the README.md of every one of them |
 | `small_change_lines` | `150` | a re-review whose folder changed by at most this many lines (insertions plus deletions) since the head the previous review read is incremental |
 | `diff_cap_lines` | `2000` | lines of the folder's diff since that head the reviewer gets in `changes.md` |
-| `review_changes_of_merged` | `false` | a review that is not incremental, of a roadmap folder whose `README.md` is on the pull request's base branch, reviews the change instead of the whole folder (below): `changes.md` holds the folder's change since the merge base, every passage it adds or changes and every untouched passage it affects is reviewed, and a defect in other untouched text is a non-blocking remark (`Untouched text: …`) for a separate pull request, which a repair leaves alone; off: such a review is full |
+| `review_changes_of_merged` | `false` | a review that is not incremental, of a roadmap folder whose `README.md` is on the pull request's base branch, reviews the change instead of the whole folder (below): `changes.md` holds the folder's change since the merge base, every passage it adds or changes and every untouched passage it affects is reviewed, and a defect in other untouched text is a non-blocking remark (`Untouched text: …`) for a separate pull request, which a repair leaves alone, in an incremental re-review of such a folder too; off: a review that is not incremental is full, and an incremental re-review has no such rule |
 | `carry_minor` | `false` | an acceptance with small corrections applies them in one small commit on a pool author's pull request (and, in reviews before 2026-11-18, a review whose every finding is P3 ended with its repair): no further review of that folder is filed for the repaired head, and the pull request is labelled once every folder is settled (below) |
 | `carry_unchanged` | `true` | a head that moved without changing the pull request's roadmap folders (a rebase, a merge of the base branch) keeps the acceptance of the head it came from: the label stays and no review of the new head is filed (below) |
 | `carry_unchanged_folders` | `true` | the same folder by folder, on a pull request with several roadmap folders: a folder whose latest review settled the files it still holds is not reviewed again when another folder's repair moves the head, and counts as accepted there; a waiting round of a folder whose files did not change stays on the board (below) |
@@ -1814,6 +2225,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `repair_index` | `true` | such a repair of a nested roadmap may also edit the family's `README.md`, when the pull request itself changes that file, for findings about what the index says of the roadmap reviewed |
 | `statement_hygiene` | `true` | the push gate's statement-hygiene scan of Suggested.lean (count `statement-hygiene`; every push gate and `tauceti-roadmap gate` run it): `Nonempty`/`∃` isomorphism headlines, choice in data, `letI`/`haveI` in signatures, `[Fintype k]` beside `[Field k]`, `ULift`, instance removals, `HEq`/`cast`/`eqToHom` conclusions (P3), duplicate statements (P2); each hit names its line, severity and repair, and a review reports it as a finding |
 | `repair_merges_base` | `true` | a repair of a pool author's pull request (`repair_pool`) first merges the base branch into the pull request's branch when the branch's Lake pins (manifest, toolchain, lakefile) are behind it and the branch changed none of them itself; a merge that conflicts is not made |
+| `fingerprint_report` | `true` | each review job runs the content repository's fingerprint check on the merge of its head with the base and gives the reviewer the changes of the folder's units with what the pull request's record says of each and what the check reads of it, and a step of the brief that checks each `editorial` against the text ("The review reads the kinds", above); a check that cannot be made is one line of the brief, never a failure of the review; `false`: no check, no report and no step, and nothing else changes (the pull request's own record is no change outside its folders either way) |
 
 The review runs on the review models: `[agents.lanes.prreview]` pins them, and without that table the
 lane uses `[agents.lanes.review]`'s. For example
@@ -1906,10 +2318,39 @@ reviewer's list of failed checks (`gate.md` in the scratch folder) gives each fa
 words with its kind and its hits, and no label; the reviewer drops a false positive (and says so in
 one line, `Automatic checks set aside as false positives: …`, for the operator), turns a real failure
 of a substance rule into a finding or a small correction in its own words, and of a format rule into
-a format note. The build failing or a real cycle or upward supplier is always a finding. The lane
+a format note. The build failing or a real cycle or upward supplier is always a finding. Four checks
+are held so (`HARD_CHECKS`), each with one plain name used alike in the list, the brief and the refusals:
+"the targeted build", "the dependency check", "the section check" (its blocking lines) and, under
+`supplier_gaps = "add"`, "the supplier-gap check". The list prints the name under the failed check,
+before its hits, with what a real failure means. The lane refuses an acceptance at a head where one of
+them failed unless a set-aside line names it (the refusal lists those it does not name); refuses a
+set-aside line that names one that did not fail at this head (by design also where none failed: a line
+that only mentions one of the names is refused, whatever the verdict), or that gives the names and nothing else
+(no reason can be judged from its words; a line of names alone gives none); and reads only lines posted
+as written (not in a fenced block, an HTML comment, a link reference definition or a quotation), each on
+its own. A name mentioned
+without setting the check aside ("the section check passed") still counts as named. A head whose
+README.md or Suggested.lean the worker could not read as a regular file (missing, a symbolic link, not
+a regular file) has the gate's `missing-files` alone: the list says that no other check ran, and the
+lane refuses any acceptance there, with or without a set-aside line. The lane
 refuses a report whose posted parts name a check's label (`prnum`, `readme-ids-missing`, "gate:
 residue"), a file or folder of the worker, a job id or a local path, and asks for the sentence.
 The worker's own pushes (ports, repairs) still pass every rule, form included.
+
+The gate reads every file of the tree it checks through `gates.tree_file`, and so do the lanes for every
+file of a pull request's head or snapshot and of their own worktree, the snapshots of other pull requests
+included (`worktree_read`, `sibling_readmes`, `lake_pin`): each component below the tree is opened without
+following a symbolic link, and only a regular file of at most 16 MiB is read. A file of the board checkout,
+a job's folder or the content checkout is read the same way when it goes through `worktree_read` (a
+package's README, Suggested.lean or manifest read by the shared tools of the lanes); the package lanes'
+other reads of the board's package folder read it as it is. Whether a path is there is asked without
+following a link wherever the gate and these lanes ask it: a link is there, whatever it points at. A
+file that is not read is a problem in fixed words that name paths of the tree, never what a link points
+at: under `missing-files` for README.md and Suggested.lean (then nothing else runs), under `metadata` for
+the topic file, under `source-material` for any other file of the folder or a changed file outside it,
+and in a lane a line of the round's log. A gate round on a head whose README.md is not a regular file
+stops before its agent; a red-team pass with no finding on such a head is refused. A head whose pin file
+is a link gets a pin of its own, never its target's; the operator's own Lake checkout is read as it is.
 
 A README may carry section tags, which the roadmap repository's own tool assigns and checks
 (`.github/scripts/section_tags.py`): an anchor `<a id="7k2qxm"></a>` glued to a unit's heading or
@@ -1978,7 +2419,7 @@ changed or removed section, depends on a changed statement, or is contradicted b
 defect in other untouched text is not a finding but a small correction or format note whose title
 begins `Untouched text:`, with its place, for a separate pull request. The whole folder is in the
 worktree as context, and the automatic checks still cover all of it (a build failure, a cycle or an
-upward supplier stays a finding wherever it lies). The report's summary opens with the review of the
+upward supplier, or a blocking line of the section check, stays a finding wherever it lies). The report's summary opens with the review of the
 change against the base branch, its number of changed lines and the merge base's short sha; its
 verdict notes say `review of the change against <branch>: <N> changed lines since <sha7>`. A
 re-review that is not incremental is such a review too, and first checks the previous findings
@@ -1986,9 +2427,18 @@ finding by finding, as a full review does. Everything else is a full review's: t
 report, the acceptance and the label. A repair after such a review (`repair_pool`) leaves alone the
 untouched text the `Untouched text:` remarks point at, and an acceptance whose only small corrections
 are such remarks applies nothing (`carry_minor`). A roadmap the pull request adds gets a full review,
-an incremental re-review stays incremental, and a git failure while reading the base branch or the
-merge base gives a full review, never a failed job; with the setting on, the round's log says which
-mode it chose and, for a full review, why (`review mode: full (… not compared with origin/main: …)`).
+and a git failure while reading the base branch or the merge base gives a full review, never a failed
+job. An incremental re-review stays incremental (`mode` `incremental`). When its folder is on the base
+branch and the worker read the change since the merge base in that round, it keeps the rule on
+untouched text: beside `changes.md` (the change since the previous head) the worker writes
+`base-changes.md`, the folder's change since the merge base; the brief says that a remark on text the
+pull request neither changes nor affects is an `Untouched text:` remark; and the repair and
+`carry_minor` treat those remarks as after a review of the change. When that change could not be read,
+it is a plain incremental re-review. A gate round that answers a review leaves an `Untouched text:`
+remark alone too (its brief says so; a review's own repair goes by the review's mode). With the setting
+on, the round's log says which mode it chose, whether an incremental re-review is one of a change, and
+why a full review, or an incremental re-review, is not one (`review mode: full (… not compared with
+origin/main: …)`, `review mode: incremental, not of a change (…)`).
 
 With `carry_minor`, a review that accepts with small corrections ends the loop for its folder on a
 pool author's pull request: the same job applies the corrections (the repair brief asks for them and
@@ -2782,12 +3232,13 @@ the suggestion (…)`; `--again` asks all the same). Without such a reply the su
 
 ### Rewriting the opening overview (`overview`)
 
-The README-shape brief opens a roadmap with an overview a mathematician can read cold: what it builds,
-its two to four headline theorems in ordinary language with their real hypotheses, the two to five
-neighbours in Tau Ceti that place it (one clause each, never the full supplier list), and a short
-guide to the layers. `tauceti-roadmap overview` writes it for the READMEs of open pull requests, with
-the agent and model of the `summary` command (`--agent`, `--model`; run it with the fix model, not a
-review model), from `prompts/overview.md`:
+The README-shape brief opens a roadmap with an overview a mathematician can read cold: for a
+roadmap written for a result it does not itself state, first that end goal and the roadmaps
+between; what it builds, its two to four headline theorems in ordinary language with their real
+hypotheses, the two to five neighbours in Tau Ceti that place it (one clause each, never the full
+supplier list), and a short guide to the layers. `tauceti-roadmap overview` writes it for the
+READMEs of open pull requests, with the agent and model of the `summary` command (`--agent`,
+`--model`; run it with the fix model, not a review model), from `prompts/overview.md`:
 
     tauceti-roadmap overview --pr 1201 [--pr 1187] [--list] [--force]       # proposals only
     tauceti-roadmap overview --pool [--accepted-only] --yes [--pace 2] [--limit N]
@@ -3588,7 +4039,7 @@ machine are here:
 | `workers/<id>/board`, `content` | the worker's checkouts of the packages and content repositories |
 | `workers/<id>/port/<Name>`, `pr/<Name>` | worktrees for the port lane and for work on a pull request branch; their `.lake/packages` is a link to `lake/<pin>/packages`; removed after the lane submits, and at worker start when the roadmap has no open job (only git worktrees of the content checkout under `pr/` and `port/`; `build/` holds the worker's snapshot of the briefs and is never swept) |
 | `lake/<pin>/packages` | the machine's one copy of the Lake packages (Mathlib and Tau Ceti oleans, about 16 GB) per pin of the content repository's manifest, toolchain and lakefile, shared by every worktree of every worker; `lake exe cache get` fills it once (`.ready` marks it, with the pin) |
-| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`) |
+| `workers/<id>/jobs/<JOB>/` | brief, agent logs (`run-N.out` with START/USAGE/MODEL-CHANGED/EXIT lines, `run-N.err`, the raw events `run-N.jsonl`), scratch (with the worker's `citations.md` and `signatures.md`), problems, gate result, `usage.jsonl`, the pin a build job waits for (`lake-wait.json`, see "Disk space") and a targeted build refused for disk space (`build-wait.txt`); removed by its worker once nothing has written to it for `[worker] keep_job_days` days (default 3), unless a submission of the job is still to be finished (`pending-push.json`); of a job whose last run's session changed model only `model-changed.txt` stays, for the job's next round |
 | `workers/<id>/usage.jsonl` | the tokens of every agent run of this worker (`tauceti-roadmap usage`) |
 | `open-roadmaps/mirror.git`, `open-roadmaps/index.json` | the bare mirror of the roadmap repository with the head of every open roadmap pull request (`refs/open/<n>`), and their index; shared by the host's workers, rebuilt at most every half hour |
 | `open-roadmaps/tokens-<pin>.txt` | the identifiers of the pinned Mathlib and Tau Ceti sources, for `roadmaps resolve` |
@@ -3654,8 +4105,9 @@ container launcher for instance. The worker runs `<netjail> <agent argv...>` wit
 * the agent's trimmed environment (home, path, locale, the agent's config directory and API key,
   never a GitHub token), plus `NETJAIL_FORWARDER`, the path of the bundled `nsforward.py`, which the
   bundled jail runs inside the namespace and another launcher may ignore;
-* the launcher in its own process group, killed as a group (SIGKILL) on the wall-clock timeout or
-  a stop: a launcher whose agent outlives it (a container a daemon runs) must stop it some other way.
+* the launcher in its own process group, killed as a group (SIGKILL) on the wall-clock timeout, on
+  a stop, or when the worker can no longer read the agent's events: a launcher whose agent outlives
+  it (a container a daemon runs) must stop it some other way.
 
 The launcher runs the agent in that directory with that environment and exits with the agent's
 exit status. The worker calls `<netjail> /usr/bin/true` (exit 0) to decide that it is usable.

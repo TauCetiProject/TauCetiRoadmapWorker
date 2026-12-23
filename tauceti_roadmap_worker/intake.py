@@ -1049,12 +1049,20 @@ def absorb(ctx, job: Job, into: str, jobs: list[Job]) -> str:
         ctx.board.comment(job.number, f"Parked for a human: the triage merges `{job.id}` into `{into}`, which is not an "
                                       "open target or design on the board.")
         return f"parked: {into} is not an open target or design"
-    entry = {"target": job.id, "issue": job.number, "form": job.inputs.get("form", {})}
+    # (the merged target's record, bounded as `board sync` bounds it: the survivor's spec and the note below stay
+    # within GitHub's limit, and its whole form stays in its own issue, which the lanes read)
+    entry = {"target": job.id, "issue": job.number, "form": board.bound_form(job.inputs.get("form", {}), board.RECORD_BOUND)}
     absorbed = [a for a in survivor.inputs.get("absorbed", []) if a.get("target") != job.id] + [entry]
     seen = {a["target"] for a in absorbed}
     absorbed += [a for a in job.inputs.get("absorbed", []) if a.get("target") not in seen]   # what it had absorbed
     survivor.inputs["absorbed"] = absorbed
-    ctx.board.update_spec(survivor)
+    try:
+        ctx.board.update_spec(survivor)
+    except board.SpecTooLong:
+        # The survivor's issue has no room left for another merged target's record: nothing is written there.
+        ctx.board.comment(job.number, f"Parked for a human: the triage merges `{job.id}` into `{survivor.id}`, whose "
+                                      "issue has no room left for the record of another merged target.")
+        return f"parked: no room left in the issue of {survivor.id}"
     if survivor.kind == "design":
         statement = board.neutralise(str(entry["form"].get("statement", ""))).strip()
         sources = board.neutralise(str(entry["form"].get("sources", ""))).strip()
@@ -1811,8 +1819,18 @@ def sync_targets(ctx) -> list[str]:
         if not form.get("statement") or not name:
             out.append(f"#{issue['number']}: target form incomplete (statement and a usable name are needed)")
             continue
-        job = board.new_job(board.make_id("target", name), inputs={"form": form, "issue": issue["number"]})
-        body = board.neutralise(issue.get("body") or "") + "\n\n" + board.encode_spec(job)
+        # The record is bounded (`board.fit_spec`): the issue keeps the filer's text whole, and the body, that text
+        # and the spec, stays within GitHub's limit; the lanes read the form from the text (`filed`).
+        job = board.new_job(board.make_id("target", name),
+                            inputs={"form": board.bound_form(form, board.RECORD_BOUND), "issue": issue["number"]})
+        text = board.neutralise(issue.get("body") or "") + "\n\n"
+        room = board.BODY_LIMIT - len(text)
+        if room < board.SPEC_ROOM or not board.fit_spec(job, room):
+            out.append(f"#{issue['number']}: the target form is too long for the board to add its record to the issue "
+                       f"(at most {board.BODY_LIMIT - board.SPEC_ROOM - 2:,} characters once its comment marks are "
+                       "written out); left as it is")
+            continue
+        body = text + board.encode_spec(job)
         ctx.gh.write("PATCH", f"repos/{repo}/issues/{issue['number']}", {"body": body})
         job.number, job.labels = issue["number"], [label["name"] for label in issue.get("labels", [])]
         ctx.board.set_state(job, "available")
@@ -2248,8 +2266,10 @@ def review_folders(entry: dict, active_dir: str, completed_dir: str, on_main: se
     `openroadmaps.inventory` entry and `on_main`, the folders holding a README.md on main
     (`openroadmaps.readme_folders`).
 
-    A roadmap folder is a folder under `active_dir`, at any depth, named like a roadmap (`NAME_RE`:
-    `references/` is not one), that holds a README.md at the head: one the pull request adds or
+    A roadmap folder is a folder under `active_dir`, at any depth, named like a roadmap in every
+    component of its path (`NAME_RE`: `references/` is not one, and no folder below a directory named
+    otherwise is: a pull request chooses its paths, and a folder's path goes into job names, briefs and
+    command lines), that holds a README.md at the head: one the pull request adds or
     changes, or one on main it does not remove (a README the pull request leaves alone is at its head
     as at its merge base). A folder with a roadmap folder below it is a family's index
     (`RepresentationTheory/`), not a roadmap. Each changed file belongs to the nearest roadmap folder
@@ -2269,7 +2289,7 @@ def review_folders(entry: dict, active_dir: str, completed_dir: str, on_main: se
         if path.endswith("/README.md"):
             folder = path[len(active):-len("/README.md")]
             (readmes.discard if change == "removed" else readmes.add)(folder)
-    roadmaps = {d for d in readmes if d and re.fullmatch(board.NAME_RE, d.rsplit("/", 1)[-1])}
+    roadmaps = {d for d in readmes if d and all(re.fullmatch(board.NAME_RE, part) for part in d.split("/"))}
     # a roadmap with sub-roadmaps below it is a family index (its README is a table of contents, not reviewed)
     # unless the configuration names it as a roadmap in its own right (`prreview.parent_roadmaps`)
     index = {d for d in roadmaps if any(other.startswith(d + "/") for other in roadmaps)} - set(parents)
@@ -2315,7 +2335,12 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
     Only a pull request every changed file of which lies inside a roadmap folder of its plan can have
     one (`review_plan`; a chore's plan is left alone): what else a pull request changes (a family's
     index, a file under the completed directory, a repository file, a folder's `metadata.toml` outside
-    the plan) is read by the reviews of its folders, so none of them is exempted then. A candidate is a
+    the plan) is read by the reviews of its folders, so none of them is exempted then. The pull
+    request's own fingerprint-change record, which it adds (`own_record_listed`; against the merge base, as
+    the inventory lists, and shown absent from the base branch and regular, `regular_records`), is not such a
+    file:
+    of a folder changed in its section tags alone it can classify only what those anchors changed,
+    and the content repository's check reads it against the change. A candidate is a
     folder whose one listed change is its README.md, modified, and whose README at the head carries a
     tag: one GraphQL read of those READMEs (`prbatch.blob_texts`, kept in the object cache by commit),
     then, for those with a tag, the merge base (`prbatch.merge_bases`, one REST comparison per head,
@@ -2325,6 +2350,19 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
     the folder: its verdict counts, whatever the change), and for which nothing is read."""
     active = ctx.cfg.roadmap.active_dir.strip("/")
     heads = {int(e["pr"]): str(e.get("head") or "") for e in listed}
+    def record(f: dict) -> bool:
+        return own_record_listed(str(f.get("path") or ""), str(f.get("change") or ""), str(f.get("previous") or ""))
+
+    def inside(entry: dict, files: list[dict]) -> bool:
+        prefixes = [f"{active}/{folder}/" for folder in plans.get(int(entry["pr"]), ({}, ""))[0]]
+        paths = [str(x) for f in files for x in (f.get("path"), f.get("previous")) if x]
+        return bool(paths) and all(any(path.startswith(prefix) for prefix in prefixes) for path in paths)
+    # (a record's mode is read only for a pull request whose every other file lies in its planned folders)
+    asked = [(heads[int(e["pr"])], str(f.get("path") or "")) for e in listed
+             if heads[int(e["pr"])] and plans.get(int(e["pr"]), ({}, ""))[0] and not plans[int(e["pr"])][1]
+             and inside(e, [f for f in e.get("files") or [] if not record(f)])
+             for f in e.get("files") or [] if record(f)]
+    regular = regular_records(ctx, repo, asked, batch, bases=(ctx.cfg.project.branch,)) if asked else set()
     candidates: dict[int, list[str]] = {}
     for entry in listed:
         number = int(entry["pr"])
@@ -2332,8 +2370,9 @@ def tags_only_folders(ctx, repo: str, listed: list[dict], plans: dict[int, tuple
         if why or not folders or not heads[number]:
             continue
         prefixes = [f"{active}/{folder}/" for folder in folders]
-        paths = [str(x) for f in entry.get("files") or [] for x in (f.get("path"), f.get("previous")) if x]
-        if not paths or not all(any(path.startswith(prefix) for prefix in prefixes) for path in paths):
+        files = [f for f in entry.get("files") or [] if not (record(f)
+                                                             and (heads[number], str(f.get("path") or "")) in regular)]
+        if not inside(entry, files):
             continue                     # it changes something outside its planned folders
         for folder, prefix in zip(folders, prefixes):
             mine = [f for f in entry.get("files") or [] if str(f.get("path", "")).startswith(prefix)
@@ -2663,19 +2702,88 @@ def carried_from(comments: list[dict], head: str) -> str:
     return ""
 
 
-def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir: str) -> int | None:
+def own_record_listed(path: str, change: str, previous: str = "") -> bool:
+    """Whether a file GitHub lists as changed (`path`, how: `change`, the REST listing's `status` or the
+    inventory's `change`, and the old path of a rename, `previous`) may be the pull request's own
+    fingerprint-change record: one listed as added at a record file's place (`fprecords.record_path`), not
+    by a rename or a copy. That is not enough: GitHub's listing says how the file changed between two
+    commits, not what the base branch has, and a record file the base has, brought in by a merge of the
+    base branch and edited in the same span, is listed as added too. So the callers take it as the own
+    record only on positive evidence that the base branch and the merge base lack it, and that it is a
+    regular file (`regular_records`). An edit, a removal or a rename of a record file is listed as such,
+    and counts outside the roadmaps."""
+    from . import fprecords         # here: fprecords imports relayout, which imports this module
+    return change == "added" and not previous and fprecords.record_path(path)
+
+
+def regular_records(ctx, repo: str, wanted: list[tuple[str, str]], batch: int = 15,
+                    bases: tuple[str, ...] = ()) -> set[tuple[str, str]]:
+    """The (commit, path) pairs of `wanted` that git holds at that commit as a regular file (mode 100644 or
+    100755: not a link, not a submodule) and that each revision of `bases` (a branch name or a commit) is
+    shown to lack: its folder listed there with no entry of that name (`prbatch.absent_entries`). All read
+    from the folders' entries in one go (`prbatch.folder_entries`). GitHub's listings of changed files give
+    no mode and say nothing of what a base has: a record file is the pull request's own only on this
+    positive evidence, and a pair GitHub did not answer for, at the commit or at a base, is none."""
+    from . import fprecords         # here: fprecords imports relayout, which imports this module
+    wanted = list(dict.fromkeys(wanted))
+    asked = [*wanted, *((rev, path) for _sha, path in wanted for rev in bases)]
+    found = prbatch.folder_entries(ctx.gh, repo, {(rev, path.rpartition("/")[0]) for rev, path in asked}, batch)
+    modes = prbatch.entry_modes(ctx.gh, repo, wanted, batch, found=found)
+    lacking = prbatch.absent_entries(ctx.gh, repo, [(rev, path) for _sha, path in wanted for rev in bases], batch,
+                                     found=found)
+    return {(sha, path) for (sha, path), mode in modes.items()
+            if mode in fprecords.REGULAR and all((rev, path) in lacking for rev in bases)}
+
+
+def pull_base(ctx, repo: str, number: int) -> str:
+    """The branch pull request #number merges into (`pulls/N`, `base.ref`); '' when it cannot be read."""
+    try:
+        data = ctx.gh.api(f"repos/{repo}/pulls/{int(number)}") if number else None
+    except GHError:
+        return ""
+    ref = ((data or {}).get("base") or {}).get("ref") if isinstance(data, dict) else ""
+    return ref if isinstance(ref, str) else ""
+
+
+COMPARE_FILES = 300            # files GitHub's comparison of two commits lists at most
+
+
+def folder_change_lines(ctx, repo: str, old: str, new: str, folders, active_dir: str, number: int = 0) -> int | None:
     """Insertions plus deletions between `old` and `new` inside the roadmap folders `folders` (names
-    under `active_dir`); None when the comparison cannot be read or a file outside them changed (then
-    nothing is carried)."""
+    under `active_dir`); None when the comparison cannot be read, lists as many files as GitHub lists at
+    most (what lies past them is not known), or a file outside them changed, under its path or the old
+    path of a rename (then nothing is carried). The pull request's own fingerprint-change record is no
+    such file, and its lines do not count: a file listed as added between the two at a record's place
+    (`own_record_listed`), a regular file at `new`, that the branch pull request #`number` merges into,
+    the merge base of `new` with it and the project branch (`[project] branch`: a pull request stacked on
+    another branch merges into a base that may lack a record main has) are all shown to lack
+    (`regular_records`). The comparison alone cannot tell it from a record file a base has, merged into
+    the branch and edited in the same span; without that evidence (an unknown pull request or project
+    branch, a read that fails) it is a change outside."""
     try:
         compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}") or {}
     except GHError:
         return None
+    files = compared.get("files") or []
+    if len(files) >= COMPARE_FILES:
+        return None
     prefixes = [f"{active_dir.strip('/')}/{str(name).strip('/')}/" for name in folders]
+    records = [str(f.get("filename") or "") for f in files if own_record_listed(
+        str(f.get("filename") or ""), str(f.get("status") or ""), str(f.get("previous_filename") or ""))]
+    regular: set[str] = set()
+    project = getattr(getattr(getattr(ctx, "cfg", None), "project", None), "branch", "")
+    if records and project and (base := pull_base(ctx, repo, number)):
+        merge_base = prbatch.merge_bases(ctx.gh, repo, base, [new]).get(new, "")
+        if merge_base:          # (the project branch too: a stacked pull request's base may lack a record main has)
+            bases = tuple(dict.fromkeys((base, merge_base, project)))
+            regular = {path for _sha, path in regular_records(ctx, repo, [(new, p) for p in records], bases=bases)}
     total = 0
-    for f in compared.get("files") or []:
-        path = str(f.get("filename") or "")
-        if not any(path.startswith(prefix) for prefix in prefixes):
+    for f in files:
+        path, before = str(f.get("filename") or ""), str(f.get("previous_filename") or "")
+        if not any(path.startswith(prefix) for prefix in prefixes) or (
+                before and not any(before.startswith(prefix) for prefix in prefixes)):
+            if path in regular and own_record_listed(path, str(f.get("status") or ""), before):
+                continue
             return None
         total += int(f.get("additions") or 0) + int(f.get("deletions") or 0)
     return total
@@ -2720,7 +2828,7 @@ def carried_acceptance(ctx, repo: str, number: int, head: str, folders, jobs: li
                 accepted, before = moved_acceptance(ctx, repo, number, source, folders, jobs, texts, p, threads,
                                                     batch, moves)
         if accepted:
-            lines = folder_change_lines(ctx, repo, source, head, folders, ctx.cfg.roadmap.active_dir)
+            lines = folder_change_lines(ctx, repo, source, head, folders, ctx.cfg.roadmap.active_dir, number)
             if lines is None or lines + before > p.small_change_lines:
                 return "", 0
             return accepted, lines + before

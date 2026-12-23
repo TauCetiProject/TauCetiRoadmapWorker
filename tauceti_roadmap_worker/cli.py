@@ -15,6 +15,9 @@
     tauceti-roadmap gate --candidate <folder | README.md> --only <Name> [--order FILE]
     tauceti-roadmap gate --sections <README.md> --name <Name> [--content DIR] [--base REF]
     tauceti-roadmap signs <README.md> [--names FILE] [--own NAME]   citations of other roadmaps the reader drops
+    tauceti-roadmap fingerprints --pr N [--json] | --prs N,M,... [--json]   the fingerprint-change check of PRs
+    tauceti-roadmap fingerprints --pr N --template FILE                       a kinds file to fill, one entry a change
+    tauceti-roadmap fingerprints --pr N --kinds FILE [--note TEXT] [--roadmap-entries [NAMES]] [--partial] [--yes]
     tauceti-roadmap merge-order [--list] [--pr N]
     tauceti-roadmap targets import-intentions [--limit N] [--number N] [--yes]
     tauceti-roadmap sources check <sources.toml> | classify <url> | request <needs-references.toml> --job ID
@@ -56,6 +59,7 @@ from . import (
     filers,
     gates,
     gitops,
+    mergeorder,
     openroadmaps,
     overlaps,
     paths,
@@ -416,7 +420,12 @@ def targets(args) -> int:
     if not args.statement or not args.why:
         raise SystemExit("targets file needs --statement and --why")
     fields = {k: getattr(args, k) for k in target_files.FIELDS}
-    created = gh.write("POST", f"repos/{cfg.repositories.board_repo()}/issues", target_files.issue_payload(cfg, fields))
+    payload = target_files.issue_payload(cfg, fields)
+    refused = target_files.too_long(target_files.target_name(fields), payload)
+    if refused:                  # as `file-many` refuses it: `board sync` could not take it in
+        print(refused)
+        return 0
+    created = gh.write("POST", f"repos/{cfg.repositories.board_repo()}/issues", payload)
     print(created["html_url"] if created else "(dry run)")
     return 0
 
@@ -646,20 +655,39 @@ def depcheck_lines(name: str, readme: str, siblings: dict[str, str], order: list
 def gate(args) -> int:
     from .lanes.base import dropped_names, sibling_readmes
     cfg = _load(args)
+    # The open pull requests' READMEs, from the host's index and mirror as they stand (no GitHub read):
+    # none when the host has no index, and then no cycle through them is looked for, and a citation of a
+    # roadmap one of them adds is not read against its head but unresolved.
+    index = openroadmaps.load(cfg.state_dir()) if cfg.gates.require_depcheck else {}
+
+    def suppliers(order) -> dict:
+        """The roadmaps open pull requests other than `--pr` add (`overlaps.added_suppliers`), one the
+        pool's own pull request adds at that one (`mergeorder.pool_adders`, from the host's last listing
+        and `order`, the merge order), for the section check; none when the mirror cannot be read."""
+        from .lanes.base import cached_prs, pool_logins
+        if not index:
+            return {}
+        try:
+            state = cfg.state_dir()
+            ours = mergeorder.pool_adders(cached_prs(state), index, pool_logins(cfg), order,
+                                          mergeorder.dropped_numbers(state))
+            return overlaps.added_suppliers(state, index, skip=args.pr, ours=ours)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return {}
     if args.sections:
         if not args.name:
             raise SystemExit("gate --sections needs --name")
         check = sections.check_readme(Path(args.sections), args.name, Path(args.content or "."),
-                                      cfg.roadmap.active_dir, base=args.base)
+                                      cfg.roadmap.active_dir, base=args.base,
+                                      # (the merge order only when given: this command reads nothing from GitHub)
+                                      suppliers=suppliers(_order_for_gate(cfg, args.order) if args.order else []),
+                                      completed_dir=cfg.roadmap.completed_dir)
         for line in sections.report_lines(check):
             print(line)
         return 0 if check.ok else 1
     siblings = sibling_readmes(cfg.state_dir(), cfg.roadmap.active_dir)
     order = _order_for_gate(cfg, args.order)
-    # The open pull requests' READMEs, from the host's index and mirror as they stand (no GitHub read):
-    # none when the host has no index, and the check for cycles through them is then not made.
     try:
-        index = openroadmaps.load(cfg.state_dir()) if cfg.gates.require_depcheck else {}
         open_readmes = overlaps.readmes(cfg.state_dir(), index) if index else []
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         open_readmes = []
@@ -686,12 +714,22 @@ def gate(args) -> int:
     merged = gates.merged_roadmaps(Path(args.content or args.worktree), cfg.roadmap.active_dir,
                                    cfg.roadmap.completed_dir, cfg.project.branch)
     opts = gates.GateOptions.from_config(cfg, order=order, siblings=siblings, dropped=dropped_names(cfg), merged=merged,
-                                         open_readmes=open_readmes, pull_request=args.pr)
+                                         open_readmes=open_readmes, pull_request=args.pr,
+                                         open_suppliers=suppliers(order))
     opts.folder = args.folder
     if args.supplier_gaps:
         opts.supplier_gaps = args.supplier_gaps
+    strays: list[str] = []
+    if args.round_head and args.base and opts.supplier_gaps != "add":
+        from .lanes import gate as gate_lane       # here: the lanes import the board and the agents
+        own = f"{cfg.roadmap.active_dir.strip('/')}/{(args.folder or args.name_pos).strip('/')}"
+        carried = gate_lane.carried_patterns(cfg, Path(args.worktree), args.round_head, own, args.base)
+        opts.outside_folder_allow.extend(carried)
+        strays = gate_lane.round_stray_hits(Path(args.worktree), args.round_head, own, carried)
     result = gates.run_gate(Path(args.worktree), args.name_pos, opts, base=args.base,
                             build_cmd=cfg.gates.build if args.build else "")
+    if strays:            # (first: the listing is cut after a few lines)
+        result.add("outside-folder", [*strays, *result.details.get("outside-folder", [])])
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     if args.json:
@@ -754,6 +792,59 @@ def signs_cmd(args) -> int:
         for note in notes:
             print(f"{readme}: {note}")
     return 1 if problems else 0
+
+
+def fingerprints_cmd(args) -> int:
+    """The fingerprint-change record of roadmap pull requests (`fprecords`): the check's report of one
+    (`--pr`), one line a pull request (`--prs`), a kinds file to fill (`--template`), or the record built
+    from a kinds file (`--kinds`), shown with its diff, and with `--yes` committed and pushed to the pull
+    request's branch. Exit 0 when nothing
+    is unclassified and there is no problem, 1 otherwise, 2 on a usage or infrastructure failure."""
+    from . import fprecords
+
+    def usage(text: str) -> int:
+        print(f"fingerprints: {text}", file=sys.stderr)
+        return 2
+    if bool(args.pr) == bool(args.prs):
+        return usage("name one pull request with --pr N, or several with --prs N,M,...")
+    try:
+        numbers = [int(x) for x in args.prs.split(",") if x.strip()] if args.prs else [args.pr]
+    except ValueError:
+        return usage(f"--prs takes pull request numbers separated by commas, not {args.prs!r}")
+    if args.template and (args.prs or args.kinds or args.json or args.yes or args.note or args.roadmap_entries
+                          or args.partial):
+        return usage("--template FILE takes one pull request (--pr N) and nothing else")
+    if not args.kinds and (args.yes or args.note or args.roadmap_entries or args.partial):
+        return usage("--yes, --note, --roadmap-entries and --partial go with --kinds FILE")
+    if args.kinds and (args.prs or args.json):
+        return usage("--kinds takes one pull request (--pr N) and prints text")
+    kinds = ""
+    if args.kinds:
+        try:
+            kinds = Path(args.kinds).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return usage(f"cannot read {args.kinds}: {getattr(exc, 'strerror', None) or exc}")
+    cfg = _load(args)
+    write = args.yes and not args.dry_run
+    ctx = _bot_context(args, cfg, not write)
+    try:
+        if args.template:
+            return fprecords.write_template(ctx, args.pr, Path(args.template), out=lambda line: print(line, flush=True))
+        if args.prs:
+            return fprecords.sweep(ctx, numbers, as_json=args.json, out=lambda line: print(line, flush=True))
+        if args.kinds:
+            return fprecords.record(ctx, args.pr, kinds, kinds_name=args.kinds, note=args.note,
+                                    roadmap_entries=args.roadmap_entries, partial=args.partial, write=write,
+                                    out=lambda line: print(line, flush=True))
+        return fprecords.report(ctx, args.pr, as_json=args.json, out=lambda line: print(line, flush=True))
+    except (gitops.GitError, GHError) as exc:
+        print(fprecords.printable(f"fingerprints: {(str(exc).splitlines() or [type(exc).__name__])[0][:300]}"),
+              file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - a failure of the command is status 2, never a finding's 1
+        print(fprecords.printable(f"fingerprints: the command failed: {type(exc).__name__}: "
+                                  f"{(str(exc).splitlines() or [''])[0][:300]}"), file=sys.stderr)
+        return 2
 
 
 # --- merge-order, sources, board ------------------------------------------------------------------
@@ -1547,6 +1638,11 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--folder", default="", metavar="PATH",
                    help="the roadmap's folder under the active directory when it is nested, e.g. "
                         "RepresentationTheory/CompactGroups (default: Name)")
+    g.add_argument("--round-head", default="", metavar="COMMIT",
+                   help="with --base, for a round that answers a review on a pull request: the commit the round "
+                        "began from. What the pull request held there in its other roadmap folders is no change "
+                        "outside the folder, and what was changed in them since is listed (not under "
+                        "`--supplier-gaps add`; without --base it does nothing)")
     g.add_argument("--build", action="store_true", help="also run the configured targeted build")
     g.add_argument("--supplier-gaps", default="", choices=["", *config.SUPPLIER_GAP_MODES],
                    help="the `[roadmap] supplier_gaps` mode to check in (default: the configuration's): the port of a "
@@ -1572,7 +1668,8 @@ def parser() -> argparse.ArgumentParser:
                         "(never upward suppliers); default: the worktree itself, none with --depcheck/--candidate")
     g.add_argument("--pr", type=int, default=0,
                    help="the open pull request that carries the roadmap, for the cycles through other open pull "
-                        "requests (default: the only open one that carries it, else none)")
+                        "requests (default: the only open one that carries it, else none); the section check "
+                        "never reads a roadmap at its head")
 
     sg = sub.add_parser("signs", help="the citations of other roadmaps on a README's *Needs:* lines and in its "
                                       "Dependencies paragraphs that the content repository's reader drops, each with "
@@ -1583,6 +1680,34 @@ def parser() -> argparse.ArgumentParser:
                     help="the roadmaps a citation can name, one per line (default: those on main and in the open "
                          "roadmap pull requests, from this host's index)")
     sg.add_argument("--own", default="", metavar="NAME", help="the README's own roadmap (default: its folder's name)")
+
+    fp = sub.add_parser("fingerprints", help="the content repository's fingerprint-change check of roadmap pull "
+                                             "requests, run with main's script on each one's merge with its base, and "
+                                             "the record file classifying the changes: shown, and written with --kinds "
+                                             "--yes")
+    fp.add_argument("--pr", type=int, default=0, help="one pull request: each roadmap's transitions with their state, "
+                                                      "its own record file, stale entries and problems")
+    fp.add_argument("--prs", default="", metavar="N,M,...", help="several pull requests: one line of counts each")
+    fp.add_argument("--json", action="store_true")
+    fp.add_argument("--kinds", default="", metavar="FILE",
+                    help="TOML of [[section]] key/from_fp/to_fp/kind/note entries (one change each) and [[roadmap]] "
+                         "roadmap/sections/digest/kind/note entries (the set the check prints that digest for), "
+                         "optionally head = SHA, a person's or a classifying agent's: the record built from it, the "
+                         "kinds of the present record carried where the check bears them out, printed with its diff "
+                         "(written only with --yes)")
+    fp.add_argument("--template", default="", metavar="FILE",
+                    help="with --pr: write a kinds file to the new FILE, one [[section]] entry with an empty kind for "
+                         "each change nothing classifies, and each roadmap's [[roadmap]] entry commented out")
+    fp.add_argument("--note", default="", help="with --kinds: the note of a supplied kind whose entry has none")
+    fp.add_argument("--roadmap-entries", nargs="?", const="*", default="", metavar="NAMES",
+                    help="with --kinds: one [[roadmap]] entry for each roadmap named (comma list; bare: every roadmap) "
+                         "whose transitions no [[section]] entry names all have one kind (default: [[section]] "
+                         "entries only)")
+    fp.add_argument("--partial", action="store_true",
+                    help="with --kinds: write the record although transitions stay unclassified")
+    fp.add_argument("--yes", action="store_true",
+                    help="with --kinds: commit the record on the pull request's branch, check its merge again and push "
+                         "with a lease on the head read (default: print only)")
 
     m = sub.add_parser("merge-order", help="refresh the merge-order chain in every open roadmap pull request")
     m.add_argument("--list", action="store_true")
@@ -1757,7 +1882,8 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {"doctor": doctor, "targets": targets, "work": work, "gate": gate, "merge-order": merge_order,
                 "summary": summary_cmd, "sources": sources_cmd, "board": board_cmd, "tail": tail_cmd, "status": status_cmd,
                 "usage": usage_cmd, "roadmaps": roadmaps_cmd, "throttle": throttle_cmd, "layout": layout_cmd,
-                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd, "signs": signs_cmd}
+                "reformat-reviews": reformat_reviews_cmd, "overview": overview_cmd, "signs": signs_cmd,
+                "fingerprints": fingerprints_cmd}
     try:
         return handlers[args.command](args)
     except GHRateLimited as exc:

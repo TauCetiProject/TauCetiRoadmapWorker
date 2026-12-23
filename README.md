@@ -213,10 +213,13 @@ maintainers' decision.
 
 ## Roadmap READMEs, and bringing open pull requests into line
 
-A roadmap README opens with an overview a mathematician can read cold (what it builds, its headline
+A roadmap README opens with an overview a mathematician can read cold (for a roadmap that serves
+another's headline, first the end goal and the roadmaps that lead to it; what it builds, its headline
 theorems with their hypotheses, the few neighbours that place it in Tau Ceti, a guide to the layers),
 then its conventions and layers, with scope and ownership and the exact supplier contracts at the end,
-before the references. Checks are sanity checks for key definitions and theorems, with no quota.
+before the references. The lanes that write a README make no claim about what the rest of the
+project lacks and cite classical facts to the classical literature, not to a recent manuscript alone.
+Checks are sanity checks for key definitions and theorems, with no quota.
 A roadmap on main is also the record of what the library contains: a revision keeps its completed
 layers and items with their readable statements under stable layer ids, each completed item naming
 the Tau Ceti declarations that realise it (`*In Tau Ceti:* …`), and "cite, do not restate" applies
@@ -237,6 +240,24 @@ the merge queue, and `board sync` carries the AI acceptance across such a push (
 the two heads' files). `reformat-reviews` edits our latest review of each folder in place without
 changing what the pipeline reads from it. See [docs/OPERATORS.md](docs/OPERATORS.md).
 
+A pull request that changes what a section of a roadmap on main requires (its fingerprint) adds a
+record file classifying each such change as `editorial` or `strengthened`
+(`goals/fingerprint-changes/`, described in the content repository's `goals/README.md`), which the
+content repository's CI checks. `fingerprints` runs that check with main's script on a pull request's
+merge and writes the record from kinds a person or an agent chose:
+
+```bash
+tauceti-roadmap --conf $CONF fingerprints --pr 1201                           # each change and its state
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --template kinds.toml     # a kinds file to fill
+tauceti-roadmap --conf $CONF fingerprints --pr 1201 --kinds kinds.toml --yes  # write the record, push it
+```
+
+Each entry of the kinds file names the exact change its author saw (a section's key and both
+fingerprints, or a roadmap's set by the check's count and digest), as the template writes them: an entry
+whose change the pull request or main has moved past is an error, and nothing is written. The classification is a judgement that the pull request's reviewer reads: the worker never
+guesses a kind, and a change nobody classified stays unclassified. See "The fingerprint-change record" in
+[docs/OPERATORS.md](docs/OPERATORS.md), after the section check.
+
 ## Development
 
 ```bash
@@ -246,7 +267,12 @@ python3 -m compileall -q tauceti_roadmap_worker
 ```
 
 The package uses the standard library only; the optional extras are `pdf` (pypdf, when poppler's
-`pdftotext` is missing) and `ocr` (RapidOCR with pypdfium2). The tests never touch the network.
+`pdftotext` is missing) and `ocr` (RapidOCR with pypdfium2). The tests never touch the network. Two
+groups of tests compare the worker with the content repository's own scripts and are skipped unless
+an environment variable names them in a content checkout: `TAUCETI_ROADMAP_READER` (its
+`.github/scripts/gen_umbrella.py`, `tests/test_citereader.py`) and `TAUCETI_ROADMAP_SCRIPTS` (its
+`.github/scripts` directory, which the section check's tests copy and run); see "Citations of other
+roadmaps on supplier lines" in [docs/OPERATORS.md](docs/OPERATORS.md).
 Briefs live in `prompts/`, one per lane plus shared `sections/`; every brief carries the principles
 of DESIGN.md section 1, and the tests enforce it. The evidence behind the review checklists, and the
 alternatives rejected, is [docs/REVIEW-EVIDENCE.md](docs/REVIEW-EVIDENCE.md).
