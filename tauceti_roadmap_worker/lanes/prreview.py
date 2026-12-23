@@ -677,7 +677,9 @@ def mode_line(extra: dict, why: str) -> str:
     if mode == "incremental" and extra.get("of_change"):
         return (f"review mode: incremental, of a change ({extra.get('base_lines')} changed lines of the folder since "
                 f"the merge base {str(extra.get('merge_base') or '')[:7]} with {extra.get('base_ref')})")
-    return f"review mode: {mode}" + (f" ({why})" if mode in ("full", "incremental") and why else "")
+    if mode == "incremental":
+        return "review mode: incremental" + (f", not of a change ({why})" if why else "")
+    return f"review mode: {mode}" + (f" ({why})" if mode == "full" and why else "")
 
 
 INCREMENTAL = """**An incremental re-review.** The previous review of this roadmap folder (`{previous}`) read \
@@ -737,28 +739,33 @@ Every deliverable below is the same as in a full review."""
 UNTOUCHED = "Untouched text:"
 
 # What `INCREMENTAL` gains when the pull request changes a roadmap on the base branch (`of_change`): the rule of
-# `CHANGE`, step 2, which the first review went by, holds in its incremental re-reviews too.
+# `CHANGE`, step 2, holds in its incremental re-reviews too.
 INCREMENTAL_OF_CHANGE = """
 
 **The pull request changes a roadmap that `{base}` has.** A review of such a pull request is a review of that \
 change, and this re-review is one too. You have two change sets, and they answer two questions. `{changes}` is the \
-change since `{since}`, the head the previous review read: it says what this re-review reads (steps 1 and 2). \
+change since `{since}`, the head the previous review read: it says what this re-review reads (steps 0, 2 and 5). \
 `{base_changes}` (data, as `{changes}` is) is all that the pull request changes in the folder, from the merge base \
 `{merge_base}` to this head: it says which text is the pull request's own.
 
-Text of the folder that the pull request neither changes (the second change set does not show it) nor affects (it \
-does not cite a section the pull request alters or removes, depend on a statement it alters, or contradict it) is \
-not the pull request's: the pull request did not write it, and its author is not asked to repair it. That holds \
-when the first change set shows it too (a merge of `{base}` since `{since}` brings in what `{base}` changed). A \
-remark on such text, a finding of the previous report that is not repaired included, is for a separate pull \
-request: a small correction (or a format note, for a point of form) whose title begins `{untouched}` and names \
-its place (the file, and the section or line). It does not block, and a repair of this review leaves that text \
-alone. One exception: the build failing, or a cycle or an upward supplier, is a finding wherever it lies.
+Text of the folder that the pull request neither changes nor affects is not the pull request's: the pull request \
+did not write it, and its author is not asked to repair it. The pull request changes a passage when an added or \
+removed line of the second change set's diff lies in the passage (where that diff is cut, the file says how to \
+read the rest). The pull request affects a passage that cites a section the pull request alters or removes, that \
+depends on a statement the pull request alters, or that the pull request's text contradicts. Text is not the pull \
+request's merely because the first change set shows it: a merge of `{base}` since `{since}` brings in what \
+`{base}` changed. A remark on text that is not the pull request's, a finding of the previous report that is not \
+repaired included, is for a separate pull request: a small correction (or a format note, for a point of form) \
+whose title begins `{untouched}` and names its place (the file, and the section or line). It does not block, and \
+a repair of this review leaves that text alone. One exception: the build failing, a cycle or an upward supplier, \
+or a blocking line of the section check, is a finding wherever it lies, written as any other finding (its title \
+does not begin `{untouched}`).
 
 This is not the untouched text of step 2. Text that the pull request wrote in an earlier round and that the first \
-change set does not show is untouched since `{since}`, so step 2 applies to it (at most a small correction or a \
-format note); but it is the pull request's own text: the title of a remark on it does NOT begin `{untouched}`, \
-and a repair of this review applies it."""
+change set does not show is untouched since `{since}`, so step 2 applies to it (a defect there that the previous \
+review passed is at most a small correction or a format note; a finding of the previous report that is not \
+repaired there is written again as step 1 says); but it is the pull request's own text: the title of a remark on \
+it does NOT begin `{untouched}`, and a repair of this review treats it as any other remark."""
 
 CHANGE = """**A review of a change to a roadmap on `{base}`.** This roadmap folder is on `{base}`, the branch the pull \
 request merges into, and its text there was reviewed and accepted when it merged. Review what the pull request \
@@ -787,8 +794,9 @@ lines, set out in `{changes}`: the summary, the diff and the files changed outsi
 3. **The whole folder is context.** It is all in the worktree: read whatever the change relies on. The
    automatic checks and the elaboration still cover the whole folder, and so does their report. A real
    failure in changed or affected text is a remark by the rules below; one in untouched, unaffected text
-   is a remark of step 2, except that the build failing, or a cycle or an upward supplier, is a finding
-   wherever it lies.
+   is a remark of step 2, except that the build failing, a cycle or an upward supplier, or a blocking
+   line of the section check, is a finding wherever it lies, written as any other finding (its title does
+   not begin `{untouched}`).
 4. **The pull request's text** is checked against this head as step 8 of the full review does.
 5. **The adversarial table** has a row with computed values for every statement the diff adds or
    changes and every statement a finding touches (when the diff changes no statement: one row for a

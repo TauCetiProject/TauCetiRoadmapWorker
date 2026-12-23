@@ -44,9 +44,7 @@ satisfied: <where>`), by disputing it with a reason, or by leaving it to the ope
 below): "it can be done" is not an answer to "can we do X", and a request is never `answered`. An AI
 review numbers its remarks by kind: findings (F01, …) must each be answered; small corrections (C01,
 …) are applied unless one is wrong; format notes (N01, …) are applied where they make the text
-clearer. A remark whose title begins `Untouched text:` is about text the pull request did not change,
-for a separate pull request: leave that text as it is, and write no H section for it. Each point you
-change or dispute gets its H section.
+clearer. Each point you change or dispute gets its H section.
 
 **What this round cannot do.** Some requests ask for what this round may not or cannot do: renaming
 the roadmap (its folder, its module path, its canonical name), a change in files you may not edit

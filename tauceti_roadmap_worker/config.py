@@ -457,7 +457,7 @@ class PRReview:
     # reviews every passage it adds or changes and every untouched passage it affects; a defect in other
     # untouched text is a non-blocking remark for a separate pull request. An incremental re-review of such a
     # folder keeps that rule, with the change since the merge base beside the one since the previous head.
-    # Off: such a review is full.
+    # Off: a review that is not incremental is full, and an incremental re-review has no such rule.
     review_changes_of_merged: bool = False
     # A review that asks for changes on a pull request by a pool author (`[roadmap] pool`), run by a
     # pool operator, goes on in the same job to repair it as a gate round would (push onto its branch,

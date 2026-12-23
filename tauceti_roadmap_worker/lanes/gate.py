@@ -91,6 +91,13 @@ def reviews_document(events: list[replies.Event]) -> str:
 
 # --- answering reviews on a pull request branch: the gate lane's steps, shared with the review lane's repair ---
 
+# The gate round's own paragraph (`BOARD_EDITS` of `answer_values`) on a remark that a review of a change left for
+# a separate pull request (`prreview.UNTOUCHED`, whose title it names). A review's own repair writes that
+# placeholder itself, and says this by the review's mode (`prreview.remarks_brief`).
+UNTOUCHED_REMARKS = ("A remark of an AI review whose title begins `Untouched text:` is about text the pull request did "
+                     "not change, for a separate pull request: leave that text as it is, and write no H section for it.")
+
+
 def answer_values(ctx: Context, ws: Workspace, name: str, folder: str, reviews: Path, report: Path | None = None,
                   gate_args: tuple[str, ...] = ()) -> dict:
     """The `gate` brief's own values: answer the reviews quoted in `reviews` on the pull request checked
@@ -107,7 +114,7 @@ def answer_values(ctx: Context, ws: Workspace, name: str, folder: str, reviews: 
                               *gate_mode_args(cfg, ws.extra.get("pr_mode") or gap_mode(cfg))),
               "COMMIT": (f"If you changed anything: `git add {path} && git commit -m \"{name}: review repairs "
                          "(<your summary, at most 15 words>)\"`. Do not push."),
-              "BOARD_EDITS": ""}
+              "BOARD_EDITS": UNTOUCHED_REMARKS}
     return {**values, "REPORT": str(report)} if report is not None else values
 
 
