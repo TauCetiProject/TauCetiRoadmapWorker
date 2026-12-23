@@ -1674,27 +1674,66 @@ def template_text(number: int, insp: Inspection) -> str:
 
 REPAIR_NOTE = 300                         # characters of a note an agent may give a unit its repair changed
 
+BULK_FIELDS = ("roadmap", "kind", "fp_rule", "sections", "digest")     # what says which `[[roadmap]]` entry one is
+
+
 def units_of(insp: Inspection, readme: str, note_limit: int = 600) -> list[dict]:
     """The units of the README `readme` whose fingerprint the merge changes, as a review keeps them for the
     repair that may follow it (`repair_units`): each one's key and fingerprints, the kind the worker carries for
     it from the pull request's record (`Transition.state`) and that entry's note, cut at `note_limit` (what is
-    kept stays small; a note that goes back into the record is read from the record: `earlier_note`)."""
-    return [{"key": t.key, "from_fp": t.from_fp, "to_fp": t.to_fp, "state": t.state,
-             "note": record_note(insp.own_record, t)[:note_limit]} for t in insp.transitions if t.file == readme]
+    kept stays small; a note that goes back into the record is read from the record: `earlier_note`), and
+    `entry`: for a unit that has its kind from its roadmap's `[[roadmap]]` entry, that entry (BULK_FIELDS), else
+    None; one with `entry` None and a kind has it from a `[[section]]` entry of its own. (A kept unit without
+    `entry` is one an older build kept: nothing is carried, noted or counted for it.)"""
+    own, out = own_entries(insp), []
+    for t in insp.transitions:
+        if t.file != readme:
+            continue
+        unit = {"key": t.key, "from_fp": t.from_fp, "to_fp": t.to_fp, "state": t.state,
+                "note": record_note(insp.own_record, t)[:note_limit]}
+        bulk = own.roadmaps.get(t.roadmap)
+        by_set = (t.state in KINDS and bulk is not None and t.transition not in own.named
+                  and bulk.get("kind") == t.state)
+        unit["entry"] = {k: bulk[k] for k in BULK_FIELDS} if by_set else None
+        out.append(unit)
+    return out
 
 
-def earlier_note(record: dict, key: str, kind: str) -> str:
-    """The note of the entry the record `record` has for the unit `key` under the kind `kind`, whatever
-    fingerprints the entry names (after a repair it names the unit's earlier ones): of its one `[[section]]`
-    entry with that key, else of its roadmap's one `[[roadmap]]` entry when no `[[section]]` entry has the key;
-    '' for none, for several, for an entry of another kind, or for a note that is not text."""
-    named = [e for e in record.get("section") or [] if isinstance(e, dict) and e.get("key") == key] \
-        if isinstance(record.get("section"), list) else []
-    if not named:
-        named = [e for e in record.get("roadmap") or []
-                 if isinstance(e, dict) and e.get("roadmap") == key.split(".", 1)[0]] \
-            if isinstance(record.get("roadmap"), list) else []
-    note = named[0].get("note") if len(named) == 1 and named[0].get("kind") == kind else ""
+def bulk_entry(record: dict, was) -> dict | None:
+    """The `[[roadmap]]` entry of `record` that `was` names (the `entry` of a unit as `units_of` kept it: the
+    entry that classified the unit then), when the record holds it still: its roadmap's one `[[roadmap]]` entry,
+    with that kind, rule, count and digest. None otherwise: the entry is gone or was rewritten, there are
+    several, or `was` names none."""
+    if not (isinstance(was, dict) and _text(was.get("roadmap"), was.get("kind"), was.get("digest"))
+            and _count(was.get("sections")) and _count(was.get("fp_rule"))):
+        return None
+    found = [e for e in record.get("roadmap") or [] if isinstance(e, dict) and e.get("roadmap") == was["roadmap"]] \
+        if isinstance(record.get("roadmap"), list) else []
+    if len(found) == 1 and all(type(found[0].get(k)) is type(was[k]) and found[0].get(k) == was[k] for k in BULK_FIELDS):
+        return found[0]
+    return None
+
+
+def earlier_note(record: dict, was, kind: str) -> str:
+    """The note, in the record `record`, of the entry that classified a unit at the head a review read (`was`:
+    the unit as `units_of` kept it), for a unit given the kind `kind` again once a repair changed it: of the
+    `[[roadmap]]` entry kept for it, when the record holds that entry still (`bulk_entry`); for a unit that had
+    its kind from a `[[section]]` entry (`entry` None), of the record's one `[[section]]` entry for that earlier
+    change (the key and both fingerprints). '' for none, for several, for an entry of another kind, for a note
+    that is not text, for a unit kept without `entry` (by an older build): never the note of an entry that did
+    not classify the unit."""
+    if not (isinstance(was, dict) and _text(was.get("key"), was.get("from_fp"), was.get("to_fp"))):
+        return ""
+    entry = None
+    if isinstance(was.get("entry"), dict):
+        entry = bulk_entry(record, was["entry"])
+    elif "entry" in was and was["entry"] is None:
+        earlier = (was["key"], was["from_fp"], was["to_fp"])
+        named = [e for e in record.get("section") or []
+                 if isinstance(e, dict) and (e.get("key"), e.get("from_fp"), e.get("to_fp")) == earlier] \
+            if isinstance(record.get("section"), list) else []
+        entry = named[0] if len(named) == 1 else None
+    note = entry.get("note") if entry is not None and entry.get("kind") == kind else ""
     return note if isinstance(note, str) else ""
 
 
@@ -1708,24 +1747,28 @@ def repair_units(insp: Inspection, readme: str, before: list) -> tuple[list[Tran
     """What a repair of the roadmap whose README is `readme` did to the pull request's record: `insp` is the
     merge of the repaired head, `before` the units of that README at the head the review read (`units_of`).
     (asked, same), of the transitions of `readme` the merge leaves unclassified.
-    `same`: transition -> (kind, note), for those that are, change for change, ones the record classified at
-    the head reviewed, and of which the record at the repaired head still says that kind (`Transition.said`).
-    The repair left their text alone; an entry for their roadmap's whole set stopped matching when another unit
-    of the set changed. Each keeps its kind, as an entry that still matches is carried (`own_entries`), and the
-    note that entry has in the record now (`record_note`).
+    `same`: transition -> (kind, note), for those that are, change for change, ones their roadmap's
+    `[[roadmap]]` entry classified at the head reviewed (`units_of` kept which), where the record at the
+    repaired head holds that very entry still (`bulk_entry`), names the unit in no `[[section]]` entry, and
+    says that kind of it (`Transition.said`). The repair left their text and their entry alone; the entry, which
+    is for its roadmap's whole set, stopped matching when another unit of the set changed. Each keeps its kind,
+    as an entry that still matches is carried (`own_entries`), and the note that entry has in the record now.
     `asked`: the units the repair changed, that the record classified at the head reviewed or that the pull
     request had left as the base has them. The kind of the change they now are is a judgement: it is asked of
     the agent that made the repair (`repair_template`), never chosen here.
     In neither: a unit nothing classified at the head reviewed (it is as the review found it), one whose
     fingerprint on the base is another than it was then, a key that names several units, and a unit the repair
-    left alone whose kind the record no longer gives: the repair removed or rewrote its entry, and the record
-    stays as the repair left it."""
+    left alone whose entry the repair removed or rewrote (`repair_withdrawn`): the record stays as the repair
+    left it. A unit that had its kind from a `[[section]]` entry is never carried: that entry, left alone,
+    classifies it still."""
     was: dict[str, list[dict]] = {}
     for unit in before if isinstance(before, list) else []:
         if isinstance(unit, dict) and _text(unit.get("key"), unit.get("from_fp"), unit.get("to_fp"), unit.get("state")):
             was.setdefault(unit["key"], []).append(unit)
     mine = [t for t in insp.unclassified if t.file == readme]
     keys = [t.key for t in insp.transitions]
+    named = {e.get("key") for e in insp.own_record.get("section") or [] if isinstance(e, dict)} \
+        if isinstance(insp.own_record.get("section"), list) else set()
     asked: list[Transition] = []
     same: dict[tuple, tuple[str, str]] = {}
     for t in mine:
@@ -1737,9 +1780,45 @@ def repair_units(insp: Inspection, readme: str, before: list) -> tuple[list[Tran
         elif len(old) == 1 and old[0]["state"] in KINDS and old[0]["from_fp"] == t.from_fp:
             if old[0]["to_fp"] != t.to_fp:
                 asked.append(t)
-            elif t.said == old[0]["state"]:
-                same[t.transition] = (old[0]["state"], record_note(insp.own_record, t))
+            elif (t.said == old[0]["state"] and t.key not in named
+                  and (entry := bulk_entry(insp.own_record, old[0].get("entry"))) is not None):
+                note = entry.get("note")
+                same[t.transition] = (old[0]["state"], note if isinstance(note, str) else "")
     return asked, same
+
+
+def repair_withdrawn(insp: Inspection, readme: str, before: list, same: dict) -> list[Transition]:
+    """The units of the README `readme` that the pull request's record classified at the head a review read
+    (`before`: `units_of` then), whose change is the same at the repaired head (`insp`), and that have no kind
+    there and are not carried (`same`: `repair_units`): the repair itself removed or rewrote the entry that
+    classified them. The record stays as the repair left it; the reply says how many they are. Not counted: a
+    key that names several units, and a unit kept without `entry` (by an older build), of which what classified
+    it is not known."""
+    was: dict[str, list[dict]] = {}
+    for unit in before if isinstance(before, list) else []:
+        if isinstance(unit, dict) and _text(unit.get("key"), unit.get("from_fp"), unit.get("to_fp"), unit.get("state")):
+            was.setdefault(unit["key"], []).append(unit)
+    keys = [t.key for t in insp.transitions]
+    return [t for t in insp.unclassified if t.file == readme and t.transition not in same
+            and keys.count(t.key) == 1 and not t.shared
+            and len(old := was.get(t.key) or []) == 1 and "entry" in old[0] and old[0]["state"] in KINDS
+            and (old[0]["from_fp"], old[0]["to_fp"]) == (t.from_fp, t.to_fp)]
+
+
+def stale_entries(insp: Inspection, again: tuple = (), before: list | None = None) -> list[tuple]:
+    """Every entry of the pull request's own record that classifies nothing at this merge and that is not
+    written anew, of whatever roadmap and whenever it became so: what `build` leaves out when it writes the
+    record again. Written anew, for the units that are classified again (`again`: the transitions `repair_units`
+    asks about or carries), are only: a `[[section]]` entry whose key is such a unit's; and a `[[roadmap]]` entry
+    that classified such a unit at the head reviewed (`before`: `units_of` then), its roadmap and digest those of
+    the `entry` kept for the unit. Every other one is returned, a `[[roadmap]]` entry the repair rewrote
+    included; without `before`, every `[[roadmap]]` entry that classifies nothing is."""
+    keys = {transition[0] for transition in again}
+    sets = {(entry["roadmap"], entry["digest"]) for unit in (before if isinstance(before, list) else [])
+            if isinstance(unit, dict) and _text(unit.get("key")) and unit["key"] in keys
+            and isinstance(entry := unit.get("entry"), dict) and _text(entry.get("roadmap"), entry.get("digest"))}
+    return [s for s in insp.check.stale if s[0] in insp.own and len(s) > 2
+            and not (s[1] == "section" and s[2] in keys) and not (s[1] == "roadmap" and tuple(s[2:]) in sets)]
 
 
 def repair_stale(insp: Inspection, readme: str, before: list, stale_before: list | None,
@@ -1747,22 +1826,32 @@ def repair_stale(insp: Inspection, readme: str, before: list, stale_before: list
     """The entries of the pull request's own record that a repair of the roadmap whose README is `readme` left
     with nothing to classify, and that no new entry stands in for: those the check reports so at the repaired
     head (`insp`) that it did not report at the head reviewed (`stale_before`: `stale_of` then), of that roadmap
-    (the first component of the keys of its units, then and now), apart from a `[[section]]` entry of a unit
-    that is classified again and a `[[roadmap]]` entry of a roadmap with such a unit (`again`: the transitions
-    `repair_units` asks about or carries, whose entries are written anew). The repair put a unit back as the
-    base has it. `build` drops such an entry by itself; no kind is involved. [] when what the review kept does
-    not say what was stale then (`stale_before` is no list): nothing is told apart."""
+    (the first component of the keys of its units, then and now), and that classified a unit then (`before`:
+    the `entry` of a kept unit, or its `[[section]]` entry), apart from the entries written anew: a
+    `[[section]]` entry of a unit that is classified again (`again`) and a `[[roadmap]]` entry that classified
+    such a unit at the head reviewed (`stale_entries`). The repair put a unit back as the base has it. `build`
+    drops such an entry by itself, with every other entry that classifies nothing; no kind is involved. An
+    entry the repair itself wrote or rewrote, which classified nothing at the head reviewed, is not among them:
+    the record stays as the repair left it (the entry is still left out, and counted in the reply, whenever the
+    record is written again for another reason: `stale_entries`). [] when what the review kept does not say what
+    was stale then (`stale_before` is no list): nothing is told apart."""
     if not isinstance(stale_before, list):
         return []
     ids = {t.roadmap for t in insp.transitions if t.file == readme}
     ids |= {unit["key"].split(".", 1)[0] for unit in before if isinstance(unit, dict) and _text(unit.get("key"))} \
         if isinstance(before, list) else set()
     earlier = {tuple(s) for s in stale_before if isinstance(s, list) and _text(*s)}
-    keys = {transition[0] for transition in again}
-    anew = keys | {key.split(".", 1)[0] for key in keys}         # (a roadmap's id has no dot: no key is one)
-    return [s for s in insp.check.stale
-            if s[0] in insp.own and s not in earlier and len(s) > 2 and s[2].split(".", 1)[0] in ids
-            and s[2] not in anew]
+    classified: set[tuple] = set()
+    for unit in before if isinstance(before, list) else []:
+        if not (isinstance(unit, dict) and "entry" in unit and unit.get("state") in KINDS):
+            continue
+        entry = unit["entry"]
+        if isinstance(entry, dict) and _text(entry.get("roadmap"), entry.get("digest")):
+            classified.add(("roadmap", entry["roadmap"], entry["digest"]))
+        elif entry is None and _text(unit.get("key"), unit.get("from_fp"), unit.get("to_fp")):
+            classified.add(("section", unit["key"], unit["from_fp"], unit["to_fp"]))
+    return [s for s in stale_entries(insp, again, before)
+            if s not in earlier and tuple(s[1:]) in classified and s[2].split(".", 1)[0] in ids]
 
 
 def repair_template(number: int, insp: Inspection, asked: list[Transition], before: list) -> str:
@@ -1797,7 +1886,8 @@ def repair_kinds(text: str, asked: list[Transition], same: dict[tuple, tuple[str
     about that has no entry, a note that is not one plain line of at most REPAIR_NOTE characters (it goes into
     the pull request's record as it is). A unit given the kind the record called it before the repair
     (`before`) keeps that entry's note when the agent gives none, as a note goes with a kind (`build`): the
-    note the pull request's record has for it at the repaired head (`record`, `earlier_note`), whole."""
+    note the pull request's record has at the repaired head (`record`) for the entry that classified the unit
+    then, whole, and none when that entry is gone (`earlier_note`)."""
     kinds, errors = read_kinds(text, name)
     if errors:
         return kinds, errors
@@ -1823,7 +1913,7 @@ def repair_kinds(text: str, asked: list[Transition], same: dict[tuple, tuple[str
             kind, note, line = kinds.transitions[transition]
             was = earlier.get(transition[0]) or []
             if not note and len(was) == 1 and was[0]["state"] == kind:
-                kinds.transitions[transition] = (kind, earlier_note(record or {}, transition[0], kind), line)
+                kinds.transitions[transition] = (kind, earlier_note(record or {}, was[0], kind), line)
         for transition, (kind, note) in same.items():
             kinds.transitions[transition] = (kind, note, 0)
     return kinds, errors
