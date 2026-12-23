@@ -1110,7 +1110,12 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   again.
 - **Fixes and repairs** write the addition (or state the statement in the roadmap) for a finding about
   a gap (the repair of a design adds or corrects the plan's entry and writes no unit; its refusal says
-  so). A fix report that marks such a finding `not actionable` is refused when the finding, in the
+  so). The repair of a design is refused what it breaks in `design/plan.json`: the problems of the
+  plan's own check that the plan did not have before the repair, such as a `gap:<slug>` prerequisite
+  left behind by an entry it removed. At the package stage the plan gains no entry; the one change
+  made to it there is that an entry whose statement turns out to be stated already is removed, with
+  the prerequisites that name it, and the roadmap cites what states it (the package's check says so
+  where an entry has no record). A fix report that marks such a finding `not actionable` is refused when the finding, in the
   review, speaks of a gap (`gap:<slug>`, "supplier gap", "to be provided", `What <Supplier> must
   provide`, or `<Roadmap> must provide` for a roadmap on main) and names a roadmap on main other than
   the roadmap repaired; "the README must provide its scope" speaks of none. What a repair writes in a

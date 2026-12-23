@@ -188,7 +188,9 @@ pull-request review):
    and this roadmap cites that id: the worker's check refuses another (an id the supplier has already
    would be renumbered at the port, and with it every citation of the supplier's own section). Every
    `gaps` entry of the accepted plan has a record under its slug: an addition, or a section of this
-   roadmap (this roadmap's name as `supplier`, no unit file). The worker applies each unit to the
+   roadmap (this roadmap's name as `supplier`, no unit file). An entry whose statement turned out to
+   be stated already (step 1) has none: it is removed from the plan's `gaps`, with the `gap:<slug>`
+   prerequisites that name it, and nothing else in the plan changes. The worker applies each unit to the
    supplier as it is on main, at the end of its layer, under the id the unit carries when the check
    accepts it there, else under the worker's id; at the port it does so before the port starts, and
    makes this roadmap's citations follow an id that main has taken meanwhile. The port itself edits no
