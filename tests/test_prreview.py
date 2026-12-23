@@ -4411,10 +4411,14 @@ def test_a_review_of_the_change_reads_the_change_since_the_merge_base(dry_ctx, t
     assert ws.extra["base_changes"].read_text().startswith(f"# Changes since {main[:7]}, the merge base with `main` (data)\n")
     brief = flat_brief(lane, rereview, ctx, ws)
     assert "**An incremental re-review.**" in brief
-    assert (f"**The pull request changes a roadmap that `main` has.** Its first review was a review of that change, "
-            f"and this re-review is one too. All that the pull request changes in the folder, from the merge base "
-            f"`{main[:7]}` to this head, is set out in `{ws.scratch / 'base-changes.md'}`") in brief
+    assert (f"**The pull request changes a roadmap that `main` has.** A review of such a pull request is a review of "
+            f"that change, and this re-review is one too. You have two change sets, and they answer two questions. "
+            f"`{ws.scratch / 'changes.md'}` is the change since `{first[:7]}`, the head the previous review read") in brief
+    assert (f"`{ws.scratch / 'base-changes.md'}` (data, as `{ws.scratch / 'changes.md'}` is) is all that the pull request "
+            f"changes in the folder, from the merge base `{main[:7]}` to this head") in brief
     assert "whose title begins `Untouched text:` and names its place" in brief
+    assert any(n == f"review mode: incremental, of a change (26 changed lines of the folder since the merge base "
+               f"{main[:7]} with main)" for n in ws.extra["notes"])
     # A larger one is a review of the change since the merge base that first checks the previous findings.
     ctx.cfg.prreview.small_change_lines = 15
     ws = lane.prepare(rereview, ctx)
@@ -4535,11 +4539,22 @@ def test_an_incremental_re_review_of_a_change_is_repaired_as_a_review_of_the_cha
     assert "Untouched text:" not in lane_prreview.mode_text("incremental", job, cfg, extra)
     text = " ".join(lane_prreview.mode_text("incremental", job, cfg, {**extra, "of_change": True}).split())
     assert text.startswith("**An incremental re-review.**")
-    assert (f"**The pull request changes a roadmap that `main` has.** Its first review was a review of that change, "
-            f"and this re-review is one too. All that the pull request changes in the folder, from the merge base "
-            f"`{H3[:7]}` to this head, is set out in `base-changes.md` (data, as the other change set is).") in text
+    assert (f"**The pull request changes a roadmap that `main` has.** A review of such a pull request is a review of "
+            f"that change, and this re-review is one too. You have two change sets, and they answer two questions. "
+            f"`changes.md` is the change since `{H2[:7]}`, the head the previous review read: it says what this "
+            f"re-review reads (steps 1 and 2). `base-changes.md` (data, as `changes.md` is) is all that the pull request "
+            f"changes in the folder, from the merge base `{H3[:7]}` to this head: it says which text is the pull "
+            f"request's own.") in text
     assert "whose title begins `Untouched text:` and names its place" in text
-    assert text.endswith("It does not block, and a repair of this review leaves that text alone.")
+    assert "One exception: the build failing, or a cycle or an upward supplier, is a finding wherever it lies." in text
+    assert text.endswith("the title of a remark on it does NOT begin `Untouched text:`, and a repair of this review "
+                         "applies it.")
+    # The round's log tells such a round from a plain incremental re-review, and says why one is plain.
+    assert lane_prreview.mode_line({"mode": "incremental", "of_change": True, "base_lines": 24, "merge_base": H3,
+                                    "base_ref": "main"}, "") == (
+        f"review mode: incremental, of a change (24 changed lines of the folder since the merge base {H3[:7]} with main)")
+    assert lane_prreview.mode_line({"mode": "incremental"}, "") == "review mode: incremental"
+    assert lane_prreview.mode_line({"mode": "incremental"}, "x not compared") == "review mode: incremental (x not compared)"
     # The repair of such a round applies its own corrections only, and one with none to apply pushes nothing.
     ctx = lane_ctx(review_env, gh=LabelGH())
     ctx.cfg.prreview.carry_minor = True
@@ -6188,6 +6203,32 @@ def test_a_review_of_the_change_applies_only_its_own_corrections_and_posts_its_m
     assert submitted_verdict(lane, job, ctx, ws)["carried"]["findings"] == 1
     [review] = [c["body"] for c in rh.comments[905] if prreviews.prreview_marker(c["body"])]
     assert prreviews.prreview_marker(review)["mode"] == "change"
+    assert "**C02** Untouched text: the locator of 4.2 names no page" in review
+
+
+@needs_git
+def test_an_incremental_re_review_of_a_change_is_repaired_and_carried_as_one(hub, monkeypatch, tmp_path):  # noqa: F811
+    """The re-review of a small repair of a pull request that changes Foo, which main has, is incremental; its
+    repair's brief still tells the agent to leave the untouched text alone, and the acceptance counts and applies
+    the one correction on the pull request's own text."""
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    previous = sh(rh.content, "rev-parse", f"{head}~1")
+    job.inputs.update(rereview=True, previous_head=previous, previous_job="PRREVIEW-Foo~1")
+    briefs = []
+    repair_agent(monkeypatch, briefs, report="## H01 (AI review PRREVIEW-Foo~2) — applied\nThe page is given.\n")
+    ctx = pool_ctx(rh)
+    ctx.cfg.prreview.carry_minor = True
+    ctx.cfg.prreview.review_changes_of_merged = True
+    lane = lane_for(job)
+    ws = reviewed_with(lane, job, ctx, head, CORRECTION + UNTOUCHED_CORRECTION, 0, status="accepted")
+    assert ws.extra["mode"] == "incremental" and ws.extra["of_change"] is True
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted" and rh.head(905) != head, result.detail
+    assert lane_prreview.CHANGE_REPAIR in briefs[0][1]
+    assert submitted_verdict(lane, job, ctx, ws)["carried"]["findings"] == 1
+    [review] = [c["body"] for c in rh.comments[905] if prreviews.prreview_marker(c["body"])]
+    assert prreviews.prreview_marker(review)["mode"] == "incremental"
+    assert review.split("\n")[0].endswith(f"(incremental re-review since {previous[:7]})")
     assert "**C02** Untouched text: the locator of 4.2 names no page" in review
 
 

@@ -48,8 +48,9 @@ review_changes_of_merged`, a review that is not incremental, of a folder that is
 base branch, is a review of the change instead (`change`): `changes.md` holds the folder's change
 since the merge base with that branch, the agent reviews the passages it adds or changes and the
 untouched ones it affects, and a defect in other untouched text is a non-blocking remark for a
-separate pull request (`UNTOUCHED`), which a repair leaves alone. The comment's first line names an
-incremental re-review, and its marker names the mode.
+separate pull request (`UNTOUCHED`), which a repair leaves alone. An incremental re-review of such a
+folder keeps that rule (`of_change`): it gets the change since the merge base too (`base-changes.md`).
+The comment's first line names an incremental re-review, and its marker names the mode.
 
 A review that asks for changes (never a rejection) on a pull request whose author is in the pool, run
 by a pool operator with `[prreview] repair_pool` on, goes on in the same job, before the board
@@ -649,8 +650,9 @@ def of_change(cfg, extra: dict) -> bool:
     """Whether the folder reviewed is one the pull request changes on its base branch, with that change
     since the merge base read (`extra["base_lines"]`): a supplier addition (`extra["addition"]`), or, under
     `[prreview] review_changes_of_merged`, a folder on the base branch (`extra["on_base"]`). It makes a
-    first review a review of the change (`review_mode`) and stays true of every re-review of the pull
-    request, incremental or not."""
+    review that is not incremental a review of the change (`review_mode`), and an incremental re-review
+    one that keeps the rule on untouched text (`repair_mode`, `INCREMENTAL_OF_CHANGE`). Each round reads
+    it again: a round that cannot read the base branch or the merge base has none."""
     return extra.get("base_lines") is not None and bool(
         extra.get("addition") or (cfg.prreview.review_changes_of_merged and extra.get("on_base")))
 
@@ -666,12 +668,16 @@ def repair_mode(extra: dict) -> str:
 
 def mode_line(extra: dict, why: str) -> str:
     """The round's log line on the review's mode under `[prreview] review_changes_of_merged`: what a
-    review of the change reads, or why a full review is not one (`why`)."""
+    review of the change reads, whether an incremental re-review is one of a change (`of_change`), or why a
+    full review, or an incremental re-review, is not one (`why`)."""
     mode = extra.get("mode") or "full"
     if mode == "change":
         return (f"review mode: change ({extra.get('base_lines')} changed lines of the folder since the merge base "
                 f"{str(extra.get('merge_base') or '')[:7]} with {extra.get('base_ref')})")
-    return f"review mode: {mode}" + (f" ({why})" if mode == "full" and why else "")
+    if mode == "incremental" and extra.get("of_change"):
+        return (f"review mode: incremental, of a change ({extra.get('base_lines')} changed lines of the folder since "
+                f"the merge base {str(extra.get('merge_base') or '')[:7]} with {extra.get('base_ref')})")
+    return f"review mode: {mode}" + (f" ({why})" if mode in ("full", "incremental") and why else "")
 
 
 INCREMENTAL = """**An incremental re-review.** The previous review of this roadmap folder (`{previous}`) read \
@@ -734,13 +740,25 @@ UNTOUCHED = "Untouched text:"
 # `CHANGE`, step 2, which the first review went by, holds in its incremental re-reviews too.
 INCREMENTAL_OF_CHANGE = """
 
-**The pull request changes a roadmap that `{base}` has.** Its first review was a review of that change, and \
-this re-review is one too. All that the pull request changes in the folder, from the merge base `{merge_base}` to \
-this head, is set out in `{base_changes}` (data, as the other change set is). Text of the folder that it neither \
-changes nor affects is untouched text: the pull request did not write it, and its author is not asked to repair \
-it. A remark on it is for a separate pull request: a small correction (or a format note, for a point of form) \
-whose title begins `{untouched}` and names its place (the file, and the section or line). It does not block, \
-and a repair of this review leaves that text alone."""
+**The pull request changes a roadmap that `{base}` has.** A review of such a pull request is a review of that \
+change, and this re-review is one too. You have two change sets, and they answer two questions. `{changes}` is the \
+change since `{since}`, the head the previous review read: it says what this re-review reads (steps 1 and 2). \
+`{base_changes}` (data, as `{changes}` is) is all that the pull request changes in the folder, from the merge base \
+`{merge_base}` to this head: it says which text is the pull request's own.
+
+Text of the folder that the pull request neither changes (the second change set does not show it) nor affects (it \
+does not cite a section the pull request alters or removes, depend on a statement it alters, or contradict it) is \
+not the pull request's: the pull request did not write it, and its author is not asked to repair it. That holds \
+when the first change set shows it too (a merge of `{base}` since `{since}` brings in what `{base}` changed). A \
+remark on such text, a finding of the previous report that is not repaired included, is for a separate pull \
+request: a small correction (or a format note, for a point of form) whose title begins `{untouched}` and names \
+its place (the file, and the section or line). It does not block, and a repair of this review leaves that text \
+alone. One exception: the build failing, or a cycle or an upward supplier, is a finding wherever it lies.
+
+This is not the untouched text of step 2. Text that the pull request wrote in an earlier round and that the first \
+change set does not show is untouched since `{since}`, so step 2 applies to it (at most a small correction or a \
+format note); but it is the pull request's own text: the title of a remark on it does NOT begin `{untouched}`, \
+and a repair of this review applies it."""
 
 CHANGE = """**A review of a change to a roadmap on `{base}`.** This roadmap folder is on `{base}`, the branch the pull \
 request merges into, and its text there was reviewed and accepted when it merged. Review what the pull request \
@@ -1049,7 +1067,7 @@ def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
         if extra.get("of_change"):
             text += INCREMENTAL_OF_CHANGE.format(base=extra.get("base_ref") or cfg.project.branch, untouched=UNTOUCHED,
                                                  merge_base=str(extra.get("merge_base") or "")[:7],
-                                                 base_changes=extra.get("base_changes"))
+                                                 base_changes=extra.get("base_changes"), changes=changes, since=since)
         if job.inputs.get("text_rereview"):
             text += TEXT_ROUND.format(since=since, pr_text=extra.get("pr_text") or "the pull request's text")
         elif job.inputs.get("text_check"):

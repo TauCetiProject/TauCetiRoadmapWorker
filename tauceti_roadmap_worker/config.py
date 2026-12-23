@@ -455,7 +455,9 @@ class PRReview:
     # README.md is there), reviews the change instead of the whole folder: the text on the base branch was
     # reviewed when it merged. The reviewer gets the folder's change since the merge base in changes.md and
     # reviews every passage it adds or changes and every untouched passage it affects; a defect in other
-    # untouched text is a non-blocking remark for a separate pull request. Off: such a review is full.
+    # untouched text is a non-blocking remark for a separate pull request. An incremental re-review of such a
+    # folder keeps that rule, with the change since the merge base beside the one since the previous head.
+    # Off: such a review is full.
     review_changes_of_merged: bool = False
     # A review that asks for changes on a pull request by a pool author (`[roadmap] pool`), run by a
     # pool operator, goes on in the same job to repair it as a gate round would (push onto its branch,
