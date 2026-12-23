@@ -1929,10 +1929,11 @@ class PRReviewLane(Lane):
         `intake.unmoved_rounds`). The review is then made at `recorded`, as one under way when the head
         moves is, and counts at `live` as that one does (`intake.unchanged_folders`). False for a round
         that reads the pull request's text or an answer given at its head (`intake.folder_round`), when
-        something outside the active directory changed between the two heads (`intake.outside_unchanged`),
-        and when GitHub does not give the trees. The trees are compared by id only: a folder whose README
-        changed in its section tags alone has moved here, since `carry` needs the files the review read."""
-        from ..intake import folder_round, outside_unchanged  # here: the intake imports the lanes
+        something outside the active directory changed between the two heads, the pull request's own
+        fingerprint-change record apart (`intake.outside_unchanged`), and when GitHub does not give the
+        trees. The folder's trees are compared by id only: a folder whose README changed in its section
+        tags alone has moved here, since `carry` needs the files the review read."""
+        from ..intake import folder_round, outside_unchanged, review_pr  # here: the intake imports the lanes
         if not ctx.cfg.prreview.carry_unchanged_folders or not live or not folder_round(job):
             return False
         repo, batch = ctx.cfg.repositories.content, ctx.cfg.board.graphql_batch
@@ -1941,9 +1942,11 @@ class PRReviewLane(Lane):
         here, there = ids.get((live, path)), ids.get((recorded, path))
         if not here or here != there:
             return False
-        # ... and nothing outside the active directory moved (a merge of the base branch): `carry` would
-        # refuse the repair of such a round.
-        return outside_unchanged(ctx, repo, {(recorded, live)}, batch).get((recorded, live), False)
+        # ... and nothing outside the active directory moved (a merge of the base branch) but the pull
+        # request's own record, in commits on top of `recorded`: `carry` would refuse the repair of any
+        # other such round.
+        pair = (recorded, live)
+        return outside_unchanged(ctx, repo, {pair}, batch, {pair: review_pr(job)}).get(pair, False)
 
     def filed_file(self, job: Job, ctx: Context, ws: Workspace):
         """The roadmap's filed text (`Lane.filed_file`) for a pull request the board's port opened for this
