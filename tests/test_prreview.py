@@ -2849,19 +2849,31 @@ class RecordGH(ContentGH):
     """GitHub for a pull request that carries a record file of its own: `held`: a commit or a branch -> what
     differs there from the files every one of them has (path -> text, or (text, mode); None: not there), of
     which every folder's entries, ids and modes follow. The merge base of H2 and of H3 with a branch is FORK,
-    or what `forks` gives for that branch. The comparison of two commits (`intake.plain_move`) says that the
-    second contains the first and lists no file; `moved` is put over that answer.
+    or what `forks` gives for that branch. The comparison of two commits (`intake.plain_move`) follows from
+    them: the second contains the first for the pairs of `on_top` (H1 under H2 and H3, H2 under H3), any other
+    two meet at FORK; its files are the paths whose text or mode differs, each added, removed or modified.
+    `moved` is put over that answer.
     `unread`: the reads that fail: a (commit, folder) of `prbatch.tree_entries`, "pulls", "merge base", "heads"
     (that comparison), or "modes" (`prbatch.folder_entries`). `asked` counts the requests by kind."""
 
     COMMON = {"TauCetiRoadmap/Foo/README.md": "Foo", "TauCetiRoadmap/Bar/README.md": "Bar", "lakefile.toml": "lakefile",
               "goals/README.md": "goals", "goals/fingerprint-changes/README.md": "records", LANDED_RECORD: "landed"}
 
-    def __init__(self, held, base="main", unread=(), head=H2, forks=None, moved=None):
+    def __init__(self, held, base="main", unread=(), head=H2, forks=None, moved=None, on_top=None):
         super().__init__([two_folder_pr(head)], pulls={1164: {"number": 1164, "state": "open", "head": {"sha": head},
                                                             "base": {"ref": base}}})
         self.held, self.unread, self.asked = held, set(unread), {}
         self.forks, self.moved = dict(forks or {}), dict(moved or {})
+        self.on_top = {(H1, H2), (H1, H3), (H2, H3)} if on_top is None else set(on_top)
+
+    def compared(self, old, new):
+        """GitHub's comparison `old...new`, as far as `intake.plain_move` reads it."""
+        a, b = ({path: text if isinstance(text, tuple) else (text, 0o100644)
+                 for path, text in {**self.COMMON, **self.held.get(rev, {})}.items() if text is not None}
+                for rev in (old, new))
+        files = [{"filename": path, "status": "added" if path not in a else "removed" if path not in b else "modified"}
+                 for path in sorted({*a, *b}) if a.get(path) != b.get(path)]
+        return {"merge_base_commit": {"sha": old if (old, new) in self.on_top else FORK}, "files": files, **self.moved}
 
     def folder(self, rev, folder):
         """{name: (id, mode)} of the folder at `rev`, None when it is not there."""
@@ -2897,7 +2909,7 @@ class RecordGH(ContentGH):
         if kind in self.unread:
             raise GHError(f"GET {path}: 502")
         if heads:
-            return {"merge_base_commit": {"sha": heads[1]}, "files": [], **self.moved}
+            return self.compared(heads[1], heads[2])
         if branch:
             return {"merge_base_commit": {"sha": self.forks.get(branch[1], FORK)}}
         return super().api(path, paginate)
@@ -2998,24 +3010,39 @@ def test_the_merge_base_asked_for_is_the_one_with_the_branch_the_pull_request_me
     assert outside(RecordGH(held, base="parent", forks={"main": PARENT_FORK})) is True
 
 
+PLAIN = {"filename": OWN_RECORD, "status": "modified"}
+ELSEWHERE = "TauCetiRoadmap/Bar/Foo-0a1b2c3d.toml"
+
+
 @pytest.mark.parametrize("moved, plain", [
-    ({"files": [{"filename": OWN_RECORD, "status": "modified"}]}, True),
+    ({}, True),                                                        # as the two commits have it: the record edited
+    ({"files": [PLAIN]}, True),
     ({"files": [{"filename": OWN_RECORD, "status": "added"}, {"filename": "TauCetiRoadmap/Bar/README.md"}]}, True),
+    ({"files": [{"filename": OWN_RECORD, "status": "removed"}]}, True),
+    ({"files": [PLAIN, {"filename": "TauCetiRoadmap/Bar/New.md", "status": "renamed",       # another file renamed,
+                        "previous_filename": "TauCetiRoadmap/Bar/Notes.md"}]}, True),        # as `carry` takes it
     ({"merge_base_commit": {"sha": FORK}}, False),                    # a rewritten branch: H2 does not contain H1
     ({"merge_base_commit": None}, False),
-    ({"files": [{"filename": OWN_RECORD, "status": "renamed",          # moved in from a roadmap folder
-                 "previous_filename": "TauCetiRoadmap/Bar/Foo-0a1b2c3d.toml"}]}, False),
-    ({"files": [{"filename": "TauCetiRoadmap/Bar/Foo-0a1b2c3d.toml", "status": "renamed",      # ... or out to one
-                 "previous_filename": OWN_RECORD}]}, False),
+    ({"files": []}, False), ({"files": None}, False),                 # the record, which differs, is not listed
+    ({"files": [{"filename": "TauCetiRoadmap/Bar/README.md", "status": "modified"}]}, False),
+    ({"files": [{"filename": OWN_RECORD, "status": "renamed", "previous_filename": ELSEWHERE}]}, False),      # moved in
+    ({"files": [{"filename": ELSEWHERE, "status": "renamed", "previous_filename": OWN_RECORD}]}, False),      # moved out
+    ({"files": [PLAIN, {"filename": ELSEWHERE, "status": "copied", "previous_filename": OWN_RECORD}]}, False),
+    ({"files": [{"filename": OWN_RECORD, "status": "renamed"}]}, False),
     ({"files": [{"filename": OWN_RECORD, "status": "copied"}]}, False),
-    ({"files": [{"filename": OWN_RECORD, "status": "added", "previous_filename": "TauCetiRoadmap/Bar/x.toml"}]}, False),
-    ({"files": [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES)]}, False),
-    ({"files": [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES - 1)]}, True),
-    ({"merge_base_commit": H1}, False), ({"files": "none"}, False), ({"files": ["a path"]}, False),      # no such answer
+    ({"files": [{"filename": OWN_RECORD, "status": "changed"}]}, False),
+    ({"files": [{"filename": OWN_RECORD}]}, False),
+    ({"files": [{**PLAIN, "previous_filename": ELSEWHERE}]}, False),
+    ({"files": [PLAIN, PLAIN]}, False),                                # listed twice
+    ({"files": [PLAIN] + [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES - 1)]}, False),
+    ({"files": [PLAIN] + [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES - 2)]}, True),
+    ({"merge_base_commit": H1}, False), ({"files": "none"}, False), ({"files": ["a path"]}, False),     # no such answer
+    ({"files": [PLAIN, "a path"]}, False), ({"files": {"filename": OWN_RECORD}}, False),
 ])
 def test_a_move_of_the_own_record_is_one_a_repair_is_carried_over(moved, plain):
     """The two trees show the own record alone to differ; the round is kept only across commits put on top of
-    the head it names, in which GitHub lists no file as renamed or copied: `carry` refuses any other move."""
+    the head it names, among whose files GitHub lists the record once and plainly, not under or as an earlier
+    name: `carry` refuses any other move of the record."""
     held = {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}}
     gh = RecordGH(held, moved=moved)
     assert outside(gh) is plain
@@ -3032,6 +3059,18 @@ def test_a_move_of_the_own_record_is_one_a_repair_is_carried_over(moved, plain):
         assert fake.states == [] and ("PRREVIEW-Foo~2", "Foo") not in created(fake)
 
 
+def test_the_comparison_is_asked_from_the_head_the_round_names_to_the_head_now():
+    """The move is commits on top only one way round, and each pair is asked for its own two commits."""
+    held = {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}, H3: {OWN_RECORD: "three"}}
+    cfg = example_config()
+    for pairs, wanted in (({(H1, H2): 1164, (H2, H3): 1164}, {(H1, H2): True, (H2, H3): True}),
+                          ({(H2, H1): 1164}, {(H2, H1): False}),           # the branch gone back
+                          ({(H3, H2): 1164, (H1, H3): 1164}, {(H3, H2): False, (H1, H3): True})):
+        gh = RecordGH(held)
+        assert intake.outside_unchanged(SimpleNamespace(cfg=cfg, gh=gh), REPO, set(pairs), 5, pairs) == wanted
+    assert outside(RecordGH(held, on_top=())) is False                      # two heads that share no history
+
+
 def test_an_answer_that_is_no_comparison_is_no_plain_move():
     class Odd:
         def __init__(self, answer):
@@ -3039,9 +3078,16 @@ def test_an_answer_that_is_no_comparison_is_no_plain_move():
 
         def api(self, path, paginate=False):
             return self.answer
-    for answer in (None, [], "", {"files": []}, {"merge_base_commit": {"sha": H2}, "files": []}):
-        assert intake.plain_move(SimpleNamespace(gh=Odd(answer)), REPO, H1, H2) is False
-    assert intake.plain_move(SimpleNamespace(gh=Odd({"merge_base_commit": {"sha": H1}})), REPO, H1, H2) is True
+
+    def plain(answer, records=(OWN_RECORD,)):
+        return intake.plain_move(SimpleNamespace(gh=Odd(answer)), REPO, H1, H2, set(records))
+    for answer in (None, [], "", {"files": [PLAIN]}, {"merge_base_commit": {"sha": H2}, "files": [PLAIN]},
+                   {"merge_base_commit": {"sha": H1}}, {"merge_base_commit": {"sha": H1}, "files": []}):
+        assert plain(answer) is False
+    whole = {"merge_base_commit": {"sha": H1}, "files": [PLAIN]}
+    assert plain(whole) is True
+    assert plain(whole, ()) is False                                        # no record to show a move of
+    assert plain(whole, (OWN_RECORD, LANDED_RECORD)) is False               # one of two is not listed
 
 
 def test_a_file_where_a_folder_of_the_records_is_changes_something_outside():
@@ -3053,33 +3099,68 @@ def test_a_file_where_a_folder_of_the_records_is_changes_something_outside():
     assert outside(RecordGH(held)) is False
 
 
-class SecondModes(RecordGH):
+class LastModes(RecordGH):
     """The second query of `prbatch.folder_entries`, the modes compared last (the first is the evidence),
-    fails, or with `empty` lists every folder with no entry."""
+    fails, or answers what `odd` makes of the real answer ({alias: node}, and the (alias, commit, folder)
+    asked)."""
 
-    def __init__(self, held, empty=False):
+    def __init__(self, held, odd=None):
         super().__init__(held)
-        self.empty, self.m = empty, 0
+        self.odd, self.m = odd, 0
 
     def graphql(self, query, **variables):
+        data = super().graphql(query, **variables)
         if re.search(r"\bm0: object\(", query):
             self.m += 1
-            if self.m == 2 and not self.empty:
+            if self.m == 2 and self.odd is None:
                 raise GHError("graphql: 502")
             if self.m == 2:
-                return {"repository": {alias: {"entries": []} for alias in re.findall(r"\b(m\d+): object\(", query)}}
-        return super().graphql(query, **variables)
+                asked = re.findall(r'(m\d+): object\(expression: "([^":]+):([^"]*)"\)', query)
+                return {"repository": self.odd(data["repository"], asked)}
+        return data
 
 
-def test_the_modes_compared_last_are_evidence_only_when_given_for_the_entries_read():
+def entries_but(nodes, asked, change):
+    """The nodes with the entries of each (commit, folder) as `change` gives them."""
+    return {alias: {"entries": change(rev, folder, list(nodes[alias]["entries"]))} for alias, rev, folder in asked}
+
+
+LAST_LISTINGS = {      # what is wrong with the last listing -> the answer (None: the pair is left out for the run)
+    "not given": (None, None),
+    "empty": (lambda nodes, asked: {alias: {"entries": []} for alias in nodes}, False),
+    "every mode null": (lambda nodes, asked: entries_but(
+        nodes, asked, lambda rev, folder, es: [{"name": e["name"], "mode": None} for e in es]), False),
+    "no mode": (lambda nodes, asked: entries_but(
+        nodes, asked, lambda rev, folder, es: [{"name": e["name"]} for e in es]), False),
+    "a name less in both roots": (lambda nodes, asked: entries_but(
+        nodes, asked, lambda rev, folder, es: [e for e in es if folder or e["name"] != "lakefile.toml"]), False),
+    "a name less in the new root": (lambda nodes, asked: entries_but(
+        nodes, asked, lambda rev, folder, es: [e for e in es if folder or rev != H2 or e["name"] != "lakefile.toml"]), False),
+    "a name more under goals": (lambda nodes, asked: entries_but(
+        nodes, asked, lambda rev, folder, es: es + ([{"name": "extra.md", "mode": 0o100644}] if folder == "goals" else [])),
+        False),
+    "the old root not listed": (lambda nodes, asked: {
+        alias: None if (rev, folder) == (H1, "") else nodes[alias] for alias, rev, folder in asked}, None),
+    "no folder of the old commit listed": (lambda nodes, asked: {
+        alias: None if rev == H1 else nodes[alias] for alias, rev, folder in asked}, None),
+}
+
+
+@pytest.mark.parametrize("what", sorted(LAST_LISTINGS))
+def test_the_modes_compared_last_are_evidence_only_when_given_for_the_entries_read(what):
+    """Not given: nothing is known for this run (both commits are in the branch, so the read is there again).
+    Given, but not for the entries the folders were read to have, each with a mode: no evidence, a change."""
+    odd, wanted = LAST_LISTINGS[what]
     for held in ({H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}},
                  {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two", "lakefile.toml": ("lakefile", 0o100755)}}):
-        # Not given: nothing is known for this run (both commits are in the branch, so the read is there again).
-        gh = SecondModes(held)
-        assert outside(gh) is None and gh.m == 2
-        # Given, but not for the entries the folders were read to have: no evidence, a change.
-        gh = SecondModes(held, empty=True)
-        assert outside(gh) is False and gh.m == 2
+        gh = LastModes(held, odd)
+        assert outside(gh) is wanted and gh.m == 2
+
+
+def test_a_mode_that_changed_beside_the_record_is_a_change():
+    held = {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two", "lakefile.toml": ("lakefile", 0o100755)}}
+    assert outside(RecordGH(held)) is False
+    assert outside(LastModes(held, lambda nodes, asked: nodes)) is False
 
 
 class TwoPulls(RecordGH):

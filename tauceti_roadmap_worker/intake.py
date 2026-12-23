@@ -3533,9 +3533,10 @@ def outside_unchanged(ctx, repo: str, pairs, batch: int, numbers: dict | None = 
     changes files outside the active directory, and a repair is never carried over such a move, while it is
     over commits put on top of the head that change the own record (`PRReviewLane.carry`), so a round is kept
     across the second and not across the first (`unmoved_rounds`). The two commits do not show what each
-    commit between them did: where one of those renamed the record, or changed a file outside that a later
-    one put back, the round is kept and the lane makes no repair for it (`PRReviewLane.refuse_moved` reads
-    the commits one by one); the next round reviews the head the branch is at."""
+    commit between them did: where one of those renamed a record that came after `old`, or changed a file
+    outside that a later one put back, the round is kept and the lane makes no repair for it
+    (`PRReviewLane.refuse_moved` reads the commits one by one); the next round reviews the head the branch
+    is at."""
     from . import fprecords         # here: fprecords imports relayout, which imports this module
     pairs = {(str(old), str(new)) for old, new in pairs}
     if not pairs:
@@ -3572,10 +3573,10 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
     it and the project branch are all shown to lack (`regular_records`, as `folder_change_lines` asks it); not
     when a record is gone under one name and another has come, which may be a rename, and not when the record's
     mode alone changed (no name differs then). A folder missing at one commit is an empty one there. The move
-    itself must be one a repair is carried over (`plain_move`): commits on top of `old`, none of whose files
-    GitHub lists as renamed or copied. The ids say nothing of a file whose mode alone changed, so the modes of
-    the other entries are compared last (`prbatch.folder_entries`), and a listing that does not name the
-    entries read before is no evidence.
+    itself must be one a repair is carried over (`plain_move`): commits on top of `old`, among whose files
+    GitHub lists each record once and plainly, not under or as an earlier name. The ids say nothing of a file
+    whose mode alone changed, so the modes of the other entries are compared last (`prbatch.folder_entries`),
+    and a listing that does not name the entries read before, each with a mode, is no evidence.
     A pair is left out, as nothing is known about it, when GitHub did not give one of its folders. Whatever
     else is not shown makes the pair a changed one, a failed read included: the pull request's base branch or
     the merge base not given, the record not shown to be the own one (`regular_records` does not tell a failed
@@ -3629,7 +3630,7 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
             else:
                 out[pair] = False
     for pair in sorted(own):
-        if not plain_move(ctx, repo, *pair):
+        if not plain_move(ctx, repo, *pair, own[pair]):
             out[pair] = False
             del own[pair]
     modes = prbatch.folder_entries(ctx.gh, repo, {(sha, f) for sha, f in folders if any(sha in p for p in own)}, batch)
@@ -3637,7 +3638,7 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
         mine_at = [at for at in folders if at[0] in pair]
         if any(at not in modes for at in mine_at):
             continue
-        if any(set(modes[at]) != names.get(at) for at in mine_at):
+        if any(set(modes[at]) != names.get(at) or not all(_mode(m) for m in modes[at].values()) for at in mine_at):
             out[pair] = False
             continue
         apart = {top, *("/".join(parts[:depth]) for depth in range(1, len(parts) + 1)), *mine}
@@ -3647,25 +3648,36 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
     return out
 
 
-def plain_move(ctx, repo: str, old: str, new: str) -> bool:
+def _mode(value) -> bool:
+    """Whether `value` is a git mode as GitHub gives one: an integer."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def plain_move(ctx, repo: str, old: str, new: str, records) -> bool:
     """Whether GitHub shows the move from `old` to `new` to be one a repair is carried over when it changes
-    the own record (`PRReviewLane.carry`): `new` contains `old` (their merge base is `old`: commits were put on
-    top, the branch was not rewritten), and the comparison lists every changed file (fewer than it lists at
-    most), none of them renamed or copied: a record file moved in from another place, or out to one, is not
-    the own record (`fprecords.own_records_in`), and the two trees alone show one record name come or gone.
-    One REST request (`compare/<old>...<new>`). False when it cannot be read: nothing shows the move to be
-    such a one, and a comparison GitHub never gives would stay unknown at every run."""
+    the own record files `records` (their paths; `PRReviewLane.carry`): `new` contains `old` (their merge base
+    is `old`: commits were put on top, the branch was not rewritten), and the comparison, which lists fewer
+    files than it lists at most, lists each of `records` once, as added, modified or removed, under no earlier
+    name, and names none of them as the earlier name of another file. A record file moved in from another
+    place, or out to one, is not the own record (`fprecords.own_records_in`), and the two trees alone show one
+    record name come or gone. A comparison that does not list the records, which the trees show to differ, is
+    no evidence of anything. One REST request (`compare/<old>...<new>`). False when it cannot be read: nothing
+    shows the move to be such a one, and a comparison GitHub never gives would stay unknown at every run."""
     try:
         compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}")
     except GHError:
         return False
     if not isinstance(compared, dict):
         return False
-    base, files = compared.get("merge_base_commit"), compared.get("files") or []
-    return (isinstance(base, dict) and base.get("sha") == old and isinstance(files, list)
-            and len(files) < COMPARE_FILES
-            and all(isinstance(f, dict) and not f.get("previous_filename")
-                    and f.get("status") not in ("renamed", "copied") for f in files))
+    base, files, records = compared.get("merge_base_commit"), compared.get("files"), set(records)
+    if not (isinstance(base, dict) and base.get("sha") == old and isinstance(files, list)
+            and len(files) < COMPARE_FILES and all(isinstance(f, dict) for f in files) and records):
+        return False
+    listed = [f for f in files if f.get("filename") in records]
+    return (sorted(f["filename"] for f in listed) == sorted(records)
+            and all(f.get("status") in ("added", "modified", "removed") and not f.get("previous_filename")
+                    for f in listed)
+            and not any(f.get("previous_filename") in records for f in files))
 
 
 def folder_round(job: Job) -> bool:

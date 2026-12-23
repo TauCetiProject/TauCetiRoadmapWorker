@@ -2487,9 +2487,13 @@ of the base branch: the repair of a review is never carried over such a move, so
 again at the head that has it. The pull request's own fingerprint-change record is no such change here
 either: commits pushed on top of the head that add, edit or remove it, and change nothing else outside
 the active directory, leave the waiting rounds on the board. That holds only for a record shown to be
-the pull request's own, as for a carried repair (a regular file under its own name that the base
-branch, the merge base and the project branch lack); a record renamed or moved in from another place,
-a rewritten branch, or evidence GitHub does not give, closes the rounds and files them again. Rounds
+the pull request's own, as for a carried repair: a regular file under its own name that the base
+branch, the merge base and the project branch lack (so it needs `[project] branch`, and a base branch
+that has the records folder), which GitHub's comparison of the two heads lists plainly, not renamed or
+moved in from another place. Where the record differs and that is not shown (a branch rewritten, the
+record's mode alone, a move of 300 files or more, the base branch, the merge base or the comparison
+not given) the rounds are closed and filed again; where GitHub does not give a tree, they are left as
+they are until the next run. Rounds
 that read the pull request's text or an answer given at their head (`text_check`, `operator_check`,
 `text_rereview`, `dispute_rereview`) belong to that head and are always closed when it moves.
 Without this, a pull request of many roadmap folders has all its waiting rounds closed and filed again
