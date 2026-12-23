@@ -134,9 +134,10 @@ GAPS_ONLY = (" (its top-level `gaps` list only: a supplier gap the package needs
 # above would have the repair write the `gap:<slug>` that `additions.package_problems` refuses.
 PLAN_AS_ACCEPTED = (" (it stays as the accepted design has it: a statement found missing now gets no new `gaps` "
                     "entry, and the README names no `gap:<slug>`; write it as a supplier addition, or as a section "
-                    "of this roadmap, as the section on supplier additions says. One change is made to it: an entry "
+                    "of this roadmap, as the section on supplier additions says; one change is made to it: an entry "
                     "of its top-level `gaps` list whose statement turns out to be stated already is removed, with "
-                    "the `gap:<slug>` prerequisites that name it, and the README cites what states it)")
+                    "the `gap:<slug>` prerequisites that name it, the README cites what states it, and the report "
+                    "names the entry and what states it)")
 
 
 def scan_in_mode(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str) -> list[str]:
@@ -179,8 +180,9 @@ def files_list(paths: list[str], package_stage: bool, adding: bool = False) -> s
 def plan_repair_problems(ws: Workspace, plan: Path, name: str) -> list[str]:
     """What the repair of a design broke in its plan.json: the problems `validate_plan` finds in it now and did
     not find before the repair (the plan at the checkout's HEAD), so that a repair answers for its own changes
-    and not for what an earlier check let through. A plan that does not parse is reported by the submission
-    check (`board.file_problems`)."""
+    and not for what an earlier check let through. The two are compared line by line, and a line names its
+    target or gap: a repair that renames one whose line stood before answers for that line under the new name.
+    A plan that does not parse is reported by the submission check (`board.file_problems`)."""
     def found(text: str) -> list[str] | None:
         try:
             data = json.loads(text)
@@ -191,7 +193,7 @@ def plan_repair_problems(ws: Workspace, plan: Path, name: str) -> list[str]:
             return [f"plan.json: not in the shape of a plan ({exc})"]
     if not plan.is_file():
         return []
-    after = found(plan.read_text(encoding="utf-8"))
+    after = found(plan.read_bytes().decode("utf-8", errors="replace"))
     if not after:
         return []
     before = found(str(gitops.git(ws.board, "show", f"HEAD:{plan.relative_to(ws.board).as_posix()}", check=False)))
@@ -300,7 +302,7 @@ class ArtefactFixLane(Lane):
         problems += unanswered_gaps(self, job, ctx, ws)
         if self.art(job) == "DESIGN":
             problems += plan_repair_problems(ws, ws.package(ctx.cfg, job.name) / "design" / "plan.json", job.name)
-        if self.art(job) == "PKG":
+        elif self.art(job) == "PKG":
             pkg = ws.package(ctx.cfg, job.name)
             problems += scan_in_mode(ctx, ws, job.name, pkg, self.gap_mode(job, ctx, ws))
             problems += readme_sign_problems(ctx, ws, job.name, pkg / "README.md", ws.extra.get("readme_before"))

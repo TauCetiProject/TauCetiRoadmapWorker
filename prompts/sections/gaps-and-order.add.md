@@ -19,8 +19,9 @@ layer and a description (an expectation: the package gives the unit its id and m
 follow it). The package stage writes the unit. A design and the repair of a design write no addition
 and change no supplier. At this stage, and at no other, a planned addition is not a gap the roadmap
 leaves: from the package on, a statement of the list above that is not written (as a unit, or as a
-section of this roadmap) is a gap, whatever the text calls it. The review of a design reviews each
-planned addition as a statement (under Reviewing, below).
+section of this roadmap) is a gap, whatever the text calls it; the one exception is a statement that
+turned out to be stated already, which is cited and whose entry leaves the plan (step 7 below). The
+review of a design reviews each planned addition as a statement (under Reviewing, below).
 
 **Writing an addition** (the package, the fix of a package or of a pull request, the repair of a
 pull-request review):
@@ -188,14 +189,15 @@ pull-request review):
    and this roadmap cites that id: the worker's check refuses another (an id the supplier has already
    would be renumbered at the port, and with it every citation of the supplier's own section). Every
    `gaps` entry of the accepted plan has a record under its slug: an addition, or a section of this
-   roadmap (this roadmap's name as `supplier`, no unit file). An entry whose statement turned out to
-   be stated already (step 1) has none: it is removed from the plan's `gaps`, with the `gap:<slug>`
-   prerequisites that name it, and nothing else in the plan changes. The worker applies each unit to the
-   supplier as it is on main, at the end of its layer, under the id the unit carries when the check
-   accepts it there, else under the worker's id; at the port it does so before the port starts, and
-   makes this roadmap's citations follow an id that main has taken meanwhile. The port itself edits no
-   other roadmap's folder. An addition is the one change outside this roadmap's folder that a lane
-   writing it makes; where this brief says "nothing outside the folder", it means nothing else.
+   roadmap (this roadmap's name as `supplier`, no unit file). An entry whose statement turned out to be
+   stated already (step 1) has none: in a package on the board it is removed from the plan's `gaps`,
+   with the `gap:<slug>` prerequisites that name it, nothing else in the plan changes, and the report
+   names the entry and what states it. The worker applies each unit to the supplier as it is on main,
+   at the end of its layer, under the id the unit carries when the check accepts it there, else under
+   the worker's id; at the port it does so before the port starts, and makes this roadmap's citations
+   follow an id that main has taken meanwhile. The port itself edits no other roadmap's folder. An
+   addition is the one change outside this roadmap's folder that a lane writing it makes; where this
+   brief says "nothing outside the folder", it means nothing else.
 
 The worker's checks refuse any other change in a supplier's folder, naming the line changed or
 removed, and, from the package stage on, refuse a gap anywhere in the roadmap (the plan of a design

@@ -1495,15 +1495,21 @@ def test_a_package_fix_under_add_is_not_told_to_declare_a_gap(tmp_path, monkeypa
     assert "the same slug under the README" in contract and "the same slug under the README" not in adding
     assert "gets no new `gaps` entry, and the README names no `gap:<slug>`" in adding
     assert "is removed, with the `gap:<slug>` prerequisites that name it" in adding
+    assert adding.endswith("the report names the entry and what states it)")
     # the repair of a design has its whole plan, in either mode
     assert fix_lane.files_list([plan], False) == fix_lane.files_list([plan], False, adding=True) == f"- `{plan}`"
     # the package section and the check's own line name the same single change to the plan
     section = " ".join((HERE / "prompts" / "sections" / "package-gaps.add.md").read_text(encoding="utf-8").split())
     assert "stays as the accepted design has it, but for the one change" in section
     assert "is removed from `gaps` together with the `gap:<slug>` prerequisites that name it" in section
+    assert "(the plan is otherwise an input, read and not edited)" in section
+    assert section.count("the report names the entry and what states it") == 1
     shared = " ".join((HERE / "prompts" / "sections" / "gaps-and-order.add.md").read_text(encoding="utf-8").split())
-    assert ("An entry whose statement turned out to be stated already (step 1) has none: it is removed from the "
-            "plan's `gaps`, with the `gap:<slug>` prerequisites that name it") in shared
+    assert ("An entry whose statement turned out to be stated already (step 1) has none: in a package on the board "
+            "it is removed from the plan's `gaps`, with the `gap:<slug>` prerequisites that name it, nothing else in "
+            "the plan changes, and the report names the entry and what states it.") in shared
+    assert ("is a gap, whatever the text calls it; the one exception is a statement that turned out to be stated "
+            "already, which is cited and whose entry leaves the plan (step 7 below).") in shared
     # through the two lanes that repair a package on the board, each in the mode it follows
     ws = package_ws(tmp_path)
     for mode, note, other in (("add", fix_lane.PLAN_AS_ACCEPTED, fix_lane.GAPS_ONLY),
@@ -1517,12 +1523,43 @@ def test_a_package_fix_under_add_is_not_told_to_declare_a_gap(tmp_path, monkeypa
         assert (fix_lane.ADDITION_FILES.format(pkg=ws.package(ctx.cfg, "Clocks")) in files) is (mode == "add")
         design = lane.values(new_job("FIX-DESIGN-Clocks~2"), ctx, ws)["FILES"]
         assert note not in design and other not in design and "design/plan.json`" in design
-        red = fix_lane.RedTeamFixLane()
-        monkeypatch.setattr(red, "review_texts", lambda job, ctx, ws: [])
-        monkeypatch.setattr(red, "common_values", lambda job, ctx, ws: {"ELABORATE": "lake env lean"})
-        monkeypatch.setattr(red, "gap_mode", lambda job, ctx, ws, mode=mode: mode)
-        files = red.board_values(new_job("FIX-RT-Clocks~1"), ctx, replace(ws, extra={"reviews": []}))["FILES"]
+    # a red-team fix on the board follows the mode its package was accepted in (the stamp on the job), not
+    # the configuration's alone
+    red = fix_lane.RedTeamFixLane()
+    monkeypatch.setattr(red, "review_texts", lambda job, ctx, ws: [])
+    monkeypatch.setattr(red, "common_values", lambda job, ctx, ws: {"ELABORATE": "lake env lean"})
+    for mode, inputs, note, other in (
+            ("add", {"board_pr": 3, **ADD_STAMP}, fix_lane.PLAN_AS_ACCEPTED, fix_lane.GAPS_ONLY),
+            ("add", {"board_pr": 3}, fix_lane.GAPS_ONLY, fix_lane.PLAN_AS_ACCEPTED),
+            ("contract", {"board_pr": 3, **ADD_STAMP}, fix_lane.GAPS_ONLY, fix_lane.PLAN_AS_ACCEPTED)):
+        ctx = lane_ctx(add_cfg(mode), tmp_path)
+        job = new_job("FIX-RT-Clocks~1", inputs=inputs)
+        files = red.board_values(job, ctx, replace(ws, extra={"reviews": []}))["FILES"]
         assert "design/plan.json`" + note in files and other not in files
+        assert (fix_lane.ADDITION_FILES.format(pkg=ws.package(ctx.cfg, "Clocks")) in files) is (
+            note is fix_lane.PLAN_AS_ACCEPTED)
+
+
+def test_a_planned_statement_stated_already_leaves_the_plan_with_its_prerequisites(tmp_path):
+    path = "packages/Clocks/design/plan.json"
+    before, after = design_plan([COG_GAP], ["gap:cog"]), design_plan([], [])
+    pkg, active = package_tree(tmp_path, CLOCKS, [], {}, [COG_GAP])
+
+    def unrecorded(plan: str) -> list[str]:
+        return [p for p in additions.package_problems(pkg, "Clocks", json.loads(plan), active)
+                if p.startswith("design/plan.json gap ")]
+    assert len(unrecorded(before)) == 1 and unrecorded(before)[0].endswith(
+        "or, when it is stated already, cite what states it and remove the entry from `gaps` with the `gap:cog` "
+        "prerequisites that name it")
+    # what the line advises passes the package's check and the plan's own gate at this stage
+    assert unrecorded(after) == []
+    assert board.plan_change_problems(path, before, after) == []
+    # either half alone does not
+    assert unrecorded(design_plan([COG_GAP], [])) == unrecorded(before)
+    assert board.plan_change_problems(path, before, design_plan([COG_GAP], [])) == [
+        f"{path}: at the package stage only its top-level `gaps` list may change"]
+    assert board.plan_change_problems(path, before, design_plan([], ["gap:cog"])) == [
+        f"{path}: removes the gaps cog, which targets of the plan still name"]
 
 
 def design_plan(gaps: list, prerequisites: list, kind: str = "theorem") -> str:
@@ -1531,6 +1568,7 @@ def design_plan(gaps: list, prerequisites: list, kind: str = "theorem") -> str:
          "locator": {"source": "Huygens1673", "where": "Proposition 1"}}]}]})
 
 
+@needs_git
 def test_the_repair_of_a_design_answers_for_what_it_breaks_in_the_plan(tmp_path, monkeypatch):
     ws = package_ws(tmp_path)
     plan = tmp_path / "board" / "packages" / "Clocks" / "design" / "plan.json"
@@ -1552,6 +1590,9 @@ def test_the_repair_of_a_design_answers_for_what_it_breaks_in_the_plan(tmp_path,
     assert plan_lines(design_plan([], ["gap:cog"])) == ["plan.json: target T1: gap:cog names no entry of `gaps`"]
     assert fix_lane.plan_repair_problems(ws, plan, "Clocks") == ["plan.json: target T1: gap:cog names no entry of `gaps`"]
     assert plan_lines(design_plan([], [])) == []                           # dropped with its prerequisite
+    # the plan is checked as this roadmap's
+    assert plan_lines(design_plan([COG_GAP], ["gap:cog"]).replace('"roadmap": "Clocks"', '"roadmap": "Sundials"')) == [
+        "plan.json: roadmap must be 'Clocks'"]
     # a corrected entry must still say what is missing and where
     assert plan_lines(design_plan([{**COG_GAP, "needs": ""}], ["gap:cog"])) == [
         "plan.json: gap cog: `needs` (one sentence: what is missing) is required"]
@@ -1562,6 +1603,8 @@ def test_the_repair_of_a_design_answers_for_what_it_breaks_in_the_plan(tmp_path,
     assert plan_lines(design_plan([], ["gap:cog"], kind="")) == ["plan.json: target T1: gap:cog names no entry of `gaps`"]
     # a plan that does not parse is the submission check's to report; one that is no plan is reported here
     assert plan_lines("{not json") == []
+    plan.write_bytes(b'{"roadmap": "Clocks\xff"}')                         # (not UTF-8: read, not raised)
+    assert plan_lines() == ["plan.json: roadmap must be 'Clocks'", "plan.json: no layers"]
     assert plan_lines("[]") == ["plan.json: not a JSON object"]
     assert plan_lines(json.dumps({"roadmap": "Clocks", "layers": [{"targets": ["T1"]}]})) == [
         "plan.json: not in the shape of a plan ('str' object has no attribute 'get')"]
