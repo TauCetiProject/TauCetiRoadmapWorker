@@ -638,6 +638,12 @@ class Worker:
     # Pull requests this host's workers do not review, whoever wrote them (their operator has read them, or
     # their maintainer asked for no automated review): no worker of the host takes a review of one.
     no_review_prs: list[int] = field(default_factory=list)
+    # Authors whose pull requests a maintainer decided are in scope, whatever a review's check of scope says
+    # (a maintainer's own, for one): a review of one by this host's workers does not stop at the scope check
+    # and does not put `[prreview] scope_label` on it, as for a pull request the label was taken off
+    # (`lanes.prreview.scope_author`). The review states the scope all the same, and a label already on the
+    # pull request is left alone. []: none.
+    scope_decided_authors: list[str] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
     # A human reads them first. They count with `[replies] ignore_logins` (`ignored_logins`).
@@ -862,6 +868,8 @@ def validate(cfg: Config) -> None:
         problems.append("worker.held_logins must list GitHub logins")
     if any(not isinstance(a, str) or not re.fullmatch(login, a) for a in cfg.worker.no_review_authors):
         problems.append("worker.no_review_authors must list GitHub logins")
+    if any(not isinstance(a, str) or not re.fullmatch(login, a) for a in cfg.worker.scope_decided_authors):
+        problems.append("worker.scope_decided_authors must list GitHub logins")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_except):
         problems.append("worker.no_review_except must list pull request numbers")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in cfg.worker.no_review_prs):

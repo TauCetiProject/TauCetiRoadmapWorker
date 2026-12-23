@@ -37,7 +37,7 @@ from .test_prreview import (
     sync,
     verdict_file,
 )
-from .test_scope_flag import FLAGGED, MAINSTREAM, REASON, SCOPE_LABEL, ScopeGH
+from .test_scope_flag import FLAGGED, MAINSTREAM, REASON, SCOPE_LABEL, ScopeGH, report_with
 
 SHOWN = "T" + REASON[1:]
 LABEL = "ai-found-no-errors"
@@ -140,6 +140,74 @@ def test_a_round_that_may_not_stop_at_the_check_is_refused_when_it_does(
     lane, ws = stopped_ws(review_env, ctx, job)
     [problem] = lane.check(job, ctx, ws)
     assert problem.startswith("verdict file: status scope_check: " + why)
+
+
+# --- an author whose pull requests a maintainer decided are in scope ----------------------------------------
+
+def test_a_round_of_a_decided_authors_pull_request_may_not_stop_at_the_check(review_env, quiet_git):  # noqa: F811
+    ctx = gated_ctx(review_env, ScopeGH())
+    ctx.cfg.worker.scope_decided_authors = ["Carol"]                 # the login in any case
+    job = job_of()                                                   # by carol
+    assert lane_prreview.scope_author(ctx.cfg, job) and lane_prreview.scope_decided(ctx.cfg, job)
+    assert lane_prreview.scope_gate(ctx.cfg, job) == lane_prreview.SCOPE_DECIDED
+    assert lane_prreview.no_scope_stop(ctx.cfg, job).startswith("a maintainer has decided")
+    lane, ws = stopped_ws(review_env, ctx, job)
+    [problem] = lane.check(job, ctx, ws)
+    assert problem.startswith("verdict file: status scope_check: a maintainer has decided")
+    # Another author's round stops as before, and so does a round that names no author; a label taken off
+    # decides a round whoever wrote the pull request.
+    for inputs in ({"owner": "dave"}, {"owner": ""}, {"owner": None}):
+        other = job_of(**inputs)
+        assert not lane_prreview.scope_author(ctx.cfg, other) and not lane_prreview.scope_decided(ctx.cfg, other)
+        assert lane_prreview.no_scope_stop(ctx.cfg, other) == ""
+        assert lane_prreview.scope_gate(ctx.cfg, other) == lane_prreview.SCOPE_GATE_ON.format(label=SCOPE_LABEL)
+    taken_off = job_of(owner="dave", scope_decided=True)
+    assert lane_prreview.scope_decided(ctx.cfg, taken_off) and not lane_prreview.scope_author(ctx.cfg, taken_off)
+    # No list, nobody: the setting is empty unless the host's operator fills it.
+    assert example_config().worker.scope_decided_authors == []
+    ctx.cfg.worker.scope_decided_authors = []
+    assert not lane_prreview.scope_decided(ctx.cfg, job) and lane_prreview.no_scope_stop(ctx.cfg, job) == ""
+    # Without the gate the setting changes nothing: the brief's sentence is the one of a board that stops nothing.
+    ctx.cfg.worker.scope_decided_authors = ["carol"]
+    ctx.cfg.prreview.scope_label = ""
+    assert lane_prreview.scope_gate(ctx.cfg, job) == lane_prreview.SCOPE_GATE_OFF
+
+
+def test_a_flagged_review_of_a_decided_authors_pull_request_does_not_label_it(review_env):  # noqa: F811
+    def flagged(gh, authors, status="accepted", round_=1):
+        ctx = gated_ctx(review_env, gh)
+        ctx.cfg.worker.scope_decided_authors = authors
+        job = job_of(round_)
+        lane, ws = finished_ws(review_env, ctx, job, status)
+        ws.report.write_text(report_with(FLAGGED, status))
+        return lane.finish(job, ctx, ws)
+
+    said = f"not labelled {SCOPE_LABEL}: #905 is by an author whose pull requests a maintainer decided are in scope"
+    gh = ScopeGH(labels=["awaiting-review"])
+    summary = flagged(gh, ["CAROL"])
+    assert said in summary and SCOPE_LABEL not in gh.labels and gh.timeline_reads == 0
+    assert not [w for w in gh.writes if w[2].get("labels") == [SCOPE_LABEL]]
+    # The review states the scope all the same: its comment opens with the warning, and its acceptance stands.
+    [comment_] = gh.comments
+    assert "> **Possibly out of scope.**" in comment_["body"] and LABEL in gh.labels
+    # A label that is on such a pull request (a person put it) is left where it is, and holds the acceptance.
+    gh = ScopeGH(labels=[SCOPE_LABEL], events=[{"event": "labeled", "label": {"name": SCOPE_LABEL}}])
+    summary = flagged(gh, ["carol"], round_=2)
+    assert said in summary and gh.labels == [SCOPE_LABEL]
+    assert not [w for w in gh.writes if w[0] == "DELETE" and SCOPE_LABEL in w[1]]
+    assert summary.endswith(f"not labelled {LABEL}: #905 carries {SCOPE_LABEL}")
+    # Another author's flagged review labels as before.
+    gh = ScopeGH()
+    assert f"labelled {SCOPE_LABEL}" in flagged(gh, ["dave"], round_=3) and gh.labels == [SCOPE_LABEL]
+
+
+def test_the_brief_of_a_decided_authors_round_says_that_the_scope_is_decided(dry_ctx):  # noqa: F811
+    dry_ctx.cfg.prreview.scope_label = SCOPE_LABEL
+    stops = f"A roadmap that fails it is labelled `{SCOPE_LABEL}` and is not reviewed"
+    for authors, said, unsaid in ((["Carol"], DECIDED, stops), (["dave"], stops, DECIDED), ([], stops, DECIDED)):
+        dry_ctx.cfg.worker.scope_decided_authors = authors
+        brief = brief_of(dry_ctx, {})                                # by carol, and no label was taken off
+        assert said in brief and brief.index(said) < brief.index("1. **Principles.**") and unsaid not in brief
 
 
 # --- the comment, the labels, the round --------------------------------------------------------------------

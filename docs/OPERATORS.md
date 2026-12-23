@@ -111,6 +111,9 @@ model the job names, so the operator decides when one is reviewed.
 `no_review_prs` lists pull requests the host's workers do not review, whoever wrote them (the operator
 has read them, or their maintainer asked for no automated review): no worker of the host takes a review
 of one, and `no_review_except` does not bring it back.
+`scope_decided_authors` lists authors whose pull requests a maintainer decided are in scope, whatever a
+review's check of scope says (a maintainer's own, for one): a review of one by the host's workers does
+not stop at the scope check and does not put `[prreview] scope_label` on it ("The scope gate", below).
 `held_logins` lists logins whose reviews and comments the host answers by hand: its `board sync` files
 no gate round and moves no label for them, and its gate rounds do not count them among the reviews to
 answer, as for the logins of `[replies] ignore_logins`. The
@@ -3046,9 +3049,15 @@ rounds of the head were closed while the label was on) gets a full review (`#N: 
 stop at the scope check. Write the `Scope:` line as a statement of fact all the same." A review that then
 writes the line in its second form still opens its comment with the warning; the label is not put back.
 An operator may put the label on a pull request by hand to hold its reviews the same way; taking it off
-again counts as a decision. A review that stopped while its label could not be written leaves the pull
-request waiting (`#N: no round filed for <folder>: its review of <sha7> stopped at the scope check, and no
-maintainer has taken <scope label> off`): put the label on by hand, and a maintainer decides as above.
+again counts as a decision. A standing decision for an author needs no label and no removal: a review by
+a host whose `[worker] scope_decided_authors` names the pull request's author, in any case, reads the
+same sentence in its brief, may not stop at the scope check, and does not put the label on (`not labelled
+<scope label>: #N is by an author whose pull requests a maintainer decided are in scope`). The setting
+is the host's: `board sync` does not read it, a label a person put on such a pull request holds its
+reviews as for any other, and the worker does not take it off. A review that stopped while its label
+could not be written leaves the pull request waiting (`#N: no round filed for <folder>: its review of
+<sha7> stopped at the scope check, and no maintainer has taken <scope label> off`): put the label on by
+hand, and a maintainer decides as above.
 
 The cost: a run reads a pull request's timeline (one paginated REST read) at most once, and only for a
 pull request that does not carry the label and for which it is about to file a round, or one of whose

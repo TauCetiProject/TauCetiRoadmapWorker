@@ -28,7 +28,9 @@ says the roadmap was not reviewed (`prreviews.render_scope_check`), puts the sco
 request, takes the acceptance label off and submits the round, which the intake marks done like any other.
 A pass before the final review that stops there posts and labels nothing: the final review, which reads
 its report, makes the check again and decides. A round of a pull request a maintainer took the label off
-(`inputs.scope_decided`, which `board sync` records) is told not to stop at the check. A round that
+(`inputs.scope_decided`, which `board sync` records), or by an author whose pull requests a maintainer
+decided are in scope (`[worker] scope_decided_authors`), is told not to stop at the check
+(`scope_decided`), and the worker does not put the label on it. A round that
 follows one that stopped at the check is a full review, never an incremental one: nothing was reviewed.
 
 The maintainers' recorded decisions on scope (`[prreview] scope_decisions`) decide every roadmap they cover,
@@ -1032,24 +1034,39 @@ def fingerprint_document(number: int, insp, readme: str, base_name: str) -> tupl
     return "\n".join(lines) + "\n", len(mine)
 
 
+def scope_author(cfg, job: Job) -> bool:
+    """Whether the round's pull request is by an author whose pull requests a maintainer decided are in scope:
+    its author (`inputs.owner`) is one of `[worker] scope_decided_authors`, in any case. False for a round
+    that names no author."""
+    author = str(job.inputs.get("owner") or "").lower()
+    return bool(author) and author in {str(a).lower() for a in cfg.worker.scope_decided_authors}
+
+
+def scope_decided(cfg, job: Job) -> bool:
+    """Whether a maintainer decided the scope of the round's pull request: the scope label was taken off it
+    (`inputs.scope_decided`, which `board sync` records), or its author is one whose pull requests are
+    decided (`scope_author`)."""
+    return bool(job.inputs.get("scope_decided")) or scope_author(cfg, job)
+
+
 def scope_gate(cfg, job: Job) -> str:
     """The first sentence of step 0 of a pull-request review's brief: on a board without `[prreview]
     scope_label` the check stops nothing (`SCOPE_GATE_OFF`); with it, a round of a pull request whose scope a
-    maintainer decided (`inputs.scope_decided`) does not stop at the check (`SCOPE_DECIDED`), and any other
+    maintainer decided (`scope_decided`) does not stop at the check (`SCOPE_DECIDED`), and any other
     stops there when the check fails, and the label goes on (`SCOPE_GATE_ON`)."""
     label = cfg.prreview.scope_label
     if not label:
         return SCOPE_GATE_OFF
-    return SCOPE_DECIDED if job.inputs.get("scope_decided") else SCOPE_GATE_ON.format(label=label)
+    return SCOPE_DECIDED if scope_decided(cfg, job) else SCOPE_GATE_ON.format(label=label)
 
 
 def no_scope_stop(cfg, job: Job) -> str:
     """Why the round may not stop at the scope check ('' when it may): the gate is off (no `[prreview]
-    scope_label`), or a maintainer decided the pull request's scope (`inputs.scope_decided`)."""
+    scope_label`), or a maintainer decided the pull request's scope (`scope_decided`)."""
     if not cfg.prreview.scope_label:
         return ("this board does not stop a review at the scope check (no `[prreview] scope_label`): write the "
                 "`Scope:` line and review in full")
-    if job.inputs.get("scope_decided"):
+    if scope_decided(cfg, job):
         return ("a maintainer has decided that this pull request is in scope: do not stop at the scope check; review "
                 "in full and write the `Scope:` line as a statement of fact")
     return ""
@@ -3290,13 +3307,16 @@ class PRReviewLane(Lane):
         host's review identity, else the operator); a review that stopped at the scope check always flags it, and
         a line in the third form (in scope by a maintainers' decision) never does. The worker never takes the label
         off, and never puts it back: a pull request whose timeline holds an
-        `unlabeled` event of it (`scope_label_events`) is one a maintainer decided on, and it is left alone. A
+        `unlabeled` event of it (`scope_label_events`) is one a maintainer decided on, and it is left alone, as
+        is one by an author of `[worker] scope_decided_authors` (`scope_author`; nothing is read for it). A
         pass before the final review writes no label: the final review decides. A label not written is
         reported, not raised: the review stands."""
         repo, name = ctx.cfg.repositories.content, ctx.cfg.prreview.scope_label
         scope = prreviews.scope_statement(ws.report.read_text(encoding="utf-8") if ws.report.is_file() else "")
         if not name or not scope or not scope[0] or job.inputs.get("pre"):
             return ""
+        if scope_author(ctx.cfg, job):
+            return f"not labelled {name}: #{pr} is by an author whose pull requests a maintainer decided are in scope"
         try:
             events = scope_label_events(ctx.gh, repo, pr, name)
             if "unlabeled" in events:
