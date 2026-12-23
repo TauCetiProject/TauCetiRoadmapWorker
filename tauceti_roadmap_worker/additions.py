@@ -2878,7 +2878,8 @@ def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: C
     roadmap when None). The finding is read in the review (its title and text) when the section names one
     of its findings; a section of a repair that numbers the points it answers itself (`H01`) is read as
     the finding it restates. `design`: the repair is of a design, which writes no unit, so the refusal
-    names what a design can do: correct the plan's entry, or dispute the finding."""
+    names what a design can do: add or correct the plan's entry, or dispute a finding that only asks for the
+    unit."""
     from . import prreviews, replies
     found = prreviews.review_findings(reviews)
     leaf = own.rsplit("/", 1)[-1]
