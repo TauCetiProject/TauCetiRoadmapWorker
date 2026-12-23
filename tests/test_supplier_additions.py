@@ -1189,60 +1189,77 @@ def test_the_review_of_a_design_reads_a_planned_addition_as_planning():
     # what the design is told to write ...
     design = render("design")
     assert "This is planning, not a contract" in design and "list each planned addition under its supplier" in design
+    assert "`supplier` is never `\"none\"` here." in design
     # ... is what its review, the comment review and the repair are told to expect, and no other stage may lean on it
     stage = ("**At the design stage** none of this is written yet: a design plans. Its `design/plan.json` names each "
              "such statement as a `gaps` entry (the list above) and as the prerequisite `gap:<slug>` of the targets "
              "that use it; its README lists the statement under its supplier in `## Exact supplier contracts` as a "
-             "section the package adds, and may cite it by the id it expects there (the package gives the unit its "
-             "id). The package stage writes the unit. A design and the repair of a design write no addition and "
-             "change no supplier.")
+             "section the package adds (a statement planned in this roadmap stands in a section of its own), and may "
+             "cite that section by the id it expects it to take in the supplier (an expectation: the package gives "
+             "the unit its id and makes every citation follow it). The package stage writes the unit. A design and "
+             "the repair of a design write no addition and change no supplier.")
     scoped = ("At this stage, and at no other, a planned addition is not a gap the roadmap leaves: from the package "
               "on, a statement of the list above that is not written (as a unit, or as a section of this roadmap) is "
               "a gap, whatever the text calls it.")
-    for lane in ("review", "review-web", "fix", "prreview", "redteam", "gate", "package", "port"):
+    for lane in ("review", "review-web", "fix", "prreview", "redteam", "redteam-section", "gate", "package", "port"):
         assert stage in render(lane) and scoped in render(lane), lane
     for lane in ("review", "review-web"):
         brief = render(lane)
         assert ("**In the review of a design, a planned addition is no finding.** That a `gaps` entry of the plan is "
                 "not written yet as a unit, and that the supplier on main does not have the planned section yet, "
-                "follow from the order of the stages: the design plans, the package writes. Neither is a gap, a "
-                "missing delivery, or a citation of a section that does not exist, and \"write the addition now\" is "
-                "no repair a design can make.") in brief, lane
+                "follow from the order of the stages: the design plans, the package writes. Neither is a gap, an "
+                "unowned prerequisite, supplier drift (a citation of a section that does not exist) or a missing "
+                "delivery, and \"write the addition now\" is no repair a design can make.") in brief, lane
         assert ("In the downstream-use check the planned addition is the provider of its clause, and an `UNRESOLVED:` "
-                "line of the section check for a planned section is no defect of the README. A finding of an earlier "
-                "round that asked the design for the unit is closed, not raised again.") in brief, lane
-        # what a plan can carry is still reviewed, by the kind of entry ...
+                "line of the section check for a planned section is no defect of the README.") in brief, lane
+        # an earlier request for the unit is closed; what the finding said of the entry is not
+        assert ("Where a finding of an earlier round asked the design for the unit, that request is closed and not "
+                "raised again, whatever the repair answered. What the same finding said of the entry itself (that "
+                "nothing plans the statement, that it is not general, that it belongs elsewhere, that it is already "
+                "stated) is checked now, by the points below, like any other earlier finding.") in brief, lane
+        # each planned addition is still reviewed as a statement, by the kind of its entry ...
         assert ("An entry whose supplier is another roadmap: it is general (the hypotheses a text on the supplier's "
                 "subject would use, not this roadmap's special case); that roadmap is on main under `<ACTIVE_DIR>/`; "
                 "the statement belongs to it and to the layer the entry's `section` names, a layer the supplier on "
                 "main has; no roadmap, Mathlib or Tau Ceti states it already (when one does, the finding is \"cite "
                 "that, and drop the entry\"); and the README lists it under that supplier as a section the package "
-                "adds (a list entry that is missing is a small correction).") in brief, lane
+                "adds (a list entry that is missing, or an expected id that the supplier already uses, is a small "
+                "correction).") in brief, lane
         assert ("An entry whose supplier is this roadmap (the statement's owner is a completed roadmap, or one still "
-                "in a pull request): the README states it in a section of its own that says where it belongs.") in brief
-        assert ("An entry with the supplier `none` names no owner: the finding is \"name the roadmap it belongs to, "
-                "or plan it in this roadmap\".") in brief, lane
-        # ... and a real gap stays a finding, in a design too
-        assert ("These stay findings (P2) in a design: a `gap:<slug>` that no `gaps` entry declares, a \"must "
-                "provide\" contract in the README, an entry that fails a point of its kind above, and a passage that "
-                "reads as if the planned section were on main already. This point is for the review of a design "
-                "alone.") in brief, lane
+                "in a pull request): the README states it in a section of its own that says where it "
+                "belongs.") in brief, lane
+        assert ("An entry with the supplier `none` names no owner (P1, unowned): the finding is \"name the roadmap it "
+                "belongs to, or plan it in this roadmap\".") in brief, lane
+        # ... and a real gap stays a finding in a design too, with a repair a design can make
+        assert ("These stay findings (P2) in a design, each with a repair a design can make (plan it: a `gaps` entry, "
+                "listed under its supplier as a section the package adds, or a section of this roadmap; never \"state "
+                "it in <Supplier> in this pull request\"): a `gap:<slug>` that no `gaps` entry declares, a \"must "
+                "provide\" contract in the README, an entry that fails a point of its kind above (the small "
+                "corrections aside), and a sentence that says the supplier states the planned statement today. A "
+                "citation by the expected id is no such sentence where the README lists that section under its "
+                "supplier as one the package adds. This point is for the review of a design alone.") in brief, lane
         assert "**A gap is a finding.**" in brief, lane
+        assert "is refused when a changed section cites another roadmap (the review of a design owes no table)." in brief, lane
         # the numbered step that names the gap as a finding says so too
-        assert ("In a design, a `gap:<slug>` that a `gaps` entry of the plan declares is a planned addition and no "
-                "gap: review it as the section below says.") in brief, lane
+        assert ("In a design, a `gap:<slug>` that a `gaps` entry of the plan declares, and a citation of the section "
+                "that entry plans, are a planned addition: no gap, no unowned prerequisite and no supplier drift. "
+                "Review them as the section below says.") in brief, lane
     fix = render("fix")
-    assert ("never marked not actionable. (The repair of a design writes no unit: it corrects the plan's `gaps` entry "
-            "and the README's entry for it under `## Exact supplier contracts`, and the package writes the unit. A "
-            "finding that asks a design for the unit itself is answered `disputed`, with this rule as the reason, "
-            "once the entry is right.)") in fix
+    assert ("never marked not actionable. (The repair of a design writes no unit: it adds or corrects the plan's "
+            "`gaps` entry and the README's entry for it under `## Exact supplier contracts`, and the package writes "
+            "the unit. Where a finding asks a design for the unit itself, answer `applied differently` when the entry "
+            "had to be added or corrected, and `disputed`, with this rule as the reason, when it was right already. "
+            "What the finding says of the entry itself is settled like any other finding, never by this rule.)") in fix
     assert ("and, from the package stage on, refuse a gap anywhere in the roadmap (the plan of a design is not refused "
             "for its planned additions).") in fix
-    assert ("The repair of a design corrects the plan's `gaps` entry and the README's entry for it under `## Exact "
-            "supplier contracts` instead, and answers a finding that asks the design for the unit itself `disputed`, "
-            "with this rule as the reason, once the entry is right. In every repair, \"not actionable in this "
-            "package: it asks another roadmap for something\"") in fix
-    assert "**Writing an addition** (the package, the fix of a package or of a pull request, the repair of a review):" in fix
+    assert ("The repair of a design adds or corrects the plan's `gaps` entry and the README's entry for it under `## "
+            "Exact supplier contracts` instead. Where a finding asks a design for the unit itself, it answers "
+            "`applied differently` when the entry had to be added or corrected, and `disputed`, with this rule as "
+            "the reason, when the entry was right already; what the finding says of the entry itself is settled like "
+            "any other finding, never by this rule. In every repair, \"not actionable in this package: it asks "
+            "another roadmap for something\"") in fix
+    assert ("**Writing an addition** (the package, the fix of a package or of a pull request, the repair of a "
+            "pull-request review):") in fix
     # the default mode has none of these passages
     for lane in prompts.BRIEFS:
         default = render(lane, mode="contract")
@@ -1251,31 +1268,40 @@ def test_the_review_of_a_design_reads_a_planned_addition_as_planning():
 
 
 def test_the_repair_of_a_design_is_told_what_a_design_can_do_about_a_gap(tmp_path, monkeypatch):
-    report = ("## R01 (P2) — not actionable in this package: it asks Widgets for something\n\nWidgets must state "
-              "it.\n")
+    report = fix_report("not actionable in this package: it asks Widgets for something")
     review = [("REV-DESIGN-Clocks", GAP_REVIEW)]
     design = additions.gap_left_unanswered(review, report, {"Widgets", "Clocks"}, "Clocks", design=True)
     package = additions.gap_left_unanswered(review, report, {"Widgets", "Clocks"}, "Clocks")
     assert len(design) == 1 and design[0].startswith(
-        "report: R01 is about a supplier gap and is left to another roadmap: a design plans the statement, so correct "
-        "its `gaps` entry in the plan")
-    assert "answer the finding `disputed`" in design[0] and "write the statement as a supplier addition" not in design[0]
+        "report: R01 is about a supplier gap and is left to another roadmap: a design plans the statement, so add or "
+        "correct its `gaps` entry in the plan")
+    assert "when the entry is right and the finding only asks for the unit, answer it `disputed`" in design[0]
+    assert "write the statement as a supplier addition" not in design[0]
     assert len(package) == 1 and "write the statement as a supplier addition" in package[0]
     assert "disputed" not in package[0] and "a design plans" not in package[0]
-    # the answer the brief names for a finding that asks a design for the unit passes
-    disputed = ("## R01 (P2) — disputed: a design plans the addition and the package writes it\n\nThe entry `cog` is "
-                "in the plan.\n")
-    assert additions.gap_left_unanswered(review, disputed, {"Widgets", "Clocks"}, "Clocks", design=True) == []
+    # the answers the brief names for a finding that asks a design for the unit pass
+    for how in ("disputed: a design plans the addition and the package writes it",
+                "applied differently: the entry `cog` now names its layer"):
+        assert additions.gap_left_unanswered(review, fix_report(how), {"Widgets", "Clocks"}, "Clocks", design=True) == []
+    # through the lane: the repair of a design reads the refusal worded for it, and its dispute passes
+    ws = package_ws(tmp_path)
+    lane = fix_lane.ArtefactFixLane()
+    monkeypatch.setattr(lane, "review_texts", lambda job, ctx, ws: review)
+    monkeypatch.setattr(fix_lane, "merged_for", lambda ctx, ws: {"Widgets", "Clocks"})
+    job = new_job("FIX-DESIGN-Clocks~2")
+    ws.report.write_text(report)
+    problems = lane.check(job, lane_ctx(add_cfg(), tmp_path), ws)
+    assert [p for p in problems if p.startswith("report: R01 is about a supplier gap")] == design
+    ws.report.write_text(fix_report("disputed: a design plans the addition and the package writes it"))
+    assert not any("supplier gap" in p for p in lane.check(job, lane_ctx(add_cfg(), tmp_path), ws))
     # the lane tells the check which stage it repairs
     seen = []
     monkeypatch.setattr(fix_lane.additions, "gap_left_unanswered", lambda *a, **kw: seen.append(kw) or [])
-    monkeypatch.setattr(fix_lane, "merged_for", lambda ctx, ws: {"Widgets", "Clocks"})
-    ws = workspace(tmp_path)
     ws.report.write_text(report)
-    lane = SimpleNamespace(adding=lambda job, ctx, ws: True, review_texts=lambda job, ctx, ws: review)
+    stub = SimpleNamespace(adding=lambda job, ctx, ws: True, review_texts=lambda job, ctx, ws: review)
     for job_id in ("FIX-DESIGN-Clocks", "FIX-PKG-Clocks", "FIX-RT-Clocks~1"):
-        assert fix_lane.unanswered_gaps(lane, new_job(job_id), None, ws) == []
-    assert seen == [{"design": True}, {"design": False}, {"design": False}]
+        assert fix_lane.unanswered_gaps(stub, new_job(job_id), None, ws) == []
+    assert [kw["design"] for kw in seen] == [True, False, False]
 
 
 def test_a_design_review_owes_no_citation_table_under_add(tmp_path, monkeypatch):
@@ -1283,6 +1309,7 @@ def test_a_design_review_owes_no_citation_table_under_add(tmp_path, monkeypatch)
     cfg = add_cfg()
     pkg = ws.package(cfg, "Clocks")
     (pkg / "design").mkdir(exist_ok=True)
+    (pkg / "design" / "README.md").write_text(CLOCKS)          # the design cites Widgets as the package does
     for path in (pkg / "review.json", pkg / "design" / "review.json"):
         path.write_text(json.dumps({"review": {"status": "needs_changes", "findings": 1}}))
     monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])

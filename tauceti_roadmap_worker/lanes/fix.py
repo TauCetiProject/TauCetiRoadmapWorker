@@ -177,12 +177,9 @@ def unanswered_gaps(lane: Lane, job: Job, ctx: Context, ws: Workspace) -> list[s
     The repair of a design is told what a design can do about it."""
     if not lane.adding(job, ctx, ws) or not ws.report.is_file():
         return []
-    try:
-        design = board.parse_job_id(job.id).subject == "DESIGN"     # a design writes no unit: its refusal says so
-    except board.JobIdError:
-        design = False
     return additions.gap_left_unanswered(lane.review_texts(job, ctx, ws), ws.report.read_text(encoding="utf-8"),
-                                         merged_for(ctx, ws) or None, job.name, design=design)
+                                         merged_for(ctx, ws) or None, job.name,
+                                         design=board.artefact_of(job.id) == "DESIGN")
 
 
 class ArtefactFixLane(Lane):

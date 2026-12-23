@@ -2901,9 +2901,9 @@ def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: C
             continue
         if design:
             out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: a design plans the "
-                       "statement, so correct its `gaps` entry in the plan and the README's entry for it under the "
-                       "supplier contracts, or, when the entry is right, answer the finding `disputed` (the "
-                       "package writes the unit, not the design)")
+                       "statement, so add or correct its `gaps` entry in the plan and the README's entry for it "
+                       "under the supplier contracts; when the entry is right and the finding only asks for the "
+                       "unit, answer it `disputed` (the package writes the unit, not the design)")
             continue
         out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: write the statement as a "
                    "supplier addition (a new section at the end of a layer of the supplier, cited from here) or state "

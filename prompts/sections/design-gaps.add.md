@@ -8,6 +8,6 @@
   its `section` names the layer of the supplier where it goes (`Layer 3: ...`). A supplier must be a
   roadmap on main under the active directory; a statement whose owner is a completed roadmap, or a
   roadmap still in a pull request, is planned in this roadmap (`supplier` this roadmap's name), in a
-  section of its own that says where it belongs. In the README, list each planned addition under its
+  section of its own that says where it belongs; `supplier` is never `"none"` here. In the README, list each planned addition under its
   supplier in "Exact supplier contracts" as a section the package adds. Never invent another
   prerequisite kind: the plan is refused.

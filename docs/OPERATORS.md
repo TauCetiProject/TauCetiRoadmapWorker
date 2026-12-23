@@ -1109,8 +1109,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `layer` or `group` in `additions.json`, or the unit under `additions/`) and makes the job available
   again.
 - **Fixes and repairs** write the addition (or state the statement in the roadmap) for a finding about
-  a gap (the repair of a design corrects the plan's entry and writes no unit; its refusal says so). A
-  fix report that marks such a finding `not actionable` is refused when the finding, in the
+  a gap (the repair of a design adds or corrects the plan's entry and writes no unit; its refusal says
+  so). A fix report that marks such a finding `not actionable` is refused when the finding, in the
   review, speaks of a gap (`gap:<slug>`, "supplier gap", "to be provided", `What <Supplier> must
   provide`, or `<Roadmap> must provide` for a roadmap on main) and names a roadmap on main other than
   the roadmap repaired; "the README must provide its scope" speaks of none. What a repair writes in a
