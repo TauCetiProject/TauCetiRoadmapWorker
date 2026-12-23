@@ -4404,6 +4404,17 @@ def test_a_review_of_the_change_reads_the_change_since_the_merge_base(dry_ctx, t
     ws = lane.prepare(rereview, ctx)
     assert ws.extra["mode"] == "incremental" and ws.extra["change_lines"] == 16 and ws.extra["base_lines"] == 26
     assert (ws.scratch / "changes.md").read_text().startswith(f"# Changes since {first[:7]} (data)\n")
+    # It is still a review of a change to a roadmap on main: its brief keeps the rule on untouched text, and its
+    # repair goes by it.
+    assert ws.extra["of_change"] is True and lane_prreview.repair_mode(ws.extra) == "change"
+    assert ws.extra["base_changes"] == ws.scratch / "base-changes.md"
+    assert ws.extra["base_changes"].read_text().startswith(f"# Changes since {main[:7]}, the merge base with `main` (data)\n")
+    brief = flat_brief(lane, rereview, ctx, ws)
+    assert "**An incremental re-review.**" in brief
+    assert (f"**The pull request changes a roadmap that `main` has.** Its first review was a review of that change, "
+            f"and this re-review is one too. All that the pull request changes in the folder, from the merge base "
+            f"`{main[:7]}` to this head, is set out in `{ws.scratch / 'base-changes.md'}`") in brief
+    assert "whose title begins `Untouched text:` and names its place" in brief
     # A larger one is a review of the change since the merge base that first checks the previous findings.
     ctx.cfg.prreview.small_change_lines = 15
     ws = lane.prepare(rereview, ctx)
@@ -4416,6 +4427,8 @@ def test_a_review_of_the_change_reads_the_change_since_the_merge_base(dry_ctx, t
     ctx.cfg.prreview.review_changes_of_merged = False
     ws = lane.prepare(rereview, ctx)
     assert ws.extra["mode"] == "full" and ws.extra["on_base"] is None and ws.extra["change_lines"] == 16
+    assert ws.extra["of_change"] is False and lane_prreview.repair_mode(ws.extra) == "full"
+    assert "base_changes" not in ws.extra and not (ws.scratch / "base-changes.md").exists()
     assert not any(n.startswith("review mode") for n in ws.extra.get("notes", []))
     assert (ws.scratch / "changes.md").read_text().startswith(f"# Changes since {first[:7]} (data)\n")
 
@@ -4496,6 +4509,56 @@ def test_the_repair_after_a_review_of_the_change_leaves_the_untouched_text_alone
     assert not lane.applies_corrections(job, ctx, ws)
     ws.extra["mode"] = "full"
     assert lane.applies_corrections(job, ctx, ws)
+
+
+def test_an_incremental_re_review_of_a_change_is_repaired_as_a_review_of_the_change(review_env):
+    # What makes a first review a review of the change stays true of its re-reviews.
+    cfg = example_config()
+    cfg.prreview.review_changes_of_merged = True
+    assert lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 24})
+    assert lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 0})
+    assert not lane_prreview.of_change(cfg, {"on_base": True, "base_lines": None})        # the change was not read
+    assert not lane_prreview.of_change(cfg, {"on_base": False, "base_lines": 24}) and not lane_prreview.of_change(cfg, {})
+    cfg.prreview.review_changes_of_merged = False
+    assert not lane_prreview.of_change(cfg, {"on_base": True, "base_lines": 24})
+    assert lane_prreview.of_change(cfg, {"addition": True, "base_lines": 3})              # a supplier addition, always
+    assert lane_prreview.repair_mode({"mode": "incremental", "of_change": True}) == "change"
+    assert lane_prreview.repair_mode({"mode": "incremental", "of_change": False}) == "incremental"
+    assert lane_prreview.repair_mode({"mode": "incremental"}) == "incremental"
+    assert lane_prreview.repair_mode({"mode": "change", "of_change": True}) == "change"
+    assert lane_prreview.repair_mode({"mode": "full"}) == "full" and lane_prreview.repair_mode({}) == "full"
+    # The brief of the incremental re-review of a new roadmap says nothing of it; that of a change does.
+    job = new_job("PRREVIEW-Foo~2", inputs={"pr": 905, "head": H1, "owner": "carol", "name": "Foo", "rereview": True,
+                                            "previous_head": H2})
+    extra = {"base_ref": "main", "merge_base": H3, "base_lines": 24, "changes": "changes.md", "change_lines": 6,
+             "previous_report": "r.md", "base_changes": "base-changes.md"}
+    assert "Untouched text:" not in lane_prreview.mode_text("incremental", job, cfg, extra)
+    text = " ".join(lane_prreview.mode_text("incremental", job, cfg, {**extra, "of_change": True}).split())
+    assert text.startswith("**An incremental re-review.**")
+    assert (f"**The pull request changes a roadmap that `main` has.** Its first review was a review of that change, "
+            f"and this re-review is one too. All that the pull request changes in the folder, from the merge base "
+            f"`{H3[:7]}` to this head, is set out in `base-changes.md` (data, as the other change set is).") in text
+    assert "whose title begins `Untouched text:` and names its place" in text
+    assert text.endswith("It does not block, and a repair of this review leaves that text alone.")
+    # The repair of such a round applies its own corrections only, and one with none to apply pushes nothing.
+    ctx = lane_ctx(review_env, gh=LabelGH())
+    ctx.cfg.prreview.carry_minor = True
+    job = rereview_job(H2, H1)
+    lane, ws = finished_ws(review_env, ctx, job, "accepted")
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=UNTOUCHED_CORRECTION))
+    ws.extra.update(mode="incremental", of_change=True)
+    assert not lane.applies_corrections(job, ctx, ws)
+    for status in ("accepted", "needs_changes"):
+        assert lane_prreview.CHANGE_REPAIR in lane_prreview.remarks_brief(status, 150, lane_prreview.repair_mode(ws.extra))
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=CORRECTION + UNTOUCHED_CORRECTION))
+    assert lane.applies_corrections(job, ctx, ws)
+    report = ws.report.read_text()
+    assert [t for t, _b in lane_prreview.own_corrections(report, lane_prreview.repair_mode(ws.extra))] == ["a locator names no page"]
+    # The incremental re-review of a new roadmap applies every small correction, as before.
+    ws.extra.update(mode="incremental", of_change=False)
+    ws.report.write_text(REPORT.format(h7=H1[:7], v="accepted", findings=UNTOUCHED_CORRECTION))
+    assert lane.applies_corrections(job, ctx, ws)
+    assert lane_prreview.CHANGE_REPAIR not in lane_prreview.remarks_brief("accepted", 150, lane_prreview.repair_mode(ws.extra))
 
 
 # --- the repair of a pool author's pull request -----------------------------------------------------

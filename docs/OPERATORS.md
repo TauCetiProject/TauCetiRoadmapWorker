@@ -2394,9 +2394,14 @@ finding by finding, as a full review does. Everything else is a full review's: t
 report, the acceptance and the label. A repair after such a review (`repair_pool`) leaves alone the
 untouched text the `Untouched text:` remarks point at, and an acceptance whose only small corrections
 are such remarks applies nothing (`carry_minor`). A roadmap the pull request adds gets a full review,
-an incremental re-review stays incremental, and a git failure while reading the base branch or the
-merge base gives a full review, never a failed job; with the setting on, the round's log says which
-mode it chose and, for a full review, why (`review mode: full (… not compared with origin/main: …)`).
+and a git failure while reading the base branch or the merge base gives a full review, never a failed
+job. An incremental re-review stays incremental (`mode` `incremental`), and of such a pull request it
+keeps the rule on untouched text: beside `changes.md` (the change since the previous head) the worker
+writes `base-changes.md`, the folder's change since the merge base, the brief says that a remark on
+text the pull request neither changes nor affects is an `Untouched text:` remark, and the repair and
+`carry_minor` treat those remarks as after a review of the change. With the setting on, the round's
+log says which mode it chose and, for a full review, why (`review mode: full (… not compared with
+origin/main: …)`).
 
 With `carry_minor`, a review that accepts with small corrections ends the loop for its folder on a
 pool author's pull request: the same job applies the corrections (the repair brief asks for them and

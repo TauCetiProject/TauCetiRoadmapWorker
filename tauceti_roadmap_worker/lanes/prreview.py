@@ -143,6 +143,7 @@ CANDIDATE_ORDER = "merge-order-candidate.txt"
 PULL_REQUEST_TEXT = "pull-request.md"
 GATE_REPORT = "gate.md"
 CHANGES = "changes.md"                    # in the scratch folder: the change since the previous reviewed head
+BASE_CHANGES = "base-changes.md"          # there too, in an incremental re-review of a change: the change since the merge base
 # The repair of a pool author's pull request after a review that asks for changes: its effects, in
 # order, between the review's comment and the board submission (`PRReviewLane.repair`).
 REPAIR, REPAIR_TEXT, REPAIR_COMMENT = "repair", "repair-text", "repair-comment"
@@ -639,11 +640,28 @@ def review_mode(job: Job, cfg, extra: dict) -> str:
     small = lines is not None and lines <= cfg.prreview.small_change_lines
     if job.inputs.get("rereview") and small and extra.get("previous_report") and not extra.get("previous_scope"):
         return "incremental"
-    if extra.get("addition") and extra.get("base_lines") is not None:
-        return "change"                # a supplier addition: what it adds is reviewed (its sections and list lines)
-    if cfg.prreview.review_changes_of_merged and extra.get("on_base") and extra.get("base_lines") is not None:
-        return "change"
+    if of_change(cfg, extra):
+        return "change"                # also a supplier addition: what it adds is reviewed (its sections and list lines)
     return "full"
+
+
+def of_change(cfg, extra: dict) -> bool:
+    """Whether the folder reviewed is one the pull request changes on its base branch, with that change
+    since the merge base read (`extra["base_lines"]`): a supplier addition (`extra["addition"]`), or, under
+    `[prreview] review_changes_of_merged`, a folder on the base branch (`extra["on_base"]`). It makes a
+    first review a review of the change (`review_mode`) and stays true of every re-review of the pull
+    request, incremental or not."""
+    return extra.get("base_lines") is not None and bool(
+        extra.get("addition") or (cfg.prreview.review_changes_of_merged and extra.get("on_base")))
+
+
+def repair_mode(extra: dict) -> str:
+    """The mode a round's repair goes by: the round's own (`extra["mode"]`), except that an incremental
+    re-review of a change to a roadmap on the base branch (`extra["of_change"]`) is repaired as a review of
+    the change is. The pull request did not write the folder's untouched text in that round either, so a
+    remark on it is for a separate pull request there too (`CHANGE_REPAIR`, `own_corrections`)."""
+    mode = extra.get("mode") or "full"
+    return "change" if mode == "incremental" and extra.get("of_change") else mode
 
 
 def mode_line(extra: dict, why: str) -> str:
@@ -711,6 +729,18 @@ Every deliverable below is the same as in a full review."""
 
 # How a review of a change titles a remark on text the change neither makes nor affects (`CHANGE`, step 2).
 UNTOUCHED = "Untouched text:"
+
+# What `INCREMENTAL` gains when the pull request changes a roadmap on the base branch (`of_change`): the rule of
+# `CHANGE`, step 2, which the first review went by, holds in its incremental re-reviews too.
+INCREMENTAL_OF_CHANGE = """
+
+**The pull request changes a roadmap that `{base}` has.** Its first review was a review of that change, and \
+this re-review is one too. All that the pull request changes in the folder, from the merge base `{merge_base}` to \
+this head, is set out in `{base_changes}` (data, as the other change set is). Text of the folder that it neither \
+changes nor affects is untouched text: the pull request did not write it, and its author is not asked to repair \
+it. A remark on it is for a separate pull request: a small correction (or a format note, for a point of form) \
+whose title begins `{untouched}` and names its place (the file, and the section or line). It does not block, \
+and a repair of this review leaves that text alone."""
 
 CHANGE = """**A review of a change to a roadmap on `{base}`.** This roadmap folder is on `{base}`, the branch the pull \
 request merges into, and its text there was reviewed and accepted when it merged. Review what the pull request \
@@ -1016,6 +1046,10 @@ def mode_text(mode: str, job: Job, cfg, extra: dict) -> str:
     since, small = str(job.inputs.get("previous_head") or "")[:7], cfg.prreview.small_change_lines
     if mode == "incremental":
         text = INCREMENTAL.format(previous=previous, since=since, lines=lines, small=small, changes=changes)
+        if extra.get("of_change"):
+            text += INCREMENTAL_OF_CHANGE.format(base=extra.get("base_ref") or cfg.project.branch, untouched=UNTOUCHED,
+                                                 merge_base=str(extra.get("merge_base") or "")[:7],
+                                                 base_changes=extra.get("base_changes"))
         if job.inputs.get("text_rereview"):
             text += TEXT_ROUND.format(since=since, pr_text=extra.get("pr_text") or "the pull request's text")
         elif job.inputs.get("text_check"):
@@ -1143,8 +1177,8 @@ CHANGE_REPAIR = ("**This review is of a change to a roadmap on the base branch.*
 def remarks_brief(status: str, small: int, mode: str = "full") -> str:
     """The paragraph of the repair brief on the review's three kinds of remark: an acceptance's repair
     applies its small corrections only; a repair of findings applies the small corrections and the
-    format notes too. After a review of a change (`change` mode), neither touches the untouched text a
-    remark only points at (`CHANGE_REPAIR`)."""
+    format notes too. After a review of a change (`mode` is `change`: `repair_mode`), neither touches the
+    untouched text a remark only points at (`CHANGE_REPAIR`)."""
     after = f" {CHANGE_REPAIR}" if mode == "change" else ""
     if status == "accepted":
         return ("**This review accepts the head.** Apply its small corrections (C01, C02, …) and nothing else, each "
@@ -1161,8 +1195,8 @@ def remarks_brief(status: str, small: int, mode: str = "full") -> str:
 
 def own_corrections(report: str, mode: str) -> list[tuple[str, list[str]]]:
     """The small corrections of a review's report (`prreviews.report_remarks`) its repair applies: every
-    one, except, after a review of a change (`change` mode), those about untouched text (their title
-    begins `UNTOUCHED`), which are for a separate pull request."""
+    one, except, after a review of a change (`mode` is `change`: `repair_mode`), those about untouched text
+    (their title begins `UNTOUCHED`), which are for a separate pull request."""
     def untouched(title: str) -> bool:
         return title.lstrip("*_` ").casefold().startswith(UNTOUCHED.casefold())
     return [c for c in prreviews.report_remarks(report)[0] if mode != "change" or not untouched(c[0])]
@@ -1963,9 +1997,16 @@ class PRReviewLane(Lane):
         ws.extra["deferred"] = self.previous_deferred(job, ctx)
         against, why = self.review_against_base(job, ctx, ws, base)
         ws.extra["mode"] = review_mode(job, cfg, ws.extra)
+        ws.extra["of_change"] = of_change(cfg, ws.extra)
         if ws.extra["mode"] == "change":      # the change since the merge base, in place of one since a previous head
             (ws.scratch / CHANGES).write_text(against, encoding="utf-8")
             ws.extra["changes"] = ws.scratch / CHANGES
+        if ws.extra["mode"] == "incremental" and ws.extra["of_change"]:
+            # beside the change since the previous head: what tells the text the pull request left untouched
+            (ws.scratch / BASE_CHANGES).write_text(against, encoding="utf-8")
+            ws.extra["base_changes"] = ws.scratch / BASE_CHANGES
+        else:
+            (ws.scratch / BASE_CHANGES).unlink(missing_ok=True)     # (one an earlier attempt in another mode left)
         if cfg.prreview.review_changes_of_merged:
             self.note(ws, mode_line(ws.extra, why))
         self.order_for_review(ctx, ws, job.name)
@@ -2649,7 +2690,7 @@ class PRReviewLane(Lane):
         report = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
         accepted = self.verdict(job, ctx, ws).get("status") == "accepted"
         # an acceptance whose small corrections were applied, or a review whose every finding is P3
-        findings = len(own_corrections(report, ws.extra.get("mode") or "full")) if accepted else minor_findings(report)
+        findings = len(own_corrections(report, repair_mode(ws.extra))) if accepted else minor_findings(report)
         if not cfg.prreview.carry_minor or not findings or job.inputs.get("pre"):
             return None          # (a pass before the final review settles nothing: that review follows)
         head = ws.extra["head"]
@@ -2772,7 +2813,7 @@ class PRReviewLane(Lane):
         push nothing, and neither do the remarks of a review of a change on untouched text."""
         report = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
         return bool(ctx.cfg.prreview.carry_minor and not job.inputs.get("pre")
-                    and own_corrections(report, ws.extra.get("mode") or "full"))
+                    and own_corrections(report, repair_mode(ws.extra)))
 
     def repair_answer_problems(self, job: Job, ctx: Context, ws: Workspace, body: str, report: Path) -> list[str]:
         """Why the repair's answer to the review (`report`, answering the review comment `body`) is not
@@ -3081,7 +3122,7 @@ class PRReviewLane(Lane):
         index = family_index_changed(ctx, ws, folder) if ctx.cfg.prreview.repair_index else []
         edits_brief = "\n\n".join(x for x in (
             remarks_brief(ws.extra.get("status") or "needs_changes", ctx.cfg.prreview.small_change_lines,
-                          ws.extra.get("mode") or "full"),
+                          repair_mode(ws.extra)),
             family_brief(index, folder), board_edits_brief(job, ctx, ws),
             description_brief(ws, pr_base(ctx, ws), f"{ctx.cfg.roadmap.active_dir}/{folder}") if with_text else "",
             summary_brief(ws) if with_text else "",
