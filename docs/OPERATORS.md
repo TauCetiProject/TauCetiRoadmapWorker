@@ -740,7 +740,8 @@ the findings named on the review's issue: a human decides them, then moves the f
 `state:available` to run it, or closes it. A design's declared supplier gaps (`gap:<slug>` with a
 named supplier and a one-sentence `needs`) are contracts, not findings. The package stage (the
 package, its fixes, a red-team fix on its board pull request) may add gaps to the top-level `gaps`
-list of `design/plan.json` and nothing else in it (every gate refuses another change), stating each
+list of `design/plan.json` and nothing else in it (every gate refuses another change, but for the
+`gap:<slug>` prerequisites that named an entry removed from the list), stating each
 under the README's "Exact supplier contracts" as `What <Supplier> must provide (gap:<slug>): ...`;
 the intake announces such gaps on the supplier's job when the package is accepted. A review may accept
 conditional on them (`conditional_gaps` in the verdict, or a `Conditional on the announced gaps:`

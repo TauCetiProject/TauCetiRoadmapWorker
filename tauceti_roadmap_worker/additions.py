@@ -2616,8 +2616,9 @@ def package_problems(pkg: Path, name: str, plan: dict | None, active: Path) -> l
         if slug and slug not in slugs:
             problems.append(f"design/plan.json gap {slug}: no supplier addition and no section of its own: write it "
                             f"as a new section of its supplier (or here) and record it in {RECORDS}; or, when it is "
-                            f"stated already, cite what states it and remove the entry from `gaps` with the "
-                            f"`gap:{slug}` prerequisites that name it")
+                            f"stated already, cite what states it, remove the entry from `gaps` with the "
+                            f"`gap:{slug}` prerequisites that name it, and name the entry and what states it in "
+                            "the report")
     own = outline(readme)
     carried, found = apply_package(pkg, name, active, records)
     problems += found

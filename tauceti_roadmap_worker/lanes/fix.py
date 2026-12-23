@@ -133,11 +133,11 @@ GAPS_ONLY = (" (its top-level `gaps` list only: a supplier gap the package needs
 # Under `[roadmap] supplier_gaps = "add"` a package declares no gap (`sections/package-gaps.add.md`): the note
 # above would have the repair write the `gap:<slug>` that `additions.package_problems` refuses.
 PLAN_AS_ACCEPTED = (" (it stays as the accepted design has it: a statement found missing now gets no new `gaps` "
-                    "entry, and the README names no `gap:<slug>`; write it as a supplier addition, or as a section "
-                    "of this roadmap, as the section on supplier additions says; one change is made to it: an entry "
-                    "of its top-level `gaps` list whose statement turns out to be stated already is removed, with "
-                    "the `gap:<slug>` prerequisites that name it, the README cites what states it, and the report "
-                    "names the entry and what states it)")
+                    "entry, and the README names no `gap:<slug>`; write such a statement as a supplier addition, "
+                    "or as a section of this roadmap, as the section on supplier additions says; one change is made "
+                    "to the plan: an entry of its top-level `gaps` list whose statement turns out to be stated "
+                    "already is removed, with the `gap:<slug>` prerequisites that name it, the README cites what "
+                    "states it, and the report names the entry and what states it)")
 
 
 def scan_in_mode(ctx: Context, ws: Workspace, name: str, pkg: Path, mode: str) -> list[str]:
@@ -181,7 +181,8 @@ def plan_repair_problems(ws: Workspace, plan: Path, name: str) -> list[str]:
     """What the repair of a design broke in its plan.json: the problems `validate_plan` finds in it now and did
     not find before the repair (the plan at the checkout's HEAD), so that a repair answers for its own changes
     and not for what an earlier check let through. The two are compared line by line, and a line names its
-    target or gap: a repair that renames one whose line stood before answers for that line under the new name.
+    target or gap: a repair that renames one whose line stood before answers for that line under the new name,
+    and one that mends a plan the check could not read before answers for every line the mended plan shows.
     A plan that does not parse is reported by the submission check (`board.file_problems`)."""
     def found(text: str) -> list[str] | None:
         try:

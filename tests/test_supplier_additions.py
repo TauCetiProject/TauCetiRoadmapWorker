@@ -982,7 +982,8 @@ def test_a_package_that_leaves_a_gap_or_misses_an_addition_is_refused(tmp_path):
     assert any(p.startswith("additions.json: missing: a package records its supplier additions there") for p in problems)
     assert "design/plan.json gap cog: no supplier addition and no section of its own: write it as a new section of " \
            "its supplier (or here) and record it in additions.json; or, when it is stated already, cite what states " \
-           "it and remove the entry from `gaps` with the `gap:cog` prerequisites that name it" in problems
+           "it, remove the entry from `gaps` with the `gap:cog` prerequisites that name it, and name the entry and " \
+           "what states it in the report" in problems
 
 
 def test_a_package_record_must_match_its_unit_and_the_citation(tmp_path):
@@ -1202,7 +1203,8 @@ def test_the_review_of_a_design_reads_a_planned_addition_as_planning():
              "supplier.")
     scoped = ("At this stage, and at no other, a planned addition is not a gap the roadmap leaves: from the package "
               "on, a statement of the list above that is not written (as a unit, or as a section of this roadmap) is "
-              "a gap, whatever the text calls it.")
+              "a gap, whatever the text calls it; the one exception is a statement that turned out to be stated "
+              "already, which is cited and whose entry leaves the plan (step 7 below).")
     for lane in ("review", "review-web", "fix", "prreview", "redteam", "redteam-section", "gate", "package", "port"):
         assert stage in render(lane) and scoped in render(lane), lane
     for lane in ("review", "review-web"):
@@ -1508,9 +1510,7 @@ def test_a_package_fix_under_add_is_not_told_to_declare_a_gap(tmp_path, monkeypa
     assert ("An entry whose statement turned out to be stated already (step 1) has none: in a package on the board "
             "it is removed from the plan's `gaps`, with the `gap:<slug>` prerequisites that name it, nothing else in "
             "the plan changes, and the report names the entry and what states it.") in shared
-    assert ("is a gap, whatever the text calls it; the one exception is a statement that turned out to be stated "
-            "already, which is cited and whose entry leaves the plan (step 7 below).") in shared
-    # through the two lanes that repair a package on the board, each in the mode it follows
+    # through the lane that repairs a package, in the configuration's mode
     ws = package_ws(tmp_path)
     for mode, note, other in (("add", fix_lane.PLAN_AS_ACCEPTED, fix_lane.GAPS_ONLY),
                               ("contract", fix_lane.GAPS_ONLY, fix_lane.PLAN_AS_ACCEPTED)):
@@ -1549,10 +1549,12 @@ def test_a_planned_statement_stated_already_leaves_the_plan_with_its_prerequisit
         return [p for p in additions.package_problems(pkg, "Clocks", json.loads(plan), active)
                 if p.startswith("design/plan.json gap ")]
     assert len(unrecorded(before)) == 1 and unrecorded(before)[0].endswith(
-        "or, when it is stated already, cite what states it and remove the entry from `gaps` with the `gap:cog` "
-        "prerequisites that name it")
+        "or, when it is stated already, cite what states it, remove the entry from `gaps` with the `gap:cog` "
+        "prerequisites that name it, and name the entry and what states it in the report")
     # what the line advises passes the package's check and the plan's own gate at this stage
     assert unrecorded(after) == []
+    gear = {**COG_GAP, "slug": "gear"}
+    assert [p.split(":")[0] for p in unrecorded(design_plan([gear], []))] == ["design/plan.json gap gear"]
     assert board.plan_change_problems(path, before, after) == []
     # either half alone does not
     assert unrecorded(design_plan([COG_GAP], [])) == unrecorded(before)
