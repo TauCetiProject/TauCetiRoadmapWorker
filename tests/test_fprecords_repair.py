@@ -7,6 +7,8 @@ import dataclasses
 import json
 import subprocess
 import tomllib
+from collections import Counter
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -27,9 +29,10 @@ from .test_fprecords_outside import FOO_RECORD, RECORD_TEXT, plain_repair_agent,
 from .test_prreview import (
     CORRECTION, REPAIR_LINE, moving, pool_ctx, repair_agent, repair_setup, reviewed, reviewed_with,
 )
-from .test_submission_recovery import hub, sh  # noqa: F401 (fixture)
+from .test_submission_recovery import ROADMAP_BRANCH, hub, sh  # noqa: F401 (fixture)
 
 README = "TauCetiRoadmap/Alpha/README.md"
+TWO = f"{fprecords.RECORDS}/Alpha-22222222.toml"        # a second record file of the pull request's own
 EXAMPLE = HERE / "tauceti-roadmap.toml.example"
 
 
@@ -224,50 +227,57 @@ def test_a_kind_is_carried_only_for_the_same_change_while_the_record_still_gives
 def test_the_entries_a_repair_left_with_nothing_to_classify():
     a, b = "a" * 12, "b" * 12
     stale = [(OWN, "section", "Alpha.1", a, b), (OWN, "roadmap", "Alpha", "d" * 64), (OWN, "section", "Beta.1", a, b),
-             ("goals/fingerprint-changes/Other-22222222.toml", "section", "Alpha.2", a, b)]
+             (TWO, "section", "Alpha.2", a, b)]
     insp = fprecords.Inspection(own=[OWN], check=fprecords.FingerprintCheck(stale=stale))
     before = [unit("Alpha.1", a, b), unit("Alpha.2", a, b, entry=SET), "not a unit"]
-    assert fprecords.repair_stale(insp, README, before, []) == stale[:2]
+    assert fprecords.repair_stale(insp, before, []) == stale[:2]
     # Only an entry that classified a unit at the head reviewed: one the repair wrote or rewrote is not among them,
     # nor is one of which what was kept does not say so (no kind then, another change, no `entry`, an odd one).
-    assert fprecords.repair_stale(insp, README, before[:1], []) == stale[:1]
-    assert fprecords.repair_stale(insp, README, [before[0], unit("Alpha.2", a, b, entry={**SET, "digest": "e" * 64})],
-                                  []) == stale[:1]
-    assert fprecords.repair_stale(insp, README, before[1:], []) == [stale[1]]
+    assert fprecords.repair_stale(insp, before[:1], []) == stale[:1]
+    assert fprecords.repair_stale(insp, [before[0], unit("Alpha.2", a, b, entry={**SET, "digest": "e" * 64})], []) == stale[:1]
+    assert fprecords.repair_stale(insp, before[1:], []) == [stale[1]]
     for kept in (unit("Alpha.1", a, b, fprecords.UNCLASSIFIED), unit("Alpha.1", a, "c" * 12), older(before[0]),
-                 older(before[1]), unit("Alpha.1", a, b, entry="x"), unit("Alpha.1", a, b, entry={**SET, "digest": 3})):
-        assert fprecords.repair_stale(insp, README, [kept], []) == []
+                 older(before[1]), unit("Alpha.1", a, b, entry="x"), unit("Alpha.1", a, 3)):
+        assert fprecords.repair_stale(insp, [kept], []) == []
+    # A unit the roadmap's entry classified is known by a [[section]] entry of its change too: a record written
+    # again holds the set's entry in that form. (Not by one of a change it was not.)
+    assert fprecords.repair_stale(insp, [unit("Alpha.1", a, b, entry=SET)], []) == stale[:2]
+    assert fprecords.repair_stale(insp, [unit("Alpha.1", a, b, entry={**SET, "digest": 3})], []) == stale[:1]
+    assert fprecords.repair_stale(insp, [unit("Alpha.1", a, "c" * 12, entry=SET)], []) == [stale[1]]
     # What was stale at the head reviewed is not the repair's doing; and without that list nothing is told apart.
-    assert fprecords.repair_stale(insp, README, before, [list(stale[0]), ["x", 3]]) == [stale[1]]
-    assert fprecords.repair_stale(insp, README, before, None) == []
-    assert fprecords.repair_stale(insp, README, [], []) == [] and fprecords.repair_stale(insp, README, None, []) == []
-    # Another roadmap's units: its own entry alone, and nothing without them.
-    beta = "TauCetiRoadmap/Beta/README.md"
-    insp.transitions = [fprecords.Transition("Beta.2", a, b, file=beta)]
-    assert fprecords.repair_stale(insp, beta, [unit("Beta.1", a, b)], []) == [stale[2]]
-    assert fprecords.repair_stale(insp, beta, [], []) == []
-    # An entry of a unit that is classified again is written anew, not removed; so is the roadmap's entry that
-    # classified such a unit (here Alpha.2), and it alone.
-    one, two = ("Alpha.1", a, "c" * 12), ("Alpha.2", a, "c" * 12)
-    assert fprecords.repair_stale(insp, README, before, [], [one]) == [stale[1]]
-    assert fprecords.repair_stale(insp, README, before, [], [two]) == [stale[0]]
-    assert fprecords.repair_stale(insp, README, before, [], [one, two]) == []
-    assert fprecords.repair_stale(insp, README, before, [], [("Alpha.3", a, b)]) == stale[:2]
+    assert fprecords.repair_stale(insp, before, [list(stale[0]), ["x", 3]]) == [stale[1]]
+    assert fprecords.repair_stale(insp, before, None) == []
+    assert fprecords.repair_stale(insp, [], []) == [] and fprecords.repair_stale(insp, None, []) == []
+    assert fprecords.repair_stale(insp, [unit("Beta.1", a, b)], []) == [stale[2]]
     assert fprecords.stale_of(insp) == [list(x) for x in stale[:3]]
-    # What a rewrite leaves out is more: every own entry, of whatever roadmap and whenever it became stale, apart
-    # from those written anew.
-    left = fprecords.stale_entries
-    assert left(insp) == left(insp, (), before) == stale[:3]
-    assert left(insp, [one], before) == stale[1:3]                  # the section entry of a unit classified again
-    assert left(insp, [("Alpha.3", a, b)], before) == stale[:3]     # of another unit
-    assert left(insp, [("Beta.1", a, "c" * 12)], before) == stale[:2]
-    assert left(insp, [two], before) == [stale[0], stale[2]]        # the set's entry, which classified Alpha.2
-    # A set's entry of the same roadmap under another digest, or of which nothing kept says that it classified the unit.
-    for kept in ([unit("Alpha.2", a, b, entry={**SET, "digest": "e" * 64})], [unit("Alpha.2", a, b)],
-                 [older(before[1])], [unit("Alpha.2", a, b, entry={**SET, "digest": 3})],
-                 [unit("Alpha.2", a, b, entry="x"), "x", {}, {"key": 3}], [], None, "x"):
-        assert left(insp, [two], kept) == stale[:3]
-    assert left(insp, [two]) == stale[:3]
+
+
+def test_the_entries_the_new_text_of_the_record_does_not_hold():
+    cs = changes("Alpha", 3)
+    one, two, three = (entry(c, "editorial", "a note") for c in cs)
+    bulk = roadmap_entry("Alpha", "editorial", 3, digest_of(cs), "the set")
+
+    def left(old, new):
+        return fprecords.left_out(tomllib.loads(old), new)
+    assert left(one + two + bulk, one + two + bulk) == left("", one) == left("", None) == 0
+    assert left(two + one, one + three + two) == 0                  # the order says nothing, nor what is new
+    assert left(one + two, entry(moved(cs[0]), "editorial", "a note") + two) == 1               # replaced
+    assert left(one, entry(cs[0], "strengthened", "a note")) == left(one, entry(cs[0], "editorial")) == 1
+    assert left(one + bulk, one + two + three) == 1                 # the set's entry, written a unit at a time
+    assert left(one + one, one) == 1 and left(one + one, one + one) == 0                        # held twice, then once
+    assert left(one + two + bulk, None) == left(one + two + bulk, "") == left(one + two + bulk, "[[section") == 3
+    # A table that is no list of entries holds none, in the record or in the new text.
+    assert fprecords.left_out({"section": "x", "roadmap": 3}, one) == 0
+    assert left(one + bulk, "section = 3\n" + bulk) == 1
+
+
+def test_a_section_entry_whose_key_is_no_text_names_no_unit():
+    a, b = "a" * 12, "b" * 12
+    insp = fprecords.Inspection(transitions=[fprecords.Transition("Alpha.1", a, b, file=README, said="editorial")])
+    insp.own_record = {"section": [{"key": ["Alpha.1"], "from_fp": a, "to_fp": b, "kind": "editorial"}],
+                       "roadmap": [{**SET, "note": "the set"}]}
+    assert fprecords.repair_units(insp, README, [unit("Alpha.1", a, b, entry=SET)]) == (
+        [], {("Alpha.1", a, b): ("editorial", "the set")})
 
 
 def test_the_note_that_goes_back_into_the_record_is_read_from_the_record():
@@ -293,7 +303,8 @@ def test_the_note_that_goes_back_into_the_record_is_read_from_the_record():
     assert note(record, unit("Alpha.1", a, b, entry=SET), "editorial") == "the set"
     assert note(record, unit("Alpha.1", a, b, entry={**SET, "sections": 8}), "editorial") == ""
     assert note({"roadmap": [{**SET, "note": 3}]}, unit("Alpha.4", a, b, entry=SET), "editorial") == ""
-    for odd in ({}, {"section": "x", "roadmap": 3}, {"roadmap": [{**SET, "note": "a"}] * 2}):
+    assert note({"roadmap": [{**SET, "note": "a"}, {**SET, "note": "b"}]}, unit("Alpha.1", a, b, entry=SET), "editorial") == "a"
+    for odd in ({}, {"section": "x", "roadmap": 3}, {"roadmap": [SET, {**SET, "kind": "strengthened", "note": "a"}]}):
         assert note(odd, unit("Alpha.1", a, b), "editorial") == note(odd, unit("Alpha.1", a, b, entry=SET), "editorial") == ""
     # (an older build kept no `entry`: what classified the unit is not known)
     for odd in (None, "Alpha.1", {}, {"key": "Alpha.1"}, unit("Alpha.1", a, 3), older(unit("Alpha.1", a, b)),
@@ -304,10 +315,13 @@ def test_the_note_that_goes_back_into_the_record_is_read_from_the_record():
 def test_the_roadmaps_entry_is_the_one_kept_only_while_it_is_unchanged():
     held = {**SET, "note": "the set"}
     assert fprecords.bulk_entry({"roadmap": ["x", {**SET, "roadmap": "Beta"}, held]}, SET) is held
+    # The entry held twice is that entry (the first one's note); one under another digest is another entry.
+    assert fprecords.bulk_entry({"roadmap": [held, {**held, "note": "again"}]}, SET) is held
+    assert fprecords.bulk_entry({"roadmap": [{**held, "digest": "e" * 64}, held]}, SET) is held
     changed = [{**held, "digest": "e" * 64}, {**held, "sections": 8}, {**held, "kind": "strengthened"}, {**held, "fp_rule": 2},
                {**held, "fp_rule": True}, {**held, "roadmap": "Beta"}, {k: v for k, v in held.items() if k != "digest"}]
-    for record in ({}, {"roadmap": []}, {"roadmap": "x"}, {"roadmap": [held, held]},
-                   {"roadmap": [held, {**held, "digest": "e" * 64}]}, *({"roadmap": [e]} for e in changed)):
+    for record in ({}, {"roadmap": []}, {"roadmap": "x"}, {"roadmap": [held, {**held, "kind": "strengthened"}]},
+                   {"roadmap": [held, {**held, "sections": 8}]}, *({"roadmap": [e]} for e in changed)):
         assert fprecords.bulk_entry(record, SET) is None
     # What was kept names no entry: none, or one that is not of its form (a truth value is no count).
     for was in (None, "Alpha", {}, {**SET, "digest": 3}, {**SET, "sections": True}, {**SET, "fp_rule": True},
@@ -339,32 +353,26 @@ def test_a_unit_is_kept_with_the_roadmaps_entry_only_where_that_entry_classified
         ("Alpha.1", "editorial", None), *((f"Alpha.{n}", "unclassified", None) for n in (2, 3, 5))]
 
 
-def test_the_sentences_on_a_record_that_was_left_and_on_kinds_the_repair_took_away():
-    left, folder = lane_prreview.record_left, "TauCetiRoadmap/Alpha"
-    one = "After this repair 1 unit of `TauCetiRoadmap/Alpha/` has no kind in the pull request's fingerprint record"
-    three = "After this repair 3 units of `TauCetiRoadmap/Alpha/` have no kind in the pull request's fingerprint record"
-    end = ", and the record was not brought up to date (why): `tauceti-roadmap fingerprints --pr 7"
-    assert left(folder, 7, 1, 0, "why") == left(folder, 7, 0, 0, "why", 1) == f"{one}{end} --kinds FILE` does it."
-    assert left(folder, 7, 1, 0, "why", 2) == left(folder, 7, 3, 0, "why") == f"{three}{end} --kinds FILE` does it."
-    assert left(folder, 7, 1, 1, "why", 2) == f"{three} and 1 entry of that record classifies nothing{end} --kinds FILE` does it."
-    assert left(folder, 7, 0, 2, "why", 1) == f"{one} and 2 entries of that record classify nothing{end} --kinds FILE` does it."
-    # No unit is without a kind: the entries may be of any folder, and none is named.
-    assert left(folder, 7, 0, 1, "why") == (
-        f"After this repair 1 entry of the pull request's fingerprint record classifies nothing{end}` lists it.")
-    assert left(folder, 7, 0, 2, "why") == (
-        f"After this repair 2 entries of the pull request's fingerprint record classify nothing{end}` lists them.")
-    assert lane_prreview.record_withdrawn(folder, 7, 1) == WITHDRAWN_ONE
-    assert lane_prreview.record_withdrawn(folder, 7, 2) == WITHDRAWN_TWO
+def left_line(why, number=7):
+    """The reply's sentence on a record that was left, for the reason `why` (a key of RECORD_WHY)."""
+    return ("After this repair the pull request's fingerprint record was not brought up to date "
+            f"({lane_prreview.RECORD_WHY[why]}): "
+            f"`tauceti-roadmap fingerprints --pr {number}` shows where it stands, and with `--kinds FILE` writes it.")
 
 
-WITHDRAWN_ONE = (
-    "After this repair 1 unit of `TauCetiRoadmap/Alpha/` that the pull request's fingerprint record classified has no "
-    "kind in it: the repair changed the record itself, which is left as the repair has it. "
-    "`tauceti-roadmap fingerprints --pr 7` lists it.")
-WITHDRAWN_TWO = (
-    "After this repair 2 units of `TauCetiRoadmap/Alpha/` that the pull request's fingerprint record classified have no "
-    "kind in it: the repair changed the record itself, which is left as the repair has it. "
+WITHDRAWN = (
+    "This repair changed the pull request's fingerprint record itself, and units of `TauCetiRoadmap/Alpha/` that the "
+    "record classified before it have no kind in it now. The record is left as the repair has it: "
     "`tauceti-roadmap fingerprints --pr 7` lists them.")
+
+
+def test_the_sentences_that_give_no_count():
+    for why, words in lane_prreview.RECORD_WHY.items():
+        assert lane_prreview.record_left(7, words) == left_line(why)
+    assert lane_prreview.record_withdrawn("TauCetiRoadmap/Alpha", 7) == WITHDRAWN
+    assert lane_prreview.RECORD_SEVERAL.format(pr=7) == (
+        "The pull request has several fingerprint record files of its own, so whether the record still matches after "
+        "this repair was not checked here: `tauceti-roadmap fingerprints --pr 7` says.")
 
 
 def test_the_template_says_what_the_check_says_of_a_unit_and_what_becomes_of_a_note():
@@ -438,7 +446,7 @@ def test_the_record_follows_a_repair_with_the_agents_kind(tmp_path, fake, monkey
     assert said == lane_prreview.record_line(ws) == (
         f"The pull request's fingerprint record follows this repair (`{OWN}`): 1 unit of `TauCetiRoadmap/Alpha/` "
         "whose text the repair changed is classified (1 strengthened; the kinds are the repair agent's, each "
-        "for the whole change from `main`).")
+        "for the whole change from `main`); 1 earlier entry of the record is left out, replaced or classifying nothing.")
     # One run, on the repair's model, whose brief names the kinds file, the base and the unit's files.
     [(label, model, brief)] = briefs
     assert (label, model) == ("repair-kinds", "model-b")
@@ -487,13 +495,9 @@ def test_a_record_that_cannot_follow_is_left_and_the_reply_says_so(tmp_path, fak
     assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
     assert (root / OWN).read_text() == text
     assert not (ws.job_dir / lane_prreview.REPAIR_GIVEN).exists()
-    why = lane_prreview.RECORD_WHY[{"empty": "kinds", "touched": "touched", "untracked": "touched", "commits": "touched",
-                                    "limited": "agent", "failed": "agent", "raises": "agent", "long": "kinds", "lines": "kinds"}[case]]
-    assert lane_prreview.record_line(ws) == (
-        "After this repair 1 unit of `TauCetiRoadmap/Alpha/` has no kind in the pull request's fingerprint record "
-        "and 1 entry of that record classifies nothing, "    # (the entry of the unit the repair changed)
-        f"and the record was not brought up to date ({why}): "
-        "`tauceti-roadmap fingerprints --pr 7 --kinds FILE` does it.")
+    assert lane_prreview.record_line(ws) == left_line({
+        "empty": "kinds", "touched": "touched", "untracked": "touched", "commits": "touched", "limited": "agent",
+        "failed": "agent", "raises": "agent", "long": "kinds", "lines": "kinds"}[case])
 
 
 @needs_git
@@ -593,7 +597,7 @@ def test_an_entry_the_repair_itself_removed_is_not_written_back(tmp_path, fake, 
     lane.follow_record(job, ctx, ws, head)
     assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
     assert ((root / OWN).read_text() if one else (root / OWN).exists()) == (one or False)
-    assert lane_prreview.record_line(ws) == (WITHDRAWN_ONE if removed == "section" else WITHDRAWN_TWO)
+    assert lane_prreview.record_line(ws) == WITHDRAWN
 
 
 @needs_git
@@ -614,7 +618,8 @@ def test_a_note_of_the_record_is_carried_whole(tmp_path, fake, monkeypatch):  # 
     assert lane_prreview.record_line(ws) == (
         f"The pull request's fingerprint record follows this repair (`{OWN}`): 2 units of `TauCetiRoadmap/Alpha/` "
         "whose text the repair changed are classified (1 editorial, 1 strengthened; the kinds are the repair agent's, "
-        "each for the whole change from `main`); 1 unit the repair left alone keeps the kind the record gives it.")
+        "each for the whole change from `main`); 1 unit the repair left alone keeps the kind the record gives it; "
+        "2 earlier entries of the record are left out, replaced or classifying nothing.")
 
 
 @needs_git
@@ -633,8 +638,8 @@ def test_an_entry_the_repair_left_with_nothing_to_classify_is_removed_with_no_fu
     assert git(root, "rev-parse", "HEAD~1") == new and git(root, "diff", "--name-only", new, tip) == OWN
     assert tomllib.loads((root / OWN).read_text()) == tomllib.loads(entry(cs[1], "editorial", "a locator"))
     assert lane_prreview.record_line(ws) == (
-        f"The pull request's fingerprint record follows this repair (`{OWN}`): 1 entry that classifies nothing any "
-        "more is removed.")
+        f"The pull request's fingerprint record follows this repair (`{OWN}`): 1 earlier entry of the record is "
+        "left out, replaced or classifying nothing.")
     assert lane_prreview.record_given(ws, tip) == ([], True)
     with merged(tmp_path, root, main, tip) as tree:
         assert fprecords.inspect(tree).ok
@@ -645,15 +650,12 @@ def test_an_entry_the_repair_left_with_nothing_to_classify_is_removed_with_no_fu
     kept.write_text(json.dumps({**record, "stale": [[OWN, "section", "Alpha.1", cs[0]["from"], cs[0]["to"]]]}))
     lane.follow_record(job, ctx, ws, head)
     assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws) == ""
-    # Where it cannot be removed, the reply says what is left.
+    # Where it cannot be removed, the reply says that the record was left.
     kept.write_text(json.dumps(record))
     real = fprecords.build
     monkeypatch.setattr(fprecords, "build", lambda *a, **k: dataclasses.replace(real(*a, **k), refused="no"))
     lane.follow_record(job, ctx, ws, head)
-    assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws) == (
-        "After this repair 1 entry of the pull request's fingerprint record classifies "
-        f"nothing, and the record was not brought up to date ({lane_prreview.RECORD_WHY['refused']}): "
-        "`tauceti-roadmap fingerprints --pr 7` lists it.")
+    assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws) == left_line("refused")
 
 
 @needs_git
@@ -671,8 +673,7 @@ def test_a_unit_no_record_classified_is_worded_as_one(tmp_path, fake, monkeypatc
                 result=SimpleNamespace(limited=limited, exit_code=0))
     lane.follow_record(job, ctx, ws, head)
     if limited:
-        assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws).startswith(
-            "After this repair 2 units of `TauCetiRoadmap/Alpha/` have no kind in the pull request's fingerprint record, and")
+        assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws) == left_line("agent")
         return
     [path] = git(root, "diff", "--name-only", new, "HEAD").split()
     assert path.startswith(fprecords.RECORDS + "/") and lane_prreview.record_line(ws) == (
@@ -737,17 +738,37 @@ def test_a_record_the_check_does_not_confirm_is_not_committed(tmp_path, fake, mo
 
 
 @needs_git
-def test_with_several_records_of_its_own_the_record_is_left(tmp_path, fake, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("case", ["two-at-the-review", "second-classifies", "second-repeats"])
+def test_with_several_records_of_its_own_the_record_is_left(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """The worker reads kinds from one record file and the check from all: whatever the check makes of the two files,
+    the reply says that the record was not checked, and counts nothing."""
     cs = changes("Alpha", 2)
-    two = f"{fprecords.RECORDS}/Alpha-22222222.toml"
-    root, _main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial"), two: entry(cs[0], "editorial")})
-    fake([cs[0]])
+    if case == "two-at-the-review":     # and the repair changes a unit the pull request had left alone
+        own, added = {OWN: entry(cs[0], "editorial"), TWO: entry(cs[0], "editorial")}, None
+        at_review, after, unclassified = [cs[0]], cs, 1
+    else:
+        own, at_review = {OWN: entry(cs[0], "editorial", "a") + entry(cs[1], "strengthened", "b")}, cs
+        if case == "second-classifies":     # the repair gives the change it made its kind itself, in a file of its own
+            added, after = entry(moved(cs[0]), "strengthened", "the hypothesis on p is added"), [moved(cs[0]), cs[1]]
+        else:                               # no fingerprint moves, and the second file says what the first says
+            added, after = entry(cs[0], "editorial", "a"), cs
+        unclassified = 0
+    root, main, head = content(tmp_path, own=own)
+    fake(at_review)
     lane, job, ws, ctx = repair_ws(tmp_path, root, head)
-    new = repaired(root, head)
-    fake(cs)                            # the repair changes a unit the pull request had left alone
+    write(root, README, "# Alpha\n\nAlpha, revised and repaired.\n")
+    if added:
+        write(root, TWO, added)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "repair")
+    new = git(root, "rev-parse", "HEAD")
+    fake(after)
     monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
     lane.follow_record(job, ctx, ws, head)
-    assert git(root, "rev-parse", "HEAD") == new and f"({lane_prreview.RECORD_WHY['several']})" in lane_prreview.record_line(ws)
+    with merged(tmp_path, root, main, new) as tree:
+        assert fprecords.inspect(tree).check.counts["unclassified"] == unclassified
+    assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
+    assert lane_prreview.record_line(ws) == lane_prreview.RECORD_SEVERAL.format(pr=7)
 
 
 # --- what the repair did to the record itself, and what the reply counts --------------------------------------
@@ -768,6 +789,14 @@ def with_record(root, text):
         write(root, OWN, text)
     git(root, "commit", "-q", "-am", "repair")
     return git(root, "rev-parse", "HEAD")
+
+
+def gone(old, new):
+    """How many entries of the record text `old` the text `new` lacks."""
+    def held(text):
+        record = tomllib.loads(text)
+        return Counter(json.dumps([table, e], sort_keys=True) for table in ("section", "roadmap") for e in record.get(table, []))
+    return (held(old) - held(new)).total()
 
 
 def kept_states(ws):
@@ -795,7 +824,8 @@ def test_a_section_entry_the_repair_removed_does_not_come_back_through_the_roadm
     assert "roadmap" not in tomllib.loads((root / OWN).read_text())
     assert lane_prreview.record_line(ws) == (
         f"The pull request's fingerprint record follows this repair (`{OWN}`): 1 unit the repair left alone keeps the "
-        "kind the record gives it. 1 other unit of `TauCetiRoadmap/Alpha/` has no kind in it: "
+        "kind the record gives it; 1 earlier entry of the record is left out, replaced or classifying nothing. "
+        "1 other unit of `TauCetiRoadmap/Alpha/` has no kind in it: "
         "`tauceti-roadmap fingerprints --pr 7` lists it.")
     with merged(tmp_path, root, main, tip) as tree:
         assert [t.key for t in fprecords.inspect(tree).unclassified] == ["Alpha.2"]
@@ -827,7 +857,7 @@ def entry_rewritten(tmp_path, fake, monkeypatch, also=False):  # noqa: F811
 def test_a_roadmap_entry_the_repair_rewrote_for_fewer_units_is_not_widened_again(tmp_path, fake, monkeypatch):  # noqa: F811
     root, _main, new, text, ws = entry_rewritten(tmp_path, fake, monkeypatch)
     assert git(root, "rev-parse", "HEAD") == new and (root / OWN).read_text() == text
-    assert lane_prreview.record_line(ws) == WITHDRAWN_TWO
+    assert lane_prreview.record_line(ws) == WITHDRAWN
 
 
 @needs_git
@@ -843,8 +873,62 @@ def test_an_entry_the_repair_rewrote_is_left_out_when_the_record_is_written_agai
 
 @needs_git
 def test_an_entry_the_repair_rewrote_is_counted_when_the_record_is_written_again(tmp_path, fake, monkeypatch):  # noqa: F811
-    _root, _main, _new, _text, ws = entry_rewritten(tmp_path, fake, monkeypatch, also=True)
-    assert "; 1 entry that classifies nothing any more is removed." in lane_prreview.record_line(ws)
+    root, _main, _new, text, ws = entry_rewritten(tmp_path, fake, monkeypatch, also=True)
+    assert gone(text, (root / OWN).read_text()) == 2        # the rewritten one, and the earlier one of Alpha.1
+    assert "; 2 earlier entries of the record are left out, replaced or classifying nothing. " in lane_prreview.record_line(ws)
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["kind-rewritten", "twice", "both-kinds"])
+def test_the_reply_counts_what_the_two_texts_of_the_record_differ_by(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """The repair changes the text of Alpha.1, and the record at its head holds: the set's entry under another kind;
+    the set's entry twice, as the review found it; two entries that give the change of Alpha.2 both kinds."""
+    cs = changes("Alpha", 3)
+    bulk, first = roadmap_entry("Alpha", "editorial", 3, digest_of(cs), "wording"), "strengthened"
+    if case == "both-kinds":
+        cs, first = cs[:2], "editorial"
+        own = entry(cs[0], "editorial") + entry(cs[1], "editorial", "wording")
+        text = own + entry(cs[1], "strengthened", "the review's finding")
+        rest, count, other = [], 3, "1 other unit of `TauCetiRoadmap/Alpha/` has"
+    elif case == "twice":
+        own = text = bulk * 2
+        rest, count, other = [("Alpha.2", "editorial", "wording"), ("Alpha.3", "editorial", "wording")], 2, ""
+    else:
+        own, text = bulk, roadmap_entry("Alpha", "strengthened", 3, digest_of(cs), "the bound is sharper")
+        rest, count, other = [], 1, "2 other units of `TauCetiRoadmap/Alpha/` have"
+    root, _main, head = content(tmp_path, own={OWN: own})
+    fake(cs)
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    assert kept_states(ws) == ["editorial"] * len(cs)
+    new = with_record(root, text)
+    fake([moved(cs[0]), *cs[1:]])
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": first})
+    lane.follow_record(job, ctx, ws, head)
+    assert git(root, "rev-parse", "HEAD~1") == new and entries(root) == [("Alpha.1", first, ""), *rest]
+    assert gone(text, (root / OWN).read_text()) == count
+    assert lane_prreview.record_line(ws) == (
+        f"The pull request's fingerprint record follows this repair (`{OWN}`): 1 unit of `TauCetiRoadmap/Alpha/` whose text "
+        f"the repair changed is classified (1 {first}; the kinds are the repair agent's, each for the whole change from "
+        "`main`); " + ("2 units the repair left alone keep the kind the record gives them; " if rest else "")
+        + f"{count} earlier entr{'y' if count == 1 else 'ies'} of the record {'is' if count == 1 else 'are'} left out, "
+        "replaced or classifying nothing."
+        + (f" {other} no kind in it: `tauceti-roadmap fingerprints --pr 7` lists {'it' if other[0] == '1' else 'them'}."
+           if other else ""))
+
+
+@needs_git
+def test_a_unit_given_the_kind_of_a_rewritten_entry_gets_no_note_from_it(tmp_path, fake, monkeypatch):  # noqa: F811
+    """The repair rewrites the kind and the note of Alpha.1's entry and changes its text too: the entry is not the one
+    that classified the unit, whatever kind the agent now gives."""
+    cs = changes("Alpha", 1)
+    root, _main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial", "a locator")})
+    fake(cs)
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    with_record(root, entry(cs[0], "strengthened", "the bound is sharper"))
+    fake([moved(cs[0])])
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "strengthened"})
+    lane.follow_record(job, ctx, ws, head)
+    assert entries(root) == [("Alpha.1", "strengthened", "")]
 
 
 @needs_git
@@ -865,7 +949,8 @@ def test_a_unit_whose_own_entry_is_gone_gets_no_note_from_the_roadmaps_entry(tmp
 @needs_git
 def test_the_reply_counts_every_entry_the_rewrite_leaves_out(tmp_path, fake, monkeypatch):  # noqa: F811
     """Two entries classified nothing at the head reviewed already, one of them another folder's. With nothing else
-    to do they stay; when the record is written again they go, and the reply counts them."""
+    to do they stay; when the record is written again they go, and the reply counts them with the one
+    of the unit classified again."""
     cs, beta = changes("Alpha", 1), change("Beta.1", 1)
     stale = entry(change("Alpha.9", 9), "editorial", "kept by the author")
     other = roadmap_entry("Beta", "strengthened", 1, "d" * 64, "the bound of Beta is sharper")
@@ -881,33 +966,82 @@ def test_the_reply_counts_every_entry_the_rewrite_leaves_out(tmp_path, fake, mon
     fake([moved(cs[0]), beta])
     kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"})
     lane.follow_record(job, ctx, ws, head)
-
-    def named(record):                  # what each entry speaks of
-        record = tomllib.loads(record)
-        return {*(e["key"] for e in record.get("section", [])), *(e["roadmap"] for e in record.get("roadmap", []))}
-    gone = named(text) - named((root / OWN).read_text())
-    assert gone == {"Alpha.9", "Beta"}
+    assert entries(root) == [("Alpha.1", "editorial", "")] and gone(text, (root / OWN).read_text()) == 3
     assert lane_prreview.record_line(ws).endswith(
-        f"for the whole change from `main`); {len(gone)} entries that classify nothing any more are removed.")
+        "for the whole change from `main`); 3 earlier entries of the record are left out, replaced or classifying nothing.")
 
 
 @needs_git
-def test_the_sentence_on_a_record_left_counts_every_unit_without_a_kind(tmp_path, fake, monkeypatch):  # noqa: F811
+def test_the_sentence_on_a_record_left_counts_nothing(tmp_path, fake, monkeypatch):  # noqa: F811
+    """The check reads the set's entry (Alpha.2 and Alpha.3 are what is left of the changes), and the worker, which
+    carries nothing beside an entry that classifies nothing, does not: a count would say what the check does not."""
     cs = changes("Alpha", 3)
-    root, main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial")})
-    fake(cs)                            # Alpha.2 and Alpha.3 have no kind at the head reviewed
+    text = entry(cs[0], "strengthened") + roadmap_entry("Alpha", "editorial", 2, digest_of(cs[1:3]), "wording")
+    root, main, head = content(tmp_path, own={OWN: text})
+    fake(cs)
     lane, job, ws, ctx = repair_ws(tmp_path, root, head)
     new = repaired(root, head)
-    fake([moved(cs[0]), *cs[1:]])
-    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"}, result=SimpleNamespace(limited=True, exit_code=0))
-    lane.follow_record(job, ctx, ws, head)
+    fake(cs[1:])                        # the repair put Alpha.1 back as the base has it
     with merged(tmp_path, root, main, new) as tree:
-        assert [t.key for t in fprecords.inspect(tree).unclassified] == ["Alpha.1", "Alpha.2", "Alpha.3"]
-    assert lane_prreview.record_line(ws) == (
-        "After this repair 3 units of `TauCetiRoadmap/Alpha/` have no kind in the pull request's fingerprint record "
-        "and 1 entry of that record classifies nothing, "    # (the entry of the unit the repair changed)
-        f"and the record was not brought up to date ({lane_prreview.RECORD_WHY['agent']}): "
-        "`tauceti-roadmap fingerprints --pr 7 --kinds FILE` does it.")
+        insp = fprecords.inspect(tree)
+    assert insp.check.counts["unclassified"] == 0 and [t.key for t in insp.unclassified] == ["Alpha.2", "Alpha.3"]
+    real = fprecords.build
+    monkeypatch.setattr(fprecords, "build", lambda *a, **k: dataclasses.replace(real(*a, **k), refused="no"))
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
+    lane.follow_record(job, ctx, ws, head)
+    assert git(root, "rev-parse", "HEAD") == new and lane_prreview.record_line(ws) == left_line("refused")
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["unlink", "sentence", "kinds", "rev-parse", "diff", "reset"])
+def test_nothing_of_the_step_fails_the_repair(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """A file of the job folder that cannot be removed or written, a git command that runs past its time: the step
+    returns, and the worktree is at the repair's commit or at the record's on top of it."""
+    cs = changes("Alpha", 1)
+    root, _main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial")})
+    fake(cs)
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    new = repaired(root, head)
+    fake([moved(cs[0])])
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"})
+    said, runs = ws.job_dir / lane_prreview.REPAIR_RECORD, len(fake.calls())
+    unlink, write_kept, run_git, stopped = Path.unlink, lane_prreview.write_kept, lane_prreview.gitops.git, []
+
+    def no_unlink(self, missing_ok=False):
+        if self == said:
+            raise PermissionError("the job folder is read-only")
+        return unlink(self, missing_ok=missing_ok)
+
+    def no_write(path, text):
+        if path.name == {"sentence": lane_prreview.REPAIR_RECORD, "kinds": lane_prreview.REPAIR_GIVEN}[case]:
+            raise PermissionError("the job folder is read-only")
+        return write_kept(path, text)
+
+    def slow_git(cwd, *args, **kw):
+        if not stopped and cwd == root and args[0] == case:     # (the first command of that name in the worktree)
+            stopped.append(args)
+            raise subprocess.TimeoutExpired(["git", *args], 1)
+        return run_git(cwd, *args, **kw)
+    with monkeypatch.context() as m:
+        if case == "unlink":
+            m.setattr(Path, "unlink", no_unlink)
+        elif case in ("sentence", "kinds"):
+            m.setattr(lane_prreview, "write_kept", no_write)
+        else:
+            m.setattr(lane_prreview.gitops, "git", slow_git)
+        lane.follow_record(job, ctx, ws, head)
+    tip, line = git(root, "rev-parse", "HEAD"), lane_prreview.record_line(ws)
+    if case in ("unlink", "rev-parse", "diff"):
+        assert tip == new and len(fake.calls()) == runs                 # the check did not run
+        assert line == (lane_prreview.RECORD_UNCHECKED.format(pr=7) if case == "diff" else "")
+    else:
+        assert git(root, "rev-parse", "HEAD~1") == new and git(root, "diff", "--name-only", new, tip) == OWN
+        assert (line == "") == (case == "sentence")
+        assert lane_prreview.record_given(ws, tip)[1] == (case == "reset")
+    if stopped:
+        assert stopped[0][:2] == {"rev-parse": ("rev-parse", "HEAD"), "diff": ("diff", "--name-only"),
+                                  "reset": ("reset", "-q")}[case]
+    assert git(root, "status", "--short") == ""
 
 
 @needs_git
@@ -972,7 +1106,7 @@ def test_a_repair_that_damages_the_record_and_changes_no_unit_is_told(tmp_path, 
     lane.follow_record(job, ctx, ws, head)
     assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
     assert lane_prreview.record_line(ws) == (
-        lane_prreview.RECORD_UNCHECKED.format(pr=7) if case == "broken" else WITHDRAWN_TWO)
+        lane_prreview.RECORD_UNCHECKED.format(pr=7) if case == "broken" else WITHDRAWN)
 
 
 @needs_git
@@ -1105,11 +1239,7 @@ def test_the_record_is_written_again_from_the_kinds_kept_with_no_further_run(tmp
     lane.follow_record(job, ctx, ws, head, other)
     assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
     assert lane_prreview.record_given(ws, new) == (other, False) and lane_prreview.record_given(ws, tip) == (other, True)
-    assert lane_prreview.record_line(ws) == (
-        "After this repair 1 unit of `TauCetiRoadmap/Alpha/` has no kind in the pull request's fingerprint record "
-        "and 1 entry of that record classifies nothing, "    # (the entry of the unit the repair changed)
-        f"and the record was not brought up to date ({lane_prreview.RECORD_WHY['moved']}): "
-        "`tauceti-roadmap fingerprints --pr 7 --kinds FILE` does it.")
+    assert lane_prreview.record_line(ws) == left_line("moved")
     for kept in ("not JSON", json.dumps({"given": given}), json.dumps({"given": given, "tips": {tip: "yes"}}),
                  json.dumps({"given": "x", "tips": {tip: True}}), json.dumps([tip])):
         (ws.job_dir / lane_prreview.REPAIR_GIVEN).write_text(kept)
@@ -1217,29 +1347,6 @@ def test_a_carried_call_with_nothing_to_say_removes_the_sentence_an_earlier_one_
     assert lane_prreview.record_given(ws, new) == ([], False)
 
 
-@needs_git
-def test_a_records_commit_is_known_by_its_message_and_its_one_file(tmp_path):
-    root, _main, head = content(tmp_path)
-    git(root, "checkout", "-q", "--detach", head)
-
-    def commit(message, *paths):
-        for path in paths:
-            write(root, path, f"# {message}, {git(root, 'rev-parse', 'HEAD')}\n")
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "-m", message)
-        return git(root, "rev-parse", "HEAD")
-    message = lane_prreview.RECORD_MESSAGE
-    assert lane_prreview.record_commit(root, commit(message, OWN))                      # the file added
-    assert lane_prreview.record_commit(root, commit(message, OWN))                      # and edited
-    assert not lane_prreview.record_commit(root, commit("Alpha: review repairs", OWN))
-    assert not lane_prreview.record_commit(root, commit(message, OWN, README))
-    assert not lane_prreview.record_commit(root, commit(message, README))
-    assert not lane_prreview.record_commit(root, commit(message, fprecords.FOLDER_README))
-    git(root, "rm", "-q", OWN)
-    assert lane_prreview.record_commit(root, commit(message))                           # and removed
-    assert not lane_prreview.record_commit(root, "0" * 40) and not lane_prreview.record_commit(root, "")
-
-
 # --- the whole repair with the real step, through `prepare`, `deliver` and `carry` ---------------------------
 
 def with_the_check(rh, tmp_path):
@@ -1253,20 +1360,31 @@ def with_the_check(rh, tmp_path):
     sh(seed, "push", "-q", "origin", "HEAD:refs/heads/main")
 
 
-def whole_agent(monkeypatch, set_, after, labels, commits=1):
-    """The repair agent (it rewrites Foo's README in `commits` commits, and from then on the check finds `after`)
-    and its further run, which calls each unit editorial."""
+FOO_README = "TauCetiRoadmap/Foo/README.md"
+
+
+def readme_steps(commits=1):
+    """A repair of Foo's README in `commits` commits: (message, path -> text) each."""
+    return [(f"Foo: review repairs ({n + 1})", {FOO_README: "# Foo\n\nFor every odd prime p.\n" + "More.\n" * n})
+            for n in range(commits)]
+
+
+def whole_agent(monkeypatch, set_, after, labels, steps, limited=False):
+    """The repair agent (it makes the commits `steps`, and from then on the check finds `after`) and its further run,
+    which calls each unit editorial or, with `limited`, meets a usage limit."""
     def run_agent(self, ctx, ws, brief, label="", model=""):
         labels.append(label)
         if label == "repair-kinds":
             path = ws.scratch / lane_prreview.REPAIR_KINDS
             path.write_text(path.read_text().replace('kind = ""', 'kind = "editorial"'))
-        else:
-            for n in range(commits):
-                write(ws.workdir, "TauCetiRoadmap/Foo/README.md", "# Foo\n\nFor every odd prime p.\n" + "More.\n" * n)
-                sh(ws.workdir, "commit", "-q", "-am", f"Foo: review repairs ({n + 1})")
-            (ws.job_dir / lane_prreview.REPAIR_REPORT).write_text(REPAIR_LINE)
-            set_(after)
+            return SimpleNamespace(exit_code=0, limited=limited, seconds=1.0, timed_out=False)
+        for message, files in steps:
+            for path, text in files.items():
+                write(ws.workdir, path, text)
+            sh(ws.workdir, "add", "-A")
+            sh(ws.workdir, "commit", "-q", "-m", message)
+        (ws.job_dir / lane_prreview.REPAIR_REPORT).write_text(REPAIR_LINE)
+        set_(after)
         return SimpleNamespace(exit_code=0, limited=False, seconds=1.0, timed_out=False)
     monkeypatch.setattr(lane_prreview.PRReviewLane, "run_agent", run_agent)
 
@@ -1284,7 +1402,7 @@ def whole_repair(hub, fake, monkeypatch, tmp_path, move=True, commits=1):  # noq
     rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
     fake([])                            # at the head reviewed no unit of the folder changes fingerprint
     labels = []
-    whole_agent(monkeypatch, fake, [FOO, CLOCKS] if move else [FOO], labels, commits)
+    whole_agent(monkeypatch, fake, [FOO, CLOCKS] if move else [FOO], labels, readme_steps(commits))
     if move:
         moving(monkeypatch, tmp_path, rh, FOO_RECORD, RECORD_TEXT)
     ctx = pool_ctx(rh)
@@ -1301,6 +1419,11 @@ def pushed(rh):
     files = sh(rh.content, "ls-tree", "-r", "--name-only", new, "--", fprecords.RECORDS + "/").split()
     said = [line for c in rh.comments[905] for line in c["body"].splitlines() if "fingerprint record" in line]
     return new, files, said
+
+
+def subjects_of(rh, head):
+    """The subjects of the commits the pull request gained since `head`, the last one first."""
+    return sh(rh.content, "log", "--format=%s", f"{head}..{rh.head(905)}").splitlines()
 
 
 def files_of(rh, sha):
@@ -1344,8 +1467,10 @@ def test_the_whole_repair_with_the_real_step(hub, fake, monkeypatch, tmp_path, c
 
 @needs_git
 @pytest.mark.parametrize("case", ["missing", "empty", "list"])
-def test_a_records_commit_with_no_readable_kinds_kept_is_left_behind(hub, fake, monkeypatch, tmp_path, case):  # noqa: F811
-    rh, _head, job, ctx, lane, ws, _labels = whole_repair(hub, fake, monkeypatch, tmp_path)
+def test_with_no_readable_kinds_kept_every_commit_is_carried_as_it_is(hub, fake, monkeypatch, tmp_path, case):  # noqa: F811
+    """The step wrote a record, and what it kept is lost or of an earlier form: its commit goes along, beside the
+    record file the branch gained, and the sentence of the head before the carry gives way."""
+    rh, head, job, ctx, lane, ws, _labels = whole_repair(hub, fake, monkeypatch, tmp_path, commits=2)
     real, calls = lane_prreview.PRReviewLane.follow_record, []
 
     def follow_record(self, job_, ctx_, ws_, since, given=None):
@@ -1353,7 +1478,6 @@ def test_a_records_commit_with_no_readable_kinds_kept_is_left_behind(hub, fake, 
         real(self, job_, ctx_, ws_, since, given)
         path = ws_.job_dir / lane_prreview.REPAIR_GIVEN
         kept = json.loads(path.read_text())
-        assert lane_prreview.record_commit(ws_.workdir, sh(ws_.workdir, "rev-parse", "HEAD"))
         if case == "missing":
             path.unlink()
         else:                           # (an earlier form of the file was the list of the kinds alone)
@@ -1363,8 +1487,9 @@ def test_a_records_commit_with_no_readable_kinds_kept_is_left_behind(hub, fake, 
     assert result.status == "submitted", result.detail
     new, files, said = pushed(rh)
     assert calls == [None]              # no kind is known to write the record again from
-    assert files == [FOO_RECORD] and sh(rh.content, "show", f"{new}:{FOO_RECORD}") == RECORD_TEXT.strip()
-    assert files_of(rh, new) == ["TauCetiRoadmap/Foo/README.md"] and files_of(rh, f"{new}~1") == [FOO_RECORD]
+    assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE, "Foo: review repairs (2)", "Foo: review repairs (1)",
+                                     "a change made meanwhile"]
+    assert len(files) == 2 and FOO_RECORD in files and files_of(rh, new) == [f for f in files if f != FOO_RECORD]
     assert said == [lane_prreview.RECORD_UNCHECKED.format(pr=905)]
 
 
@@ -1389,13 +1514,142 @@ def test_a_carry_keeps_the_repairs_last_commit_where_the_record_had_not_been_wri
     new, files, said = pushed(rh)
     assert calls == [None, [{"key": "Foo.1", "from_fp": "a" * 12, "to_fp": "c" * 12, "kind": "editorial", "note": ""}]]
     assert labels.count("repair-kinds") == 1 and files == [FOO_RECORD]
-    subjects = sh(rh.content, "log", "--format=%s", f"{head}..{new}").splitlines()
-    assert subjects == [lane_prreview.RECORD_MESSAGE, "Foo: review repairs (2)", "Foo: review repairs (1)",
-                        "a change made meanwhile"]
+    assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE, "Foo: review repairs (2)", "Foo: review repairs (1)",
+                                     "a change made meanwhile"]
     assert sh(rh.content, "show", f"{new}:TauCetiRoadmap/Foo/README.md") == "# Foo\n\nFor every odd prime p.\nMore."
     record = tomllib.loads(sh(rh.content, "show", f"{new}:{FOO_RECORD}"))
     assert [e["key"] for e in record["section"]] == ["Clocks.1.1", "Foo.1"]
     assert len(said) == 1 and said[0].startswith(f"The pull request's fingerprint record follows this repair (`{FOO_RECORD}`)")
+
+
+FOO_OLD = {**FOO, "to": "b" * 12}       # the change of Foo.1 at the head reviewed, where FOO is that of the repair
+FOO_TWO = {**change("Foo.2", 5), "from": "d" * 12, "to": "e" * 12}
+BAR = ("TauCetiRoadmap/Bar/README.md", "# Bar\n\nChanged meanwhile.\n")
+
+
+def recorded_repair(hub, fake, monkeypatch, tmp_path, record, units, after, steps, move, limited=False):  # noqa: F811
+    """A review of Foo ready to be delivered at a head whose record is `record` and whose changes are `units`, all
+    editorial there. The repair makes the commits `steps` (then the check finds `after`), and meanwhile the branch
+    gains `move` (a path and its text). As `whole_repair` returns it."""
+    with_the_check(hub, tmp_path)
+    work = tmp_path / "author-record"
+    sh(tmp_path, "clone", "-q", "-b", ROADMAP_BRANCH, str(hub.content), str(work))
+    write(work, FOO_RECORD, record)
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "the record")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    fake(units)
+    labels = []
+    whole_agent(monkeypatch, fake, after, labels, steps, limited)
+    moving(monkeypatch, tmp_path, rh, *move)
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    ws = reviewed(lane, job, ctx, head)
+    assert kept_states(ws) == ["editorial"] * len(units)
+    return rh, head, job, ctx, lane, ws, labels
+
+
+def checked(rh, tmp_path):
+    """The check's reading of the merge of the head pushed."""
+    main, new = sh(rh.content, "rev-parse", "refs/heads/main"), rh.head(905)
+    with fprecords.MergedTree(rh.content, "main", head=new, base=main, work=tmp_path / "pushed") as tree:
+        return fprecords.inspect(tree)
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["entry-left-out", "set-as-sections"])
+def test_a_record_that_was_left_is_said_to_be_unchecked_once_the_repair_is_carried(
+        hub, fake, monkeypatch, tmp_path, case):  # noqa: F811
+    """The kinds run met a usage limit, and another folder's repair wrote the record again meanwhile, without an entry
+    that classified nothing or with the set's entry as one entry a unit. The reply speaks of the head pushed, and
+    both commits of the repair are there."""
+    if case == "entry-left-out":
+        units, after, written = [FOO_OLD], [FOO], entry(FOO_OLD, "editorial")
+        record = written + entry({**change("Foo.9", 9), "from": "1" * 12, "to": "2" * 12}, "editorial")
+    else:
+        units, after = [FOO_OLD, FOO_TWO], [FOO, FOO_TWO]
+        record = roadmap_entry("Foo", "editorial", 2, digest_of(units), "wording")
+        written = entry(FOO_OLD, "editorial", "wording") + entry(FOO_TWO, "editorial", "wording")
+    rh, head, job, ctx, lane, ws, labels = recorded_repair(
+        hub, fake, monkeypatch, tmp_path, record, units, after, readme_steps(2), (FOO_RECORD, written), limited=True)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    new, files, said = pushed(rh)
+    assert labels.count("repair-kinds") == 1 and said == [lane_prreview.RECORD_UNCHECKED.format(pr=905)]
+    assert subjects_of(rh, head) == ["Foo: review repairs (2)", "Foo: review repairs (1)", "a change made meanwhile"]
+    assert files == [FOO_RECORD] and sh(rh.content, "show", f"{new}:{FOO_RECORD}") == written.strip()
+
+
+@needs_git
+def test_a_carry_with_nothing_kept_and_nothing_said_keeps_every_commit_and_says_nothing(
+        hub, fake, monkeypatch, tmp_path):  # noqa: F811
+    record = entry(FOO_OLD, "editorial")
+    rh, head, job, ctx, lane, ws, labels = recorded_repair(
+        hub, fake, monkeypatch, tmp_path, record, [FOO_OLD], [FOO_OLD], readme_steps(2), BAR)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    new, _files, said = pushed(rh)
+    assert labels == ["repair"] and said == []
+    assert not (ws.job_dir / lane_prreview.REPAIR_GIVEN).exists()
+    assert subjects_of(rh, head) == ["Foo: review repairs (2)", "Foo: review repairs (1)", "a change made meanwhile"]
+    assert sh(rh.content, "show", f"{new}:{FOO_README}") == "# Foo\n\nFor every odd prime p.\nMore."
+
+
+@needs_git
+def test_a_carry_keeps_a_commit_of_the_repair_that_looks_like_the_records(hub, fake, monkeypatch, tmp_path):  # noqa: F811
+    """The repair brings the record up to date itself, in a commit named as the worker names its own."""
+    record = entry(FOO, "strengthened", "the hypothesis on p is added")
+    steps = [*readme_steps(), (lane_prreview.RECORD_MESSAGE, {FOO_RECORD: record})]
+    rh, head, job, ctx, lane, ws, labels = recorded_repair(
+        hub, fake, monkeypatch, tmp_path, entry(FOO_OLD, "editorial"), [FOO_OLD], [FOO], steps, BAR)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    new, files, said = pushed(rh)
+    assert labels == ["repair"] and said == []          # the step had nothing to do, and nothing to say
+    assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE, "Foo: review repairs (1)", "a change made meanwhile"]
+    assert files == [FOO_RECORD] and sh(rh.content, "show", f"{new}:{FOO_RECORD}") == record.strip()
+    assert checked(rh, tmp_path).ok
+
+
+@needs_git
+def test_a_unit_put_back_leaves_no_entry_on_a_head_that_wrote_the_sets_entry_a_unit_at_a_time(
+        hub, fake, monkeypatch, tmp_path):  # noqa: F811
+    """Foo.1 and Foo.2 have their kind from the roadmap's entry, and the repair puts Foo.1 back as the base has it.
+    Another folder's repair wrote the set's entry as one entry a unit meanwhile: on that head the entry of Foo.1
+    classifies nothing, and is left out as the set's entry was on the head before."""
+    units = [FOO_OLD, FOO_TWO]
+    written = [entry(c, "editorial", "wording") for c in units]
+    rh, head, job, ctx, lane, ws, labels = recorded_repair(
+        hub, fake, monkeypatch, tmp_path, roadmap_entry("Foo", "editorial", 2, digest_of(units), "wording"), units,
+        [FOO_TWO], readme_steps(), (FOO_RECORD, "".join(written)))
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    new, files, said = pushed(rh)
+    assert labels == ["repair"] and files == [FOO_RECORD]
+    assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE, "Foo: review repairs (1)", "a change made meanwhile"]
+    assert tomllib.loads(sh(rh.content, "show", f"{new}:{FOO_RECORD}")) == tomllib.loads(written[1])
+    assert said == [f"The pull request's fingerprint record follows this repair (`{FOO_RECORD}`): 1 earlier entry of the "
+                    "record is left out, replaced or classifying nothing."]
+    assert checked(rh, tmp_path).ok
+
+
+@needs_git
+def test_a_kept_file_that_takes_the_repairs_only_commit_for_the_records_drops_nothing(
+        hub, fake, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job, ctx, lane, ws, _labels = whole_repair(hub, fake, monkeypatch, tmp_path)
+    calls = []
+
+    def follow_record(self, job_, ctx_, ws_, since, given=None):
+        calls.append(given)
+        tip = sh(ws_.workdir, "rev-parse", "HEAD")
+        assert sh(ws_.workdir, "rev-parse", "HEAD~1") == since
+        (ws_.job_dir / lane_prreview.REPAIR_GIVEN).write_text(json.dumps({"given": [], "tips": {tip: True}}))
+    monkeypatch.setattr(lane_prreview.PRReviewLane, "follow_record", follow_record)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    assert calls == [None] and subjects_of(rh, head) == ["Foo: review repairs (1)", "a change made meanwhile"]
+    assert pushed(rh)[2] == []
 
 
 def test_the_setting_is_on_by_default_and_takes_a_boolean():
