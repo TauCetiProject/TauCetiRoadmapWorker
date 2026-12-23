@@ -1931,9 +1931,8 @@ class PRReviewLane(Lane):
         that reads the pull request's text or an answer given at its head (`intake.folder_round`), when
         something outside the active directory changed between the two heads, the pull request's own
         fingerprint-change record apart (`intake.outside_unchanged`), and when GitHub does not give the
-        trees, or the pull request's base branch or merge base. The folder's trees are compared by id only: a folder
-        whose README changed in its section tags alone has moved here, since `carry` needs the files the
-        review read."""
+        trees. The folder's trees are compared by id only: a folder whose README changed in its section
+        tags alone has moved here, since `carry` needs the files the review read."""
         from ..intake import folder_round, outside_unchanged, review_pr  # here: the intake imports the lanes
         if not ctx.cfg.prreview.carry_unchanged_folders or not live or not folder_round(job):
             return False
@@ -1944,7 +1943,8 @@ class PRReviewLane(Lane):
         if not here or here != there:
             return False
         # ... and nothing outside the active directory moved (a merge of the base branch) but the pull
-        # request's own record: `carry` would refuse the repair of such a round.
+        # request's own record, in commits on top of `recorded`: `carry` would refuse the repair of any
+        # other such round.
         pair = (recorded, live)
         return outside_unchanged(ctx, repo, {pair}, batch, {pair: review_pr(job)}).get(pair, False)
 

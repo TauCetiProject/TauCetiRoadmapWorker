@@ -2848,17 +2848,20 @@ FORK = "d" * 40
 class RecordGH(ContentGH):
     """GitHub for a pull request that carries a record file of its own: `held`: a commit or a branch -> what
     differs there from the files every one of them has (path -> text, or (text, mode); None: not there), of
-    which every folder's entries, ids and modes follow. The merge base of H2 and of H3 with a branch is FORK.
-    `unread`: the reads that fail: a (commit, folder) of `prbatch.tree_entries`, "pulls", "merge base", or
-    "modes" (`prbatch.folder_entries`). `asked` counts the requests by kind."""
+    which every folder's entries, ids and modes follow. The merge base of H2 and of H3 with a branch is FORK,
+    or what `forks` gives for that branch. The comparison of two commits (`intake.plain_move`) says that the
+    second contains the first and lists no file; `moved` is put over that answer.
+    `unread`: the reads that fail: a (commit, folder) of `prbatch.tree_entries`, "pulls", "merge base", "heads"
+    (that comparison), or "modes" (`prbatch.folder_entries`). `asked` counts the requests by kind."""
 
     COMMON = {"TauCetiRoadmap/Foo/README.md": "Foo", "TauCetiRoadmap/Bar/README.md": "Bar", "lakefile.toml": "lakefile",
               "goals/README.md": "goals", "goals/fingerprint-changes/README.md": "records", LANDED_RECORD: "landed"}
 
-    def __init__(self, held, base="main", unread=(), head=H2):
+    def __init__(self, held, base="main", unread=(), head=H2, forks=None, moved=None):
         super().__init__([two_folder_pr(head)], pulls={1164: {"number": 1164, "state": "open", "head": {"sha": head},
                                                             "base": {"ref": base}}})
         self.held, self.unread, self.asked = held, set(unread), {}
+        self.forks, self.moved = dict(forks or {}), dict(moved or {})
 
     def folder(self, rev, folder):
         """{name: (id, mode)} of the folder at `rev`, None when it is not there."""
@@ -2887,12 +2890,17 @@ class RecordGH(ContentGH):
         return {"repository": nodes}
 
     def api(self, path, paginate=False):
-        kind = ("pulls" if re.search(r"/pulls/\d+$", path) else
-                "merge base" if re.search(rf"/compare/[a-z]+\.\.\.({H2}|{H3})$", path) else "")
+        heads = re.search(r"/compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$", path)
+        branch = re.search(rf"/compare/([a-z]+)\.\.\.({H2}|{H3})$", path)
+        kind = "pulls" if re.search(r"/pulls/\d+$", path) else "heads" if heads else "merge base" if branch else ""
         self.asked[kind] = self.asked.get(kind, 0) + 1
         if kind in self.unread:
             raise GHError(f"GET {path}: 502")
-        return {"merge_base_commit": {"sha": FORK}} if kind == "merge base" else super().api(path, paginate)
+        if heads:
+            return {"merge_base_commit": {"sha": heads[1]}, "files": [], **self.moved}
+        if branch:
+            return {"merge_base_commit": {"sha": self.forks.get(branch[1], FORK)}}
+        return super().api(path, paginate)
 
 
 def outside(gh, number=1164, project="main"):
@@ -2915,8 +2923,9 @@ def outside(gh, number=1164, project="main"):
 def test_a_move_that_changes_the_own_record_alone_changes_nothing_outside(held):
     gh = RecordGH(held)
     assert outside(gh) is True
-    # The root trees, a level each for goals/ and the records, the evidence and the modes; one read of the base.
-    assert gh.asked == {"entries": 3, "modes": 2, "pulls": 1, "merge base": 1}
+    # The root trees, a level each for goals/ and the records, the evidence and the modes; one read of the base,
+    # one of its merge base, one of the move.
+    assert gh.asked == {"entries": 3, "modes": 2, "pulls": 1, "merge base": 1, "heads": 1}
 
 
 @pytest.mark.parametrize("held", [
@@ -2962,15 +2971,136 @@ def test_a_move_of_the_own_record_without_the_evidence_is_never_unchanged():
     ctx = SimpleNamespace(cfg=example_config(), gh=gh)
     assert intake.outside_unchanged(ctx, REPO, {(H1, H2)}, 5) == {(H1, H2): False}
     assert gh.asked == {"entries": 1}
-    # A read that failed: nothing is known, and the round is left as it is; the lane does not take it.
+    # A tree GitHub did not give: nothing is known, and the round is left as it is; the lane does not take it.
     job = review_job(41, 1, 1164, H1, "available", folder="Foo")
-    for unread in ((H1, ""), (H2, "goals"), (H1, "goals/fingerprint-changes"), "pulls", "merge base"):
+    for unread in ((H1, ""), (H2, "goals"), (H1, "goals/fingerprint-changes")):
         ctx = SimpleNamespace(cfg=example_config(), gh=RecordGH(held, unread=[unread]))
         assert outside(ctx.gh) is None
         assert intake.unmoved_rounds(ctx, REPO, [(job, H2)], 5) == (set(), {job.id})
         assert lane_for(job).folder_unmoved(job, ctx, H1, H2) is False
-    # The record not shown to be the own one, for whatever reason: a change.
-    assert outside(RecordGH(held, unread=["modes"])) is False
+    # The record not shown to be the own one, or the move not shown to be commits on top, for whatever reason:
+    # a change. Each of these reads can fail at every run, and a round left as it is then is one nobody can
+    # close or take.
+    for unread in ("pulls", "merge base", "heads", "modes"):
+        ctx = SimpleNamespace(cfg=example_config(), gh=RecordGH(held, unread=[unread]))
+        assert outside(ctx.gh) is False
+        assert intake.unmoved_rounds(ctx, REPO, [(job, H2)], 5) == (set(), set())
+        assert lane_for(job).folder_unmoved(job, ctx, H1, H2) is False
+
+
+PARENT_FORK = "e" * 40
+BARE = {"goals/fingerprint-changes/README.md": None, LANDED_RECORD: None}     # no file of the records folder
+
+
+def test_the_merge_base_asked_for_is_the_one_with_the_branch_the_pull_request_merges_into():
+    held = {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}, PARENT_FORK: {OWN_RECORD: "zero"}}
+    assert outside(RecordGH(held, base="parent", forks={"parent": PARENT_FORK})) is False
+    assert outside(RecordGH(held, base="parent", forks={"main": PARENT_FORK})) is True
+
+
+@pytest.mark.parametrize("moved, plain", [
+    ({"files": [{"filename": OWN_RECORD, "status": "modified"}]}, True),
+    ({"files": [{"filename": OWN_RECORD, "status": "added"}, {"filename": "TauCetiRoadmap/Bar/README.md"}]}, True),
+    ({"merge_base_commit": {"sha": FORK}}, False),                    # a rewritten branch: H2 does not contain H1
+    ({"merge_base_commit": None}, False),
+    ({"files": [{"filename": OWN_RECORD, "status": "renamed",          # moved in from a roadmap folder
+                 "previous_filename": "TauCetiRoadmap/Bar/Foo-0a1b2c3d.toml"}]}, False),
+    ({"files": [{"filename": "TauCetiRoadmap/Bar/Foo-0a1b2c3d.toml", "status": "renamed",      # ... or out to one
+                 "previous_filename": OWN_RECORD}]}, False),
+    ({"files": [{"filename": OWN_RECORD, "status": "copied"}]}, False),
+    ({"files": [{"filename": OWN_RECORD, "status": "added", "previous_filename": "TauCetiRoadmap/Bar/x.toml"}]}, False),
+    ({"files": [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES)]}, False),
+    ({"files": [{"filename": f"TauCetiRoadmap/Bar/{i}.md"} for i in range(intake.COMPARE_FILES - 1)]}, True),
+    ({"merge_base_commit": H1}, False), ({"files": "none"}, False), ({"files": ["a path"]}, False),      # no such answer
+])
+def test_a_move_of_the_own_record_is_one_a_repair_is_carried_over(moved, plain):
+    """The two trees show the own record alone to differ; the round is kept only across commits put on top of
+    the head it names, in which GitHub lists no file as renamed or copied: `carry` refuses any other move."""
+    held = {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}}
+    gh = RecordGH(held, moved=moved)
+    assert outside(gh) is plain
+    assert gh.asked == {"entries": 3, "modes": 2 if plain else 1, "pulls": 1, "merge base": 1, "heads": 1}
+    job = review_job(41, 1, 1164, H1, "available", folder="Foo")
+    ctx = SimpleNamespace(cfg=example_config(), gh=RecordGH(held, moved=moved))
+    assert intake.unmoved_rounds(ctx, REPO, [(job, H2)], 5) == ({job.id} if plain else set(), set())
+    assert lane_for(job).folder_unmoved(job, ctx, H1, H2) is plain
+    if not plain:
+        _out, fake = sync(RecordGH(held, moved=moved), [job])
+        assert fake.states == [("PRREVIEW-Foo~1", "done")] and ("PRREVIEW-Foo~2", "Foo") in created(fake)
+    else:
+        _out, fake = sync(RecordGH(held, moved=moved), [job])
+        assert fake.states == [] and ("PRREVIEW-Foo~2", "Foo") not in created(fake)
+
+
+def test_an_answer_that_is_no_comparison_is_no_plain_move():
+    class Odd:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def api(self, path, paginate=False):
+            return self.answer
+    for answer in (None, [], "", {"files": []}, {"merge_base_commit": {"sha": H2}, "files": []}):
+        assert intake.plain_move(SimpleNamespace(gh=Odd(answer)), REPO, H1, H2) is False
+    assert intake.plain_move(SimpleNamespace(gh=Odd({"merge_base_commit": {"sha": H1}})), REPO, H1, H2) is True
+
+
+def test_a_file_where_a_folder_of_the_records_is_changes_something_outside():
+    """Nothing else differs: the folder holds the own record alone at the other commit."""
+    for there, here in ((H1, H2), (H2, H1)):
+        held = {there: {**BARE, "goals/fingerprint-changes": "a file"}, here: {**BARE, OWN_RECORD: "one"}}
+        assert outside(RecordGH(held)) is False
+    held = {H1: {**BARE, "goals/README.md": None, "goals": "a file"}, H2: {**BARE, "goals/README.md": None, OWN_RECORD: "one"}}
+    assert outside(RecordGH(held)) is False
+
+
+class SecondModes(RecordGH):
+    """The second query of `prbatch.folder_entries`, the modes compared last (the first is the evidence),
+    fails, or with `empty` lists every folder with no entry."""
+
+    def __init__(self, held, empty=False):
+        super().__init__(held)
+        self.empty, self.m = empty, 0
+
+    def graphql(self, query, **variables):
+        if re.search(r"\bm0: object\(", query):
+            self.m += 1
+            if self.m == 2 and not self.empty:
+                raise GHError("graphql: 502")
+            if self.m == 2:
+                return {"repository": {alias: {"entries": []} for alias in re.findall(r"\b(m\d+): object\(", query)}}
+        return super().graphql(query, **variables)
+
+
+def test_the_modes_compared_last_are_evidence_only_when_given_for_the_entries_read():
+    for held in ({H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two"}},
+                 {H1: {OWN_RECORD: "one"}, H2: {OWN_RECORD: "two", "lakefile.toml": ("lakefile", 0o100755)}}):
+        # Not given: nothing is known for this run (both commits are in the branch, so the read is there again).
+        gh = SecondModes(held)
+        assert outside(gh) is None and gh.m == 2
+        # Given, but not for the entries the folders were read to have: no evidence, a change.
+        gh = SecondModes(held, empty=True)
+        assert outside(gh) is False and gh.m == 2
+
+
+class TwoPulls(RecordGH):
+    """Two pull requests: #1164 into main (H1 -> H2), #1165 into `parent` (H1 -> H3)."""
+
+    def __init__(self, held):
+        super().__init__(held)
+        self.pulls[1165] = {"number": 1165, "state": "open", "head": {"sha": H3}, "base": {"ref": "parent"}}
+
+
+def test_each_pull_request_of_one_call_is_held_to_its_own_bases():
+    theirs = "goals/fingerprint-changes/Parent-0a1b2c3d.toml"
+    pairs = {(H1, H2): 1164, (H1, H3): 1165}
+    # `parent` has the record #1165's move adds; main lacks the one #1164's adds.
+    ctx = SimpleNamespace(cfg=example_config(), gh=TwoPulls({H2: {OWN_RECORD: "one"}, H3: {theirs: "one"},
+                                                              "parent": {theirs: "one"}}))
+    assert intake.outside_unchanged(ctx, REPO, set(pairs), 5, pairs) == {(H1, H2): True, (H1, H3): False}
+    # The other way round: #1164 adds the one `parent` has and main lacks, #1165 one that both lack.
+    ctx = SimpleNamespace(cfg=example_config(), gh=TwoPulls({H2: {theirs: "one"}, H3: {OWN_RECORD: "one"},
+                                                              "parent": {theirs: "one"}}))
+    assert intake.outside_unchanged(ctx, REPO, set(pairs), 5, pairs) == {(H1, H2): True, (H1, H3): True}
 
 
 def test_a_move_told_from_the_root_trees_asks_nothing_more():
@@ -2992,7 +3122,7 @@ def test_a_waiting_round_is_kept_across_a_move_of_the_own_record_alone():
     gh = RecordGH(held)
     ctx = SimpleNamespace(cfg=example_config(), gh=gh)
     assert intake.unmoved_rounds(ctx, REPO, [(j, H2) for j in queued()], 5) == (ids, set())
-    assert gh.asked == {"ids": 1, "entries": 3, "modes": 2, "pulls": 1, "merge base": 1}      # for both at once
+    assert gh.asked == {"ids": 1, "entries": 3, "modes": 2, "pulls": 1, "merge base": 1, "heads": 1}     # for both at once
     assert all(lane_for(job).folder_unmoved(job, ctx, H1, H2) for job in queued())
     _out, fake = sync(RecordGH(held), queued())
     assert fake.states == [] and fake.created == []
@@ -3016,7 +3146,7 @@ def test_the_moves_of_several_heads_are_told_in_one_read_a_level():
     ctx = SimpleNamespace(cfg=example_config(), gh=gh)
     pairs = {(H1, H2): 1164, (H1, H3): 1164}
     assert intake.outside_unchanged(ctx, REPO, set(pairs), 5, pairs) == {(H1, H2): True, (H1, H3): False}
-    assert gh.asked == {"entries": 3, "modes": 2, "pulls": 1, "merge base": 2}
+    assert gh.asked == {"entries": 3, "modes": 2, "pulls": 1, "merge base": 2, "heads": 1}
     jobs = [review_job(41, 1, 1164, H1, "available"), review_job(42, 1, 1165, H1, "available", name="Bar")]
     assert intake.unmoved_rounds(ctx, REPO, [(j, H2) for j in jobs], 5) == (set(), set())
 

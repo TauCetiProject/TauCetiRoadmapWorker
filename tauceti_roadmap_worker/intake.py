@@ -3525,14 +3525,17 @@ def outside_unchanged(ctx, repo: str, pairs, batch: int, numbers: dict | None = 
     the same at both (the entries of the two root trees agree, the active directory's own entry apart), the
     pull request's own fingerprint-change record left out of the comparison. `numbers`: pair -> the pull
     request whose head moved from the one commit to the other. Two root trees that differ outside the active
-    directory only in the folder the records are under are compared further down (`only_own_records`); without
-    a number, or with no project branch in the configuration, no file can be shown to be the pull request's
-    own, and such a pair has changed. Any other pair is told from the root trees alone.
-    A pair GitHub did not give a tree for, or whose pull request's base branch or merge base it did not give,
-    is left out: nothing is known about it. A merge of the base branch changes files outside the active
-    directory, and a repair is never carried over such a move, while it is over one that changes the own
-    record (`PRReviewLane.carry`), so a round is kept across the second and not across the first
-    (`unmoved_rounds`)."""
+    directory only in the first component of the records' path (`goals`) are compared further down
+    (`only_own_records`); without a number, or with no project branch in the configuration, no file can be
+    shown to be the pull request's own, and such a pair has changed. Any other pair is told from the root
+    trees alone.
+    A pair GitHub did not give a tree for is left out: nothing is known about it. A merge of the base branch
+    changes files outside the active directory, and a repair is never carried over such a move, while it is
+    over commits put on top of the head that change the own record (`PRReviewLane.carry`), so a round is kept
+    across the second and not across the first (`unmoved_rounds`). The two commits do not show what each
+    commit between them did: where one of those renamed the record, or changed a file outside that a later
+    one put back, the round is kept and the lane makes no repair for it (`PRReviewLane.refuse_moved` reads
+    the commits one by one); the next round reviews the head the branch is at."""
     from . import fprecords         # here: fprecords imports relayout, which imports this module
     pairs = {(str(old), str(new)) for old, new in pairs}
     if not pairs:
@@ -3567,23 +3570,30 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
     and `RECORDS` itself in names a record may have (`fprecords.record_path`), each a regular file at every one
     of the two commits that has it, that the branch the pull request merges into, the merge base of `new` with
     it and the project branch are all shown to lack (`regular_records`, as `folder_change_lines` asks it); not
-    when a record is gone under one name and another has come, which may be a rename. A
-    folder missing at one commit is an empty one there. The ids say nothing of a file whose mode alone changed,
-    so the modes of the other entries are compared last (`prbatch.folder_entries`).
-    A pair is left out, as nothing is known about it, when GitHub did not give one of its folders, the pull
-    request's base branch or the merge base. A record file not shown to be the own one makes the pair a changed
-    one, a failed read of the evidence included: `regular_records` does not tell it from a base that has no
-    such folder, which would stay unknown at every run."""
+    when a record is gone under one name and another has come, which may be a rename, and not when the record's
+    mode alone changed (no name differs then). A folder missing at one commit is an empty one there. The move
+    itself must be one a repair is carried over (`plain_move`): commits on top of `old`, none of whose files
+    GitHub lists as renamed or copied. The ids say nothing of a file whose mode alone changed, so the modes of
+    the other entries are compared last (`prbatch.folder_entries`), and a listing that does not name the
+    entries read before is no evidence.
+    A pair is left out, as nothing is known about it, when GitHub did not give one of its folders. Whatever
+    else is not shown makes the pair a changed one, a failed read included: the pull request's base branch or
+    the merge base not given, the record not shown to be the own one (`regular_records` does not tell a failed
+    read from a base that has no such folder), the comparison of the two commits not read. Each of these can
+    fail at every run (a head that shares no history with the base branch), and a pair left out is a round
+    nobody can close or take."""
     from . import fprecords         # here: fprecords imports relayout, which imports this module
     parts = fprecords.RECORDS.split("/")
     out: dict[tuple[str, str], bool] = {}
     left = {pair: (a, b) for pair, (_number, a, b) in pairs.items()}
     folders = {(sha, "") for pair in left for sha in pair}       # those the commits have, for their modes
+    names = {(sha, ""): set(side) for pair, sides in left.items() for sha, side in zip(pair, sides)}
     for depth, name in enumerate(parts, 1):
         folder, parents, left = "/".join(parts[:depth]), left, {}
         wanted = {(sha, folder) for pair, sides in parents.items() for sha, side in zip(pair, sides) if name in side}
         found = prbatch.tree_entries(ctx.gh, repo, sorted(wanted), batch)
         folders |= wanted
+        names.update({at: set(entries) for at, entries in found.items() if entries is not None})
         for pair, sides in parents.items():
             if any((sha, folder) in wanted and (sha, folder) not in found for sha in pair):
                 continue
@@ -3608,6 +3618,8 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
             records.setdefault(bases, {})[pair] = {
                 (sha, f"{fprecords.RECORDS}/{leaf}") for leaf in differing_names(*sides)
                 for sha, side in zip(pair, sides) if leaf in side}
+        else:
+            out[pair] = False
     own = {}
     for bases, files in records.items():
         regular = regular_records(ctx, repo, sorted(set().union(*files.values())), batch, bases=bases)
@@ -3616,15 +3628,44 @@ def only_own_records(ctx, repo: str, pairs: dict, batch: int, top: str) -> dict[
                 own[pair] = {path for _sha, path in mine}
             else:
                 out[pair] = False
+    for pair in sorted(own):
+        if not plain_move(ctx, repo, *pair):
+            out[pair] = False
+            del own[pair]
     modes = prbatch.folder_entries(ctx.gh, repo, {(sha, f) for sha, f in folders if any(sha in p for p in own)}, batch)
     for pair, mine in own.items():
-        if any(sha in pair and (sha, folder) not in modes for sha, folder in folders):
+        mine_at = [at for at in folders if at[0] in pair]
+        if any(at not in modes for at in mine_at):
+            continue
+        if any(set(modes[at]) != names.get(at) for at in mine_at):
+            out[pair] = False
             continue
         apart = {top, *("/".join(parts[:depth]) for depth in range(1, len(parts) + 1)), *mine}
         a, b = ({path: mode for (at, folder), entries in modes.items() if at == sha for leaf, mode in entries.items()
                  if (path := f"{folder}/{leaf}".lstrip("/")) not in apart} for sha in pair)
         out[pair] = a == b
     return out
+
+
+def plain_move(ctx, repo: str, old: str, new: str) -> bool:
+    """Whether GitHub shows the move from `old` to `new` to be one a repair is carried over when it changes
+    the own record (`PRReviewLane.carry`): `new` contains `old` (their merge base is `old`: commits were put on
+    top, the branch was not rewritten), and the comparison lists every changed file (fewer than it lists at
+    most), none of them renamed or copied: a record file moved in from another place, or out to one, is not
+    the own record (`fprecords.own_records_in`), and the two trees alone show one record name come or gone.
+    One REST request (`compare/<old>...<new>`). False when it cannot be read: nothing shows the move to be
+    such a one, and a comparison GitHub never gives would stay unknown at every run."""
+    try:
+        compared = ctx.gh.api(f"repos/{repo}/compare/{old}...{new}")
+    except GHError:
+        return False
+    if not isinstance(compared, dict):
+        return False
+    base, files = compared.get("merge_base_commit"), compared.get("files") or []
+    return (isinstance(base, dict) and base.get("sha") == old and isinstance(files, list)
+            and len(files) < COMPARE_FILES
+            and all(isinstance(f, dict) and not f.get("previous_filename")
+                    and f.get("status") not in ("renamed", "copied") for f in files))
 
 
 def folder_round(job: Job) -> bool:
@@ -3646,12 +3687,12 @@ def unmoved_rounds(ctx, repo: str, moved: list[tuple[Job, str]], batch: int) -> 
     holds those files, `unchanged_folders`). 2026-11-24: a pull request of 92 roadmap folders had every
     queued round closed and filed again at each repair of one folder, and no worker could take a round
     in between. A round is kept only when nothing outside the active directory changed between the two
-    heads either, the pull request's own fingerprint-change record apart (`outside_unchanged`, given the
-    number each job names): across a merge of the base branch the review's repair could not be carried
-    onto the branch (`PRReviewLane.carry`), so such a round is closed and filed again at the new head
-    (2026-11-24: rounds kept across a merge of main reviewed, repaired, and could not push). A round
-    GitHub gave no tree for, or whose pull request's base branch or merge base it did not give, is left as
-    it is for this run: nothing is known. The folders are compared by tree id only: across a change of
+    heads either, the pull request's own fingerprint-change record apart, changed by commits put on top
+    of the head the job names (`outside_unchanged`, given the number each job names): across a merge of
+    the base branch the review's repair could not be carried onto the branch (`PRReviewLane.carry`), so
+    such a round is closed and filed again at the new head (2026-11-24: rounds kept across a merge of
+    main reviewed, repaired, and could not push). A round GitHub gave no tree for is left as it is for
+    this run: nothing is known. The folders are compared by tree id only: across a change of
     section tags alone the round is closed and filed again, since its repair is carried onto the branch
     only when the folder holds the files it read."""
     if not moved:

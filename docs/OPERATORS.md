@@ -2485,7 +2485,11 @@ whose folder's files did change is closed as superseded and filed at the new hea
 with the switch off. So is a round filed before a change outside the active directory, such as a merge
 of the base branch: the repair of a review is never carried over such a move, so the round is filed
 again at the head that has it. The pull request's own fingerprint-change record is no such change here
-either: a push that only adds, edits or removes it leaves the waiting rounds on the board. Rounds
+either: commits pushed on top of the head that add, edit or remove it, and change nothing else outside
+the active directory, leave the waiting rounds on the board. That holds only for a record shown to be
+the pull request's own, as for a carried repair (a regular file under its own name that the base
+branch, the merge base and the project branch lack); a record renamed or moved in from another place,
+a rewritten branch, or evidence GitHub does not give, closes the rounds and files them again. Rounds
 that read the pull request's text or an answer given at their head (`text_check`, `operator_check`,
 `text_rereview`, `dispute_rereview`) belong to that head and are always closed when it moves.
 Without this, a pull request of many roadmap folders has all its waiting rounds closed and filed again
