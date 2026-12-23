@@ -2870,14 +2870,15 @@ def speaks_of_gap(text: str, roadmaps: Collection[str] | None = None) -> bool:
 
 
 def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: Collection[str] | None = None,
-                        own: str = "") -> list[str]:
+                        own: str = "", design: bool = False) -> list[str]:
     """Under the "add" mode, the findings about a supplier gap that a repair report leaves to another
     roadmap: marked `not actionable in this package`, or `outside this folder` (a repair of a pull-request
     review). A gap is repaired by the supplier addition (or by stating it here), so that answer is refused
     when the finding itself speaks of a gap and names a roadmap on main other than `own` (`roadmaps`; any
     roadmap when None). The finding is read in the review (its title and text) when the section names one
     of its findings; a section of a repair that numbers the points it answers itself (`H01`) is read as
-    the finding it restates."""
+    the finding it restates. `design`: the repair is of a design, which writes no unit, so the refusal
+    names what a design can do: correct the plan's entry, or dispute the finding."""
     from . import prreviews, replies
     found = prreviews.review_findings(reviews)
     leaf = own.rsplit("/", 1)[-1]
@@ -2897,6 +2898,12 @@ def gap_left_unanswered(reviews: list[tuple[str, str]], report: str, roadmaps: C
         if not speaks_of_gap(text, others):
             continue
         if others is not None and not any(re.search(rf"(?<![\w/]){re.escape(r)}\b", text) for r in others):
+            continue
+        if design:
+            out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: a design plans the "
+                       "statement, so correct its `gaps` entry in the plan and the README's entry for it under the "
+                       "supplier contracts, or, when the entry is right, answer the finding `disputed` (the "
+                       "package writes the unit, not the design)")
             continue
         out.append(f"report: {fid} is about a supplier gap and is left to another roadmap: write the statement as a "
                    "supplier addition (a new section at the end of a layer of the supplier, cited from here) or state "

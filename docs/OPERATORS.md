@@ -1096,8 +1096,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `Suggested.lean` the additions change. The package stage (the package, its fixes, a red-team fix on
   its board pull request) may write those files. The design keeps its plan schema: its `gaps` entries
   are planned additions, each general, belonging to its supplier, its `section` naming the layer it
-  goes in. The review of a design reads them as such: that a planned unit is not written, or that
-  its section is not in the supplier yet, is no finding at that stage, while an entry that is not
+  goes in. The review of a design is told to read them as such: that a planned unit is not written,
+  and so is not in the supplier yet, is no finding at that stage, while an entry that is not
   general, belongs elsewhere or is already stated is one.
 - **The port** applies the units to the supplier folders of its worktree before its agent runs, and
   commits them. When main has since taken an id, the unit takes the next free one, and after the
@@ -1109,7 +1109,8 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   `layer` or `group` in `additions.json`, or the unit under `additions/`) and makes the job available
   again.
 - **Fixes and repairs** write the addition (or state the statement in the roadmap) for a finding about
-  a gap. A fix report that marks such a finding `not actionable` is refused when the finding, in the
+  a gap (the repair of a design corrects the plan's entry and writes no unit; its refusal says so). A
+  fix report that marks such a finding `not actionable` is refused when the finding, in the
   review, speaks of a gap (`gap:<slug>`, "supplier gap", "to be provided", `What <Supplier> must
   provide`, or `<Roadmap> must provide` for a roadmap on main) and names a roadmap on main other than
   the roadmap repaired; "the README must provide its scope" speaks of none. What a repair writes in a

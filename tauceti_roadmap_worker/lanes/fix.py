@@ -173,11 +173,16 @@ WORKTREE_ADDITIONS = ("- another roadmap's folder in the worktree: a supplier ad
 
 def unanswered_gaps(lane: Lane, job: Job, ctx: Context, ws: Workspace) -> list[str]:
     """Under `[roadmap] supplier_gaps = "add"`: the findings about a gap that the repair report marks not
-    actionable, when the finding names a roadmap on main other than this one (`additions.gap_left_unanswered`)."""
+    actionable, when the finding names a roadmap on main other than this one (`additions.gap_left_unanswered`).
+    The repair of a design is told what a design can do about it."""
     if not lane.adding(job, ctx, ws) or not ws.report.is_file():
         return []
+    try:
+        design = board.parse_job_id(job.id).subject == "DESIGN"     # a design writes no unit: its refusal says so
+    except board.JobIdError:
+        design = False
     return additions.gap_left_unanswered(lane.review_texts(job, ctx, ws), ws.report.read_text(encoding="utf-8"),
-                                         merged_for(ctx, ws) or None, job.name)
+                                         merged_for(ctx, ws) or None, job.name, design=design)
 
 
 class ArtefactFixLane(Lane):
