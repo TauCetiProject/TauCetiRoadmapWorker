@@ -22,9 +22,9 @@ from .test_fprecords import (  # noqa: F401 (fixture)
     OWN, bulk_kind, change, changes, content, digest_of, entry, fake, git, merged, write,
 )
 from .test_fprecords_classes import roadmap_entry
-from .test_fprecords_outside import step_ws
-from .test_prreview import CORRECTION, pool_ctx, repair_agent, repair_setup, reviewed_with
-from .test_submission_recovery import hub  # noqa: F401 (fixture)
+from .test_fprecords_outside import FOO_RECORD, RECORD_TEXT, plain_repair_agent, step_ws
+from .test_prreview import CORRECTION, moving, pool_ctx, repair_agent, repair_setup, reviewed, reviewed_with
+from .test_submission_recovery import hub, sh  # noqa: F401 (fixture)
 
 README = "TauCetiRoadmap/Alpha/README.md"
 EXAMPLE = HERE / "tauceti-roadmap.toml.example"
@@ -290,7 +290,7 @@ def test_the_repair_runs_the_record_step_before_its_push_and_its_reply_carries_t
     lane = lane_for(job)
     calls = []
 
-    def follow(job_, ctx_, ws_, since):
+    def follow(job_, ctx_, ws_, since, given=None):
         calls.append((since, rh.head(905)))
         (ws_.job_dir / lane_prreview.REPAIR_RECORD).write_text("The pull request's fingerprint record follows (x).\n")
     monkeypatch.setattr(lane, "follow_record", follow)
@@ -299,6 +299,101 @@ def test_the_repair_runs_the_record_step_before_its_push_and_its_reply_carries_t
     assert result.status == "submitted" and rh.head(905) != head, result.detail
     assert calls == [(head, head)]                     # once, after the repair's checks and before anything is pushed
     assert sum("The pull request's fingerprint record follows (x)." in c["body"] for c in rh.comments[905]) == 1
+
+
+# --- a repair that is carried onto a head that moved ---------------------------------------------------------
+#
+# The folders of one pull request are reviewed in parallel, and each repair may write the record. The commit
+# that wrote it is not carried onto a head that moved (it would not apply on a record the move rewrote, and the
+# repair would be thrown away with it): the record is written again there from the kinds kept, with no further run.
+
+def test_kinds_kept_are_used_only_for_exactly_the_changes_asked_about():
+    a, b = ("Alpha.1", "a" * 12, "b" * 12), ("Alpha.2", "c" * 12, "d" * 12)
+    unit = {"key": a[0], "from_fp": a[1], "to_fp": a[2], "kind": "strengthened", "note": "the bound is sharper"}
+    asked, same = [SimpleNamespace(transition=a)], {b: ("editorial", "a locator")}
+    kinds = fprecords.kept_kinds([unit], asked, same)
+    assert kinds.transitions == {a: ("strengthened", "the bound is sharper", 0), b: ("editorial", "a locator", 0)}
+    assert kinds.head == "" and not kinds.roadmaps
+    assert fprecords.kept_kinds([], [], same).transitions == {b: ("editorial", "a locator", 0)}
+    for given in ([], [unit, unit], [{**unit, "to_fp": "e" * 12}], [{**unit, "kind": ""}], [{**unit, "kind": "minor"}],
+                  [{**unit, "note": 3}], [unit, {**unit, "key": "Alpha.3"}], ["Alpha.1"], None, "x"):
+        assert fprecords.kept_kinds(given, asked, same) is None
+    assert fprecords.kept_kinds([unit], [], same) is None
+
+
+@needs_git
+def test_the_record_is_written_again_from_the_kinds_kept_with_no_further_run(tmp_path, fake, monkeypatch):  # noqa: F811
+    cs = changes("Alpha", 1)
+    root, _main, head = content(tmp_path, own={OWN: entry(cs[0], "editorial", "a locator")})
+    fake(cs)
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    new = repaired(root, head)
+    fake([moved(cs[0])])
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "strengthened"})
+    lane.follow_record(job, ctx, ws, head)
+    tip, text = git(root, "rev-parse", "HEAD"), (root / OWN).read_text()
+    given = [{"key": "Alpha.1", "from_fp": cs[0]["from"], "to_fp": "f" * 12, "kind": "strengthened", "note": ""}]
+    assert json.loads((ws.job_dir / lane_prreview.REPAIR_GIVEN).read_text()) == {"commit": tip, "given": given}
+    assert lane_prreview.record_given(ws, tip) == given
+    assert lane_prreview.record_given(ws, new) is None and lane_prreview.record_given(ws, "") is None
+    said = lane_prreview.record_line(ws)
+    # On the head the repair was carried onto (here the repair's own commit again), with the kinds kept.
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("the agent ran again"))
+    git(root, "reset", "-q", "--hard", new)
+    lane.follow_record(job, ctx, ws, head, given)
+    again = git(root, "rev-parse", "HEAD")
+    assert again != new and git(root, "rev-parse", "HEAD~1") == new and git(root, "diff", "--name-only", new, again) == OWN
+    assert (root / OWN).read_text() == text and lane_prreview.record_line(ws) == said
+    assert lane_prreview.record_given(ws, again) == given       # (the same commit as `tip` when made in the same second)
+    # Kinds kept for another change are not used: the record is left, and the reply says why.
+    git(root, "reset", "-q", "--hard", new)
+    lane.follow_record(job, ctx, ws, head, [{**given[0], "to_fp": "e" * 12}])
+    assert git(root, "rev-parse", "HEAD") == new and git(root, "status", "--short") == ""
+    assert not (ws.job_dir / lane_prreview.REPAIR_GIVEN).exists()
+    assert lane_prreview.record_line(ws) == (
+        "This repair changed 1 unit of `TauCetiRoadmap/Alpha/` whose change the pull request's fingerprint record "
+        f"classified, and the record was not brought up to date ({lane_prreview.RECORD_WHY['moved']}): "
+        "`tauceti-roadmap fingerprints --pr 7 --kinds FILE` does it.")
+
+
+@needs_git
+def test_a_carried_repair_leaves_the_records_commit_behind_and_writes_the_record_on_the_moved_head(
+        hub, monkeypatch, tmp_path):  # noqa: F811
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    plain_repair_agent(monkeypatch, [])
+    moving(monkeypatch, tmp_path, rh, FOO_RECORD, RECORD_TEXT)        # another folder's repair wrote the record meanwhile
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    given = [{"key": "Foo.1", "from_fp": "a" * 12, "to_fp": "c" * 12, "kind": "editorial", "note": ""}]
+    calls = []
+
+    def follow(job_, ctx_, ws_, since, kept=None):
+        wt = ws_.workdir
+        found = (wt / FOO_RECORD).read_text() if (wt / FOO_RECORD).exists() else None
+        calls.append((since, kept, sh(wt, "rev-parse", "HEAD"), found))
+        (wt / FOO_RECORD).parent.mkdir(parents=True, exist_ok=True)
+        (wt / FOO_RECORD).write_text((found or "") + f"# written by call {len(calls)}\n")
+        sh(wt, "add", "-A")
+        sh(wt, "commit", "-q", "-m", lane_prreview.RECORD_MESSAGE)
+        (ws_.job_dir / lane_prreview.REPAIR_GIVEN).write_text(
+            json.dumps({"commit": sh(wt, "rev-parse", "HEAD"), "given": given}))
+        (ws_.job_dir / lane_prreview.REPAIR_RECORD).write_text(f"The record follows (call {len(calls)}).\n")
+    monkeypatch.setattr(lane, "follow_record", follow)
+    result = lane.deliver(job, ctx, reviewed(lane, job, ctx, head))
+    assert result.status == "submitted", result.detail
+    new = rh.head(905)
+    repair, onto = sh(rh.content, "rev-parse", f"{new}~1"), sh(rh.content, "rev-parse", f"{new}~2")
+    (since1, kept1, at1, found1), (since2, kept2, at2, found2) = calls
+    # First after the repair's checks, on the head reviewed; then on the moved head, with the kinds kept, on top
+    # of the repair alone: the first record commit was not carried, and the file there is the moved head's.
+    assert (since1, kept1, found1) == (head, None, None) and sh(rh.content, "rev-parse", f"{onto}^") == head
+    assert (since2, kept2, at2, found2) == (onto, given, repair, RECORD_TEXT)
+    assert sh(rh.content, "diff", "--name-only", onto, repair).split() == ["TauCetiRoadmap/Foo/README.md"]
+    assert sh(rh.content, "diff", "--name-only", repair, new).split() == [FOO_RECORD]
+    assert sh(rh.content, "show", f"{new}:{FOO_RECORD}") == (RECORD_TEXT + "# written by call 2").strip()
+    assert f"repaired at {new[:7]} on top of {onto[:7]} and answered the review" in result.detail
+    bodies = [c["body"] for c in rh.comments[905]]
+    assert sum("The record follows (call 2)." in b for b in bodies) == 1 and not any("(call 1)" in b for b in bodies)
 
 
 def test_the_setting_is_on_by_default_and_takes_a_boolean():

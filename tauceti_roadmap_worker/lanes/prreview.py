@@ -163,6 +163,7 @@ OWN_RECORDS = "own-records.md"            # in the scratch folder: the names of 
 FINGERPRINT_RECORD = "fingerprints.json"  # in the job folder: that report, for the head and base it was made at
 REPAIR_KINDS = "repair-kinds.toml"        # in the scratch folder: the units a repair changed, for the agent's kinds (`follow_record`)
 REPAIR_RECORD = "repair-record.txt"       # in the job folder: what the repair's reply says of the fingerprint record
+REPAIR_GIVEN = "repair-kinds.json"        # in the job folder: the record's commit and the kinds the agent gave (`carry`)
 
 
 def report_head(name: str, pr: int, head: str) -> str:
@@ -1028,6 +1029,7 @@ RECORD_WHY = {
     "touched": "the run that was to give the kinds changed the worktree",
     "kinds": "the kinds given could not be used",
     "refused": "the record could not be written from the kinds given",
+    "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
 }
 
 
@@ -1054,6 +1056,17 @@ def record_follows(path: str, folder: str, base: str, given: list[str], carried:
         parts.append(f"{carried} unit{'' if carried == 1 else 's'} that an entry for the roadmap's whole set no longer "
                      f"covered keep{'s its' if carried == 1 else ' their'} kind")
     return f"The pull request's fingerprint record follows this repair ({path_text(path)}): " + "; ".join(parts) + "."
+
+
+def record_given(ws: Workspace, new: str) -> list | None:
+    """The kinds the repair agent gave (`follow_record`, REPAIR_GIVEN) when `new` is the commit that wrote the
+    record from them; None when it is not, or when nothing readable was kept."""
+    try:
+        kept = json.loads((ws.job_dir / REPAIR_GIVEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    given = kept.get("given") if isinstance(kept, dict) else None
+    return given if new and isinstance(given, list) and kept.get("commit") == new else None
 
 
 def record_line(ws: Workspace) -> str:
@@ -2394,7 +2407,7 @@ class PRReviewLane(Lane):
         report, changes = fingerprint_document(number, insp, readme, base_name)
         return {"report": report, "changes": changes, "keep": True, "units": fprecords.units_of(insp, readme, NOTE_LIMIT)}
 
-    def follow_record(self, job: Job, ctx: Context, ws: Workspace, since: str) -> None:
+    def follow_record(self, job: Job, ctx: Context, ws: Workspace, since: str, given: list | None = None) -> None:
         """After a repair that passed its checks, with `[prreview] repair_record` (and `fingerprint_report`): the
         pull request's own fingerprint-change record follows the repair. For a folder on the base branch that
         the repair changed since `since` (the head reviewed, or the merge of the base branch the repair was made
@@ -2405,9 +2418,15 @@ class PRReviewLane(Lane):
         changes the repair left alone (`repair_kinds`, `build`), as a commit of its own that changes that one
         file. The worker chooses no kind. Nothing here fails the repair: a record that cannot follow is left as
         it is, the worktree is back at the repair's commit, and the repair's reply says so in the worker's own
-        words (REPAIR_RECORD, `record_line`)."""
-        cfg, wt, said = ctx.cfg, ws.workdir, ws.job_dir / REPAIR_RECORD
+        words (REPAIR_RECORD, `record_line`).
+
+        The record's commit and the kinds given are kept (REPAIR_GIVEN). A repair that is carried onto a head
+        that moved (`carry`) does not carry that commit, since the move may have rewritten the same file (another
+        folder's repair of the same head): the record is written again there from the kinds kept (`given`), with
+        no further run, and only while they name exactly the changes asked about on that head."""
+        cfg, wt, said, kinds = ctx.cfg, ws.workdir, ws.job_dir / REPAIR_RECORD, ws.job_dir / REPAIR_GIVEN
         said.unlink(missing_ok=True)
+        kinds.unlink(missing_ok=True)
         if not (cfg.prreview.repair_record and cfg.prreview.fingerprint_report) or ctx.dry_run \
                 or not ws.extra.get("on_base"):
             return
@@ -2422,9 +2441,9 @@ class PRReviewLane(Lane):
             return
         if not isinstance(kept, dict) or kept.get("head") != ws.extra["head"] or not isinstance(kept.get("units"), list):
             return
-        number, line, new = ws.extra["pr"], "", ""
+        number, line, new, gave = ws.extra["pr"], "", "", []
         try:
-            line, new = self.record_after_repair(job, ctx, ws, repaired, folder, kept["units"])
+            line, new, gave = self.record_after_repair(job, ctx, ws, repaired, folder, kept["units"], given)
         except RecordLeft as exc:
             line = RECORD_LEFT.format(count=exc.count, s="" if exc.count == 1 else "s", folder=folder, why=exc.why,
                                       pr=number)
@@ -2435,11 +2454,15 @@ class PRReviewLane(Lane):
         if line:
             said.write_text(line + "\n", encoding="utf-8")
             self.note(ws, "fingerprint record: " + ("followed the repair" if new else line))
+        if new:
+            kinds.write_text(json.dumps({"commit": new, "given": gave}, indent=1) + "\n", encoding="utf-8")
 
     def record_after_repair(self, job: Job, ctx: Context, ws: Workspace, repaired: str, folder: str,
-                            before: list) -> tuple[str, str]:
-        """(`follow_record`) (the reply's sentence, the commit that rewrites the record); ('', '') when the repair
-        left every unit's classification as it was. Raises RecordLeft when units the record classified are left
+                            before: list, given: list | None = None) -> tuple[str, str, list]:
+        """(`follow_record`) (the reply's sentence, the commit that rewrites the record, the kinds the agent gave
+        as they are kept); ('', '', []) when the repair left every unit's classification as it was. With `given`,
+        the kinds kept from the run already made, no agent runs: they are used when they name exactly the changes
+        asked about here (`fprecords.kept_kinds`). Raises RecordLeft when units the record classified are left
         unclassified, and anything else when that could not be told."""
         from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
         cfg, wt, number = ctx.cfg, ws.workdir, ws.extra["pr"]
@@ -2456,24 +2479,29 @@ class PRReviewLane(Lane):
             asked, same = fprecords.repair_units(insp, readme, before)
             count = len(asked) + len(same)
             if not count:
-                return "", ""
+                return "", "", []
             if len(insp.own) > 1:
                 raise RecordLeft(count, RECORD_WHY["several"])
             if insp.incomplete or insp.own_mismatch or insp.own_problem:
                 raise RecordLeft(count, RECORD_WHY["unread"])
-            text = f'head = "{insp.head}"\n'
-            if asked:
-                path = ws.scratch / REPAIR_KINDS
-                path.write_text(fprecords.repair_template(number, insp, asked, before), encoding="utf-8")
-                self.kinds_run(job, ctx, ws, path, repaired, folder, at, len(asked), count)
-                try:
-                    text = path.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError) as exc:
-                    raise RecordLeft(count, RECORD_WHY["kinds"]) from exc
-            kinds, errors = fprecords.repair_kinds(text, asked, same, before)
-            if errors:
-                self.note(ws, "fingerprint record: " + fprecords.printable(errors[0][:300]))
-                raise RecordLeft(count, RECORD_WHY["kinds"])
+            if given is not None:
+                kinds = fprecords.kept_kinds(given, asked, same)
+                if kinds is None:
+                    raise RecordLeft(count, RECORD_WHY["moved"])
+            else:
+                text = f'head = "{insp.head}"\n'
+                if asked:
+                    path = ws.scratch / REPAIR_KINDS
+                    path.write_text(fprecords.repair_template(number, insp, asked, before), encoding="utf-8")
+                    self.kinds_run(job, ctx, ws, path, repaired, folder, at, len(asked), count)
+                    try:
+                        text = path.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError) as exc:
+                        raise RecordLeft(count, RECORD_WHY["kinds"]) from exc
+                kinds, errors = fprecords.repair_kinds(text, asked, same, before)
+                if errors:
+                    self.note(ws, "fingerprint record: " + fprecords.printable(errors[0][:300]))
+                    raise RecordLeft(count, RECORD_WHY["kinds"])
             tree.deadline = time.monotonic() + FINGERPRINT_BUDGET
             rec = fprecords.build(tree, insp, kinds, partial=True)
             wanted = {t.transition for t in asked} | set(same)
@@ -2489,14 +2517,16 @@ class PRReviewLane(Lane):
             raise RecordLeft(count, RECORD_WHY["refused"]) from exc
         gitops.git(wt, "--literal-pathspecs", "add", "-A", "--", rec.path)
         if not gitops.git(wt, "diff", "--cached", "--name-only", "-z", check=False).strip("\0"):
-            return "", ""
+            return "", "", []
         gitops.git(wt, *gitops.identity(ctx.operator or "tauceti-roadmap-worker"), "commit", "-q", "-m", RECORD_MESSAGE)
         new = gitops.git(wt, "rev-parse", "HEAD").strip()
         changed = [x for x in gitops.git(wt, "diff", "--name-only", "-z", repaired, new).split("\0") if x]
         if changed != [rec.path]:
             raise RecordLeft(count, RECORD_WHY["refused"])
-        given = [kinds.transitions[t.transition][0] for t in asked]
-        return record_follows(rec.path, folder, base_branch(ctx, ws), given, len(same)), new
+        gave = [{"key": t.key, "from_fp": t.from_fp, "to_fp": t.to_fp, "kind": kinds.transitions[t.transition][0],
+                 "note": kinds.transitions[t.transition][1]} for t in asked]
+        return (record_follows(rec.path, folder, base_branch(ctx, ws), [g["kind"] for g in gave], len(same)), new,
+                gave)
 
     def kinds_run(self, job: Job, ctx: Context, ws: Workspace, kinds: Path, repaired: str, folder: str, at: str,
                   asked: int, count: int) -> None:
@@ -3267,9 +3297,17 @@ class PRReviewLane(Lane):
         if not changed or any((not path.startswith(active) and path not in record)
                               or path.startswith(f"{active}{folder}/") for path in changed):
             raise moved
+        # The commit that wrote the pull request's fingerprint record after the repair (`follow_record`) is not
+        # carried: the move may have rewritten that file. The record is written again on the carried head, below.
+        given = record_given(ws, new)
+        last = new
+        if given is not None:
+            last = gitops.git(wt, "rev-parse", "-q", "--verify", f"{new}~1^{{commit}}", check=False).strip()
+            if not last or last == since:
+                given, last = None, new
         try:
             gitops.git(wt, "reset", "-q", "--hard", found)
-            gitops.git(wt, "cherry-pick", "--allow-empty", f"{since}..{new}")
+            gitops.git(wt, "cherry-pick", "--allow-empty", f"{since}..{last}")
         except gitops.GitError:
             gitops.git(wt, "cherry-pick", "--abort", check=False)
             gitops.git(wt, "reset", "-q", "--hard", new, check=False)
@@ -3279,6 +3317,8 @@ class PRReviewLane(Lane):
             gitops.git(wt, "reset", "-q", "--hard", new, check=False)
             raise LaneError(f"the pull request moved to {found[:7]} while the fix ran, and on that head "
                             "its checks failed: " + "; ".join(problems[:3]))
+        if given is not None:
+            self.follow_record(job, ctx, ws, found, given)
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
         save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws),
                   section_check=ctx.cfg.gates.require_section_check)

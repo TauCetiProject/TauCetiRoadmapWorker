@@ -1772,6 +1772,27 @@ def repair_kinds(text: str, asked: list[Transition], same: dict[tuple, tuple[str
     return kinds, errors
 
 
+def kept_kinds(given: list, asked: list[Transition], same: dict[tuple, tuple[str, str]]) -> Kinds | None:
+    """The kinds of `repair_kinds`, from the kinds an agent gave earlier as they were kept (`given`: key,
+    fingerprints, kind and note of each unit asked about then) rather than from its file: for a repair put on top
+    of a head that moved, where no agent runs again. None unless `given` names exactly the changes asked about
+    now (`asked`), each once and with a kind: a kind is of one change, and is not carried to another."""
+    kinds = Kinds()
+    for unit in given if isinstance(given, list) else [None]:
+        if not (isinstance(unit, dict) and _text(unit.get("key"), unit.get("from_fp"), unit.get("to_fp"))
+                and unit.get("kind") in KINDS and isinstance(unit.get("note", ""), str)):
+            return None
+        transition = (unit["key"], unit["from_fp"], unit["to_fp"])
+        if transition in kinds.transitions:
+            return None
+        kinds.transitions[transition] = (unit["kind"], unit.get("note", ""), 0)
+    if set(kinds.transitions) != {t.transition for t in asked}:
+        return None
+    for transition, (kind, note) in same.items():
+        kinds.transitions[transition] = (kind, note, 0)
+    return kinds
+
+
 # --- what is printed ----------------------------------------------------------------------------------
 
 def counts_text(check: FingerprintCheck) -> str:

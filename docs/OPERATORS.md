@@ -1546,7 +1546,11 @@ review found it. The repair's reply says what was done: how many units were clas
 which kinds, or, when the record could not follow (the run did not finish or changed the worktree, its
 kinds could not be used, the pull request has several record files of its own, the check did not bear
 the record out), that it was left as it is and that `tauceti-roadmap fingerprints --pr N --kinds FILE`
-brings it up to date. Nothing of this step fails a repair.
+brings it up to date. Nothing of this step fails a repair. When the pull request moved while the repair
+ran and the repair is put on top of the new head (another folder's repair of the same head was pushed
+first, and may have written the same record), the record's commit is not carried with it: the record is
+built again on that head from the kinds the agent gave (kept in the job folder, `repair-kinds.json`), with
+no further run, and only while those kinds are for exactly the changes found there.
 
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
 the check, the project branch's copy, on the merge of the head it reviews with the pull request's base
