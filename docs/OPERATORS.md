@@ -1527,6 +1527,27 @@ afterwards, in a push that changes no roadmap folder, keeps the acceptance by th
 repair or fix agent may add, edit or remove it too; such a record is read by the content repository's
 check alone until a later review of the folder.
 
+**The record follows a review's repair.** A repair that changes the text of a unit changes its
+fingerprint at the head, so the record's entry for that unit classifies nothing any more and the content
+repository's check fails on the repaired head. With `[prreview] repair_record` (on by default, and only
+with `fingerprint_report`), a repair of a folder that is on the base branch is followed by this step,
+once the repair has passed its checks and before it is pushed. The worker runs the check on the merge of
+the repaired commit and reads it against the units the review's report kept for the head reviewed. A
+unit whose change is, fingerprint for fingerprint, one the record classified then (an entry for its
+roadmap's whole set stopped matching because another unit of the set changed) keeps its kind and note. A
+unit whose text the repair changed, which the record classified then or which the pull request had left
+as the base has it, is listed in `scratch/repair-kinds.toml` with an empty kind, and the repair agent
+gives it one in a further short run (on the repair's model; its brief is kept as
+`brief-repair-kinds.md`): the kind of the whole change from the base branch to the repaired text, not of
+the repair alone. The worker then builds the record from those kinds as `fingerprints --kinds` does, has
+the check confirm it, and commits it on top of the repair as a commit that changes that one file. The
+worker still chooses no kind, and a unit that nothing classified at the head reviewed is left as the
+review found it. The repair's reply says what was done: how many units were classified again and with
+which kinds, or, when the record could not follow (the run did not finish or changed the worktree, its
+kinds could not be used, the pull request has several record files of its own, the check did not bear
+the record out), that it was left as it is and that `tauceti-roadmap fingerprints --pr N --kinds FILE`
+brings it up to date. Nothing of this step fails a repair.
+
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
 the check, the project branch's copy, on the merge of the head it reviews with the pull request's base
 (first letting the lanes' blobless checkout fetch every file that merge reads, then one to several runs of
@@ -2193,6 +2214,7 @@ an operator files by hand at an accepted head (inputs `operator_check`) is not c
 | `statement_hygiene` | `true` | the push gate's statement-hygiene scan of Suggested.lean (count `statement-hygiene`; every push gate and `tauceti-roadmap gate` run it): `Nonempty`/`∃` isomorphism headlines, choice in data, `letI`/`haveI` in signatures, `[Fintype k]` beside `[Field k]`, `ULift`, instance removals, `HEq`/`cast`/`eqToHom` conclusions (P3), duplicate statements (P2); each hit names its line, severity and repair, and a review reports it as a finding |
 | `repair_merges_base` | `true` | a repair of a pool author's pull request (`repair_pool`) first merges the base branch into the pull request's branch when the branch's Lake pins (manifest, toolchain, lakefile) are behind it and the branch changed none of them itself; a merge that conflicts is not made |
 | `fingerprint_report` | `true` | each review job runs the content repository's fingerprint check on the merge of its head with the base and gives the reviewer the changes of the folder's units with what the pull request's record says of each and what the check reads of it, and a step of the brief that checks each `editorial` against the text ("The review reads the kinds", above); a check that cannot be made is one line of the brief, never a failure of the review; `false`: no check, no report and no step, and nothing else changes (the pull request's own record is no change outside its folders either way) |
+| `repair_record` | `true` | with `fingerprint_report`: after a review's repair that changed the text of units of the folder which the pull request's own fingerprint-change record classified at the head reviewed, or which the pull request had left as the base has them, the repair agent gives each such unit its kind in one more short run and the worker rewrites the record from those kinds, in a commit of its own on the repair; a record that cannot be brought up to date is left as it is and the repair's reply says so; off: a repair leaves the record alone |
 
 The review runs on the review models: `[agents.lanes.prreview]` pins them, and without that table the
 lane uses `[agents.lanes.review]`'s. For example
