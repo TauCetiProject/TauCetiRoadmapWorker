@@ -241,9 +241,9 @@ def test_build_output():
     assert gates.build_output_problems("error: Suggested.lean:1:0: unknown identifier\n", 1)[0] == "build exited 1"
 
 
-LONG_PATH = "/home/chris/.local/state/tauceti/projects/TauCetiRoadmap/workers/chris-4/board/packages/" \
+LONG_PATH = "/home/user/.local/state/tauceti/projects/TauCetiRoadmap/workers/chris-4/board/packages/" \
             "QSeriesPartitionsAndMockModularForms/Suggested.lean"
-OBJECT_FILE_ERROR = (f"{LONG_PATH}:1:0: error: object file '/home/chris/.local/state/tauceti/projects/TauCetiRoadmap/"
+OBJECT_FILE_ERROR = (f"{LONG_PATH}:1:0: error: object file '/home/user/.local/state/tauceti/projects/TauCetiRoadmap/"
                      "workers/chris-4/content/.lake/packages/TauCeti/.lake/build/lib/lean/TauCeti/Combinatorics/Enumerative/"
                      "Partition/Conjugate.olean' of module TauCeti.Combinatorics.Enumerative.Partition.Conjugate does not exist")
 
