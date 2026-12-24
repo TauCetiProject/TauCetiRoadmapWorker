@@ -1722,17 +1722,18 @@ def bulk_entry(record: dict, was) -> dict | None:
 def earlier_note(record: dict, was, kind: str) -> str:
     """The note, in the record `record`, of the entry that classified a unit at the head a review read (`was`:
     the unit as `units_of` kept it), for a unit given the kind `kind` again once a repair changed it: of the
-    `[[roadmap]]` entry kept for it, when the record holds that entry still (`bulk_entry`); for a unit that had
-    its kind from a `[[section]]` entry (`entry` None), of the record's one `[[section]]` entry for that earlier
-    change (the key and both fingerprints). '' for none, for several, for an entry of another kind, for a note
-    that is not text, for a unit kept without `entry` (by an older build): never the note of an entry that did
-    not classify the unit."""
+    `[[roadmap]]` entry kept for it, when the record holds that entry still (`bulk_entry`); else, and for a unit
+    that had its kind from a `[[section]]` entry (`entry` None), of the record's one `[[section]]` entry for that
+    earlier change (the key and both fingerprints: a record written again holds a set's entry as one such entry
+    a unit, with the set's note). '' for none, for several, for an entry of another kind, for a note that is
+    not text, for a unit kept without `entry` (by an older build): always the note `record` has for an entry
+    of that earlier change and that kind, never one written here."""
     if not (isinstance(was, dict) and _text(was.get("key"), was.get("from_fp"), was.get("to_fp"))):
         return ""
     entry = None
     if isinstance(was.get("entry"), dict):
         entry = bulk_entry(record, was["entry"])
-    elif "entry" in was and was["entry"] is None:
+    if entry is None and "entry" in was and (was["entry"] is None or isinstance(was["entry"], dict)):
         earlier = (was["key"], was["from_fp"], was["to_fp"])
         named = [e for e in record.get("section") or []
                  if isinstance(e, dict) and (e.get("key"), e.get("from_fp"), e.get("to_fp")) == earlier] \
@@ -1753,8 +1754,19 @@ def misread(insp: Inspection) -> list[Transition]:
     (`Transition.read`: a kind, or CLASSIFIED) for which the worker carries no kind (`state`): the worker does
     not read the record as the check does for them. A record written from what the worker carries would take
     their kind away, and a count of units without a kind would count them; a step that writes or counts tests
-    for them first (`lanes.prreview.record_after_repair`)."""
-    return [t for t in insp.transitions if t.state == UNCLASSIFIED and t.read in (*KINDS, CLASSIFIED)]
+    for them first (`lanes.prreview.record_after_repair`).
+    Of a roadmap of which the check lists only some unclassified transitions (`FingerprintCheck.hidden`), what
+    it reads of the others is not told (`read` ''), but how many it classifies is: all of the roadmap's, less
+    those listed and those hidden. Where that is more than the worker carries a kind for, each of those others
+    the worker carries none for may be one the check classifies, and all of them are named."""
+    out = [t for t in insp.transitions if t.state == UNCLASSIFIED and t.read in (*KINDS, CLASSIFIED)]
+    listed = {t.transition for t in insp.check.transitions}
+    for roadmap, hidden in insp.check.hidden.items():
+        mine = [t for t in insp.transitions if t.roadmap == roadmap]
+        classified = len(mine) - sum(1 for t in mine if t.transition in listed) - hidden
+        if classified > sum(1 for t in mine if t.state != UNCLASSIFIED):
+            out += [t for t in mine if t.state == UNCLASSIFIED and t.read == ""]
+    return out
 
 
 def repair_units(insp: Inspection, readme: str, before: list) -> tuple[list[Transition], dict[tuple, tuple[str, str]]]:

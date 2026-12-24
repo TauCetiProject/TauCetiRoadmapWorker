@@ -1550,7 +1550,8 @@ with an empty kind, and the repair agent gives it one in a further short run (on
 brief is kept as `brief-repair-kinds.md`): the kind of the whole change from the base branch to the
 repaired text, not of the repair alone. It may add a note of one plain line; a unit it gives the kind
 the record called it before keeps the note of the entry that classified it, when the record of the head
-the new one is written on still has that entry and the agent adds none. An entry the repair left with
+the new one is written on still has that entry (or, for a set's entry, the one entry for that change
+that a record written again holds in its place) and the agent adds none. An entry the repair left with
 nothing to classify, because it put a unit back as the base has it, has the record written again too,
 with no further run when no unit needs a kind (a unit kept by a review of an older build apart, and a
 record that would then hold no entry while a unit stays unclassified, which is not written). Whenever
@@ -1563,7 +1564,9 @@ at the head reviewed is left as the review found it. Nor does it take a kind awa
 where the check reads a unit as classified by the record as it stands and the worker carries no kind
 for it (an entry the worker does not carry classifies it: a `[[roadmap]]` entry beside an entry of its
 roadmap that classifies nothing, or beside one change given both kinds), that unit is not asked about,
-is not counted as without a kind, and no record is written that would leave it without one. The repair's
+is not counted as without a kind, and no record is written that would leave it without one; of a
+roadmap whose unclassified units the check lists only in part, this is told by how many of its units
+the check classifies. The repair's
 reply says one of four things, in the worker's own words, or nothing where the repair left every unit's
 classification as it was. What was done: how many units were classified and with which kinds, how many
 keep their kind, how many earlier entries the record no longer holds (counted from the record before
