@@ -2813,23 +2813,25 @@ def citing_units(old: str | None, new: str, own: str,
     return out
 
 
+ROW_RULE = ("one row per citation: the section's id in the first column, one id or a list of ids, no range; in the "
+            "second the cited roadmap by its name as the README cites it, `Name` or `Folder/Name`, and the section it "
+            "cites")
 TABLE_MISSING = ("no table of supplier citations: a section this review covers cites another roadmap ({units}); the "
                  "report checks each citation in a table headed `" + TABLE_HEADER + "` (the section on supplier "
-                 "additions)")
-ROWS_MISSING = ("the table of supplier citations (one row per citation: the section's id in the first column, one id "
-                "or a list of ids, no range; in the second the cited roadmap by its name, `Name` or `Folder/Name`, and "
-                "the section it cites) has no row for {pairs}")
+                 "additions; " + ROW_RULE + ")")
+ROWS_MISSING = "the table of supplier citations has no row for {count}: {pairs} (" + ROW_RULE + ")"
 ROWS_NAMED = 40         # the sections or rows a problem names before it gives the count of the rest
 
 
 def _covers(row: list[str], unit: str, roadmap: str) -> bool:
     """Whether a row of the table is about `unit` citing `roadmap`: the unit's id in its first two cells
     (any row, for a unit read whole or identified by its title) and the roadmap's name in the row: bare or
-    with the folders it sits under (`Gears/Widgets`, as a README cites a roadmap of a subfolder), with
-    `/README.md` after it or not, and with any emphasis marks around it. The name as a folder of another
-    path (`Widgets/Cogs`, `packages/Widgets`) or as part of a longer name is no match."""
+    after the CamelCase folders it sits under (`Gears/Widgets`, as a README cites a roadmap of a subfolder),
+    with `/` or `/README.md` after it or not, and with emphasis marks around it. The name as a folder of a
+    longer path (`Widgets/Cogs`), after a folder that is not CamelCase (`packages/Widgets`) or inside a
+    longer name (`BigWidgets`, `Widgets_v2`) is no match."""
     text = " ".join(row)
-    name = rf"(?<![A-Za-z0-9/])(?:[A-Z][A-Za-z0-9]*/)*{re.escape(roadmap)}(?:/README\.md)?(?![A-Za-z0-9/])"
+    name = rf"(?<![\w/])[`*_]*(?:[A-Z][A-Za-z0-9]*/)*{re.escape(roadmap)}(?:/README\.md|/)?[`*_]*(?![\w/])"
     if not re.search(name, text):
         return False
     if unit == "(whole)" or not re.search(r"\d", unit) or " " in unit:
@@ -2837,26 +2839,30 @@ def _covers(row: list[str], unit: str, roadmap: str) -> bool:
     return re.search(rf"(?<![\w.]){re.escape(unit)}(?![\w])", " ".join(row[:2])) is not None
 
 
-def table_problems(report: str, found: list[tuple[str, list[str]]]) -> list[str]:
-    """What the report's table of supplier citations lacks for the citing units `found` (`citing_units`): the
-    table itself, or a row for a citation (a unit with an id is matched by its id; a unit identified by its
-    title, or a README read whole, only by the roadmap it cites)."""
-    if not found:
-        return []
-    rows = citation_rows(report)
-    if not rows:
-        listed = ", ".join(f"{uid} cites {', '.join(c)}" for uid, c in found[:ROWS_NAMED])
-        return [TABLE_MISSING.format(units=listed + _rest(len(found)))]
-    missing = [(uid, r) for uid, cited in found for r in cited if not any(_covers(row, uid, r) for row in rows)]
-    if not missing:
-        return []
-    return [ROWS_MISSING.format(pairs=", ".join(f"{uid} → {r}" for uid, r in missing[:ROWS_NAMED])
-                                + _rest(len(missing)))]
-
-
 def _rest(count: int) -> str:
     """What a list cut at `ROWS_NAMED` says of the rest: how many more there are."""
     return f", … and {count - ROWS_NAMED} more" if count > ROWS_NAMED else ""
+
+
+def table_problems(report: str, found: list[tuple[str, list[str]]], shown: list[str] | None = None) -> list[str]:
+    """What the report's table of supplier citations lacks for the citing units `found` (`citing_units`): the
+    table itself, or a row for a citation (a unit with an id is matched by its id; a unit identified by its
+    title, or a README read whole, only by the roadmap it cites). `shown`, when given, is how the problem
+    names each unit of `found` (its id after its roadmap's name, for a unit of another README)."""
+    if not found:
+        return []
+    shown = shown or [uid for uid, _cited in found]
+    rows = citation_rows(report)
+    if not rows:
+        listed = ", ".join(f"{label} cites {', '.join(c)}" for label, (_uid, c) in zip(shown[:ROWS_NAMED], found))
+        return [TABLE_MISSING.format(units=listed + _rest(len(found)))]
+    missing = list(dict.fromkeys((label, r) for label, (uid, cited) in zip(shown, found) for r in cited
+                                 if not any(_covers(row, uid, r) for row in rows)))
+    if not missing:
+        return []
+    count = f"{len(missing)} citation{'' if len(missing) == 1 else 's'}"
+    return [ROWS_MISSING.format(count=count, pairs=", ".join(f"{label} → {r}" for label, r in missing[:ROWS_NAMED])
+                                + _rest(len(missing)))]
 
 
 def citation_table_problems(report: str, old: str | None, new: str, own: str,
@@ -2868,10 +2874,15 @@ def citation_table_problems(report: str, old: str | None, new: str, own: str,
 
 def citation_tables_problems(report: str, readmes: list[tuple[str | None, str, str]],
                              names: Collection[str] | None = None) -> list[str]:
-    """`citation_table_problems` for several READMEs at once (each `(old, new, own)`: a package's own and
-    the suppliers it adds a unit to): one problem, which names the rows owed for all of them."""
-    found = [unit for old, new, own in readmes for unit in citing_units(old, new, own, names)]
-    return [f"report: {p}" for p in table_problems(report, found)]
+    """`citation_table_problems` for several READMEs at once (each `(old, new, own)`; the first is the roadmap
+    under review, the others the suppliers it adds a unit to): one problem, which names the rows owed for
+    all of them, a supplier's unit with the supplier's name before its id (`Widgets 1.3`)."""
+    found, shown = [], []
+    for k, (old, new, own) in enumerate(readmes):
+        for uid, cited in citing_units(old, new, own, names):
+            found.append((uid, cited))
+            shown.append(uid if k == 0 else f"{own.rsplit('/', 1)[-1]} {uid}")
+    return [f"report: {p}" for p in table_problems(report, found, shown)]
 
 
 GAP_WORDS = re.compile(r"\bgap:[\w.-]+|\bsupplier gaps?\b|\bto be provided\b", re.IGNORECASE)
