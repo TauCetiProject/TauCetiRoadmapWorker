@@ -1138,8 +1138,9 @@ belongs), and cites the new section `<Supplier> §<id>` like any other.
   the content repository's main and, in the lanes, those of the open roadmap pull requests (the board
   reads main's tree, kept for an hour, and leaves a comment review that would owe the table to its next
   scan when it cannot read that tree); a source's label such as `Stacks` owes no row. A row is matched
-  to a citation by the section's id and the roadmap's name (a section identified by its title, or a
-  README read whole, by the roadmap's name only). An incremental re-review owes the rows for what
+  to a citation by the section's id and the roadmap's name, bare or with the folders it sits under
+  (`Folder/Name`); a section identified by its title, or a README read whole, is matched by the
+  roadmap's name only. An incremental re-review owes the rows for what
   changed since the head the previous review read, a round on a pull request's text alone owes none.
   A citation of a missing section is P1, one of a section that does not state what is used P2, a
   dependency named only in prose P2. The sources of a new unit are checked by the review: a source

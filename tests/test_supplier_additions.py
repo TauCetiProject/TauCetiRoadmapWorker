@@ -1367,14 +1367,115 @@ def test_a_review_owes_a_row_for_each_supplier_citation_of_a_changed_section():
     # a row for another section does not cover this one
     other = TABLE.replace("| 1.1 |", "| 1.2 |")
     assert additions.citation_table_problems(report + "\n" + other, None, CLOCKS, "Clocks") == [
-        "report: the table of supplier citations has no row for 1.1 → Widgets (one row per citation: the section in the "
-        "first column, the roadmap and section it cites in the second)"]
+        rows_missing("1.1 → Widgets")]
     parsed = prreviews.parse("Review (chatgpt) of abcdef1\n\nVerdict: needs_changes\n\n1. **F01** (P2) x\n")
     job = new_job("REV-PKG-Clocks")
     cites = additions.citing_units(None, CLOCKS, "Clocks")
     assert any("no table of supplier citations" in p
                for p in prreviews.contract_problems(parsed, job, set(), adding=True, cites=cites, body="x"))
     assert prreviews.contract_problems(parsed, job, set(), adding=True, cites=cites, body=TABLE) == []
+
+
+def test_a_row_may_name_the_cited_roadmap_with_its_folders():
+    report = "# Review of Clocks\n\nSound.\n"
+    cells = ("Gears/Widgets §1.3", "`Machines/Gears/Widgets` §1.3", "**Gears/Widgets** (§1.3)", "_Gears/Widgets_ §1.3",
+             "_Widgets_ §1.3", "*_Widgets_* §1.3", "Widgets/README.md §1.3", "`Widgets/` §1.3",
+             "TauCetiRoadmap/Gears/Widgets/README.md §1.3",
+             # punctuation next to the name stops no match
+             "Widgets, §1.3", "(Widgets §1.3)", "Widgets: §1.3", "Widgets's §1.3", "§1.3 of Widgets.",
+             "[Widgets](x) §1.3", "a-Widgets-b §1.3")
+    # the README cites the roadmap bare, or with its folder (which the citation is read without)
+    for readme in (CLOCKS, CLOCKS.replace("Widgets §1.3", "Gears/Widgets §1.3")):
+        assert additions.citing_units(None, readme, "Clocks") == [("1.1", ["Widgets"])]
+        for cell in cells:
+            nested = TABLE.replace("| Widgets §1.3 |", f"| {cell} |")
+            assert additions.citation_table_problems(report + "\n" + nested, None, readme, "Clocks") == [], cell
+    # the name as a folder of a longer path, after a folder that is not CamelCase, or inside a longer name
+    for cell in ("Widgets/Cogs §4.4", "packages/Widgets/README.md", "TauCeti/Widgets/Basic.lean", "BigWidgets §1.3",
+                 "Gears/BigWidgets §1.3", "WidgetsPartII §1.3", "gears/Widgets §1.3", "Widgets_v2 §1.3",
+                 "old_Widgets §1.3", "cog_of_Widgets_le", "My_Gears/Widgets §1.3", "Widgetsé §1.3", "éWidgets §1.3"):
+        other = TABLE.replace("| Widgets §1.3 |", f"| {cell} |")
+        assert additions.citation_table_problems(report + "\n" + other, None, CLOCKS, "Clocks") == [
+            rows_missing("1.1 → Widgets")], cell
+    # a row for a roadmap of a folder is no row for the folder's own roadmap
+    both = CLOCKS.replace("Widgets §1.3", "Gears §2.1 and Gears/Widgets §1.3")
+    assert additions.citing_units(None, both, "Clocks") == [("1.1", ["Gears", "Widgets"])]
+    nested = TABLE.replace("| Widgets §1.3 |", "| Gears/Widgets §1.3 |")
+    assert additions.citation_table_problems(report + "\n" + nested, None, both, "Clocks") == [
+        rows_missing("1.1 → Gears")]
+    assert additions.citation_table_problems(report + "\n" + nested + "| 1.1 | Gears §2.1 | yes | yes | x |\n",
+                                             None, both, "Clocks") == []
+    # the board reads a comment's table the same way
+    parsed = prreviews.parse("Review (chatgpt) of abcdef1\n\nVerdict: needs_changes\n\n1. **F01** (P2) x\n")
+    cites = additions.citing_units(None, CLOCKS, "Clocks")
+    assert prreviews.contract_problems(parsed, new_job("REV-PKG-Clocks"), set(), adding=True, cites=cites,
+                                       body=nested) == []
+
+
+def rows_missing(*pairs: str) -> str:
+    """The problem for the missing rows `pairs`, all of them named."""
+    count = f"{len(pairs)} citation{'' if len(pairs) == 1 else 's'}"
+    return "report: " + additions.ROWS_MISSING.format(count=count, pairs=", ".join(pairs))
+
+
+def test_a_missing_row_problem_names_the_rows_it_owes_and_counts_the_rest():
+    table, bound = TABLE.replace("| 1.1 |", "| 9.9 |"), additions.ROWS_NAMED
+    [problem] = additions.table_problems(table, [(f"2.{i}", ["Widgets"]) for i in range(1, bound + 1)])
+    assert all(f"2.{i} → Widgets" in problem for i in range(1, bound + 1)) and "…" not in problem
+    assert problem.startswith(f"the table of supplier citations has no row for {bound} citations: 2.1 → Widgets, ")
+    assert problem.endswith(f"2.{bound} → Widgets ({additions.ROW_RULE})")
+    # above the bound: the count of all of them first, then the first of them and how many more (in rows)
+    [problem] = additions.table_problems(table, [(f"3.{i}", ["Gears", "Widgets"]) for i in range(1, bound + 2)])
+    assert problem.startswith(f"the table of supplier citations has no row for {2 * bound + 2} citations: 3.1 → Gears,")
+    assert f"3.{bound // 2} → Widgets, … and {bound + 2} more (one row per citation" in problem
+    assert f"3.{bound // 2 + 1} →" not in problem
+    # a report with no table is told the sections the same way (the rest in sections), and the rule
+    [problem] = additions.table_problems("no table", [(f"4.{i}", ["Gears", "Widgets"]) for i in range(1, bound + 3)])
+    assert f"4.{bound} cites Gears, Widgets, … and 2 more)" in problem and f"4.{bound + 1} cites" not in problem
+    assert problem.endswith(f"(the section on supplier additions; {additions.ROW_RULE})")
+    [problem] = additions.table_problems("no table", [(f"4.{i}", ["Widgets"]) for i in range(1, bound + 1)])
+    assert f"4.{bound} cites Widgets)" in problem and "…" not in problem
+
+
+def test_the_rows_owed_for_several_readmes_come_as_one_problem():
+    gears = CLOCKS.replace("Widgets §1.3", "Sprockets §2.2")
+    readmes = [(None, CLOCKS, "Clocks"), (None, gears, "Machines/Gears")]
+    lacking = TABLE.replace("| 1.1 |", "| 9.9 |")
+    # a supplier's unit is named with the supplier, and is matched by its id like any other
+    assert additions.citation_tables_problems(lacking, readmes) == [
+        rows_missing("1.1 → Widgets", "Gears 1.1 → Sprockets")]
+    assert additions.citation_tables_problems(TABLE, readmes) == [rows_missing("Gears 1.1 → Sprockets")]
+    assert additions.citation_tables_problems(lacking + "| 9.9 | Sprockets §2.2 | yes | yes | x |\n", readmes) == [
+        rows_missing("1.1 → Widgets", "Gears 1.1 → Sprockets")]
+    assert additions.citation_tables_problems(TABLE + "| 1.1 | Sprockets §2.2 | yes | yes | x |\n", readmes) == []
+    [problem] = additions.citation_tables_problems("no table", readmes)
+    assert "(1.1 cites Widgets, Gears 1.1 cites Sprockets)" in problem
+    # one README is the single check; a row owed twice is named once; only roadmaps owe a row
+    assert additions.citation_tables_problems(TABLE, readmes[:1]) == additions.citation_table_problems(
+        TABLE, None, CLOCKS, "Clocks") == []
+    assert additions.table_problems(lacking, [("1.1", ["Widgets"])] * 2) == [rows_missing("1.1 → Widgets")[8:]]
+    # labels that are not one per unit are not used
+    assert additions.table_problems(lacking, [("1.1", ["Widgets"])], ["a", "b"]) == [rows_missing("1.1 → Widgets")[8:]]
+    assert additions.citation_tables_problems(lacking, readmes, {"Widgets"}) == [rows_missing("1.1 → Widgets")]
+    assert additions.citation_tables_problems("no table", [(None, gears, "Gears")], {"Widgets"}) == []
+
+
+def test_the_package_review_is_told_the_rows_of_its_supplier_additions_too(tmp_path, monkeypatch):
+    ws = package_ws(tmp_path, units={"cog.md": COG.replace("*Needs:* §1.2.", "*Needs:* §1.2; Gears §2.1.")})
+    ws.extra["merged"] = {"Widgets", "Clocks", "Gears"}
+    cfg = add_cfg()
+    pkg = ws.package(cfg, "Clocks")
+    (pkg / "review.json").write_text(json.dumps({"review": {"status": "needs_changes", "findings": 1}}))
+    monkeypatch.setattr(base_lane.Lane, "provenance_problems", lambda self, ws, report, line, **kw: [])
+    monkeypatch.setattr(review_lane.gitops, "changed_files", lambda path: [])
+    report = "# Review of Clocks (package, round 1)\n\n## R01 (P2) — x\n\ny\n"
+    ws.report.write_text(report)
+    problems = ReviewLane().check(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
+    assert [p for p in problems if p.startswith("report: no table of supplier citations")
+            and "(1.1 cites Widgets, Widgets 1.3 cites Gears)" in p]
+    ws.report.write_text(report + "\n" + TABLE.replace("| 1.1 |", "| 9.9 |"))
+    problems = ReviewLane().check(new_job("REV-PKG-Clocks"), lane_ctx(cfg, tmp_path), ws)
+    assert rows_missing("1.1 → Widgets", "Widgets 1.3 → Gears") in problems
 
 
 def test_a_supplier_addition_is_reviewed_as_a_change_of_its_added_sections(tmp_path):
@@ -2183,8 +2284,7 @@ def test_an_incremental_re_review_owes_rows_for_what_changed_since_the_previous_
     assert lane.citation_problems(job, ctx, ws, report) == []
     ws.extra["mode"] = "full"
     assert lane.citation_problems(job, ctx, ws, report) == [
-        "report: the table of supplier citations has no row for 1.1 → Widgets (one row per citation: the section in the "
-        "first column, the roadmap and section it cites in the second)"]
+        rows_missing("1.1 → Widgets")]
 
 
 @needs_git
