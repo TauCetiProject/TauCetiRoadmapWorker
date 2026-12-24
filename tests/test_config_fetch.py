@@ -93,12 +93,18 @@ def test_the_overlay_carries_the_order_and_models_of_the_hosts_own_workers(tmp_p
     cfg = config.load(str(conf), overlay=str(left))
     assert (cfg.worker.no_review_authors, cfg.worker.no_review_except, cfg.worker.no_review_prs) == (["dave"], [7], [9])
     assert config.load(str(conf)).worker.no_review_authors == [] and config.load(str(conf)).worker.no_review_prs == []
+    decided = tmp_path / "decided.toml"
+    decided.write_text('[worker]\nscope_decided_authors = ["Frank"]\n')
+    assert config.load(str(conf), overlay=str(decided)).worker.scope_decided_authors == ["Frank"]
+    assert config.load(str(conf)).worker.scope_decided_authors == []
     for bad, why in (('late_authors = ["not a login"]', "worker.late_authors"), ("late_except = [0]", "worker.late_except"),
                      ('author_models = { dave = "" }', "worker.author_models"),
                      ('held_logins = ["not a login"]', "worker.held_logins"),
                      ('no_review_authors = ["not a login"]', "worker.no_review_authors"),
                      ("no_review_except = [0]", "worker.no_review_except"),
-                     ("no_review_prs = [true]", "worker.no_review_prs")):
+                     ("no_review_prs = [true]", "worker.no_review_prs"),
+                     ('scope_decided_authors = ["not a login"]', "worker.scope_decided_authors"),
+                     ("scope_decided_authors = [7]", "worker.scope_decided_authors")):
         with pytest.raises(config.ConfigError, match=why):
             config.parse(f'[project]\nname = "P"\n[worker]\n{bad}\n', "x.toml")
 
