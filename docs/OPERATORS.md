@@ -1535,44 +1535,55 @@ once the repair has passed its checks and before it is pushed. The worker runs t
 the repaired commit and reads it against the units the review's report kept for the head reviewed. A
 unit whose change is, fingerprint for fingerprint, one that its roadmap's `[[roadmap]]` entry classified
 then keeps its kind and that entry's note, whole, where the record still holds that very entry (the same
-kind, rule, count and digest) and names the unit in no `[[section]]` entry; an entry for a roadmap's
-whole set stops matching when another unit of the set changes. A unit whose entry the repair itself
-removed or rewrote is given no kind: the record stays as the repair left it for that unit, and when that
-is all the repair did to the record the reply says so. A unit whose key names several units, or whose
-fingerprint on the base branch has moved since the review, is neither asked about nor carried. A unit
-whose text the repair changed, which the record classified then or which the pull request had left as
-the base has it, is listed in `scratch/repair-kinds.toml` with an empty kind, and the repair agent gives
-it one in a further short run (on the repair's model; its brief is kept as `brief-repair-kinds.md`): the
-kind of the whole change from the base branch to the repaired text, not of the repair alone. It may add
-a note of one plain line; a unit it gives the kind the record called it before keeps the note of the
-entry that classified it, when the record still has that entry and the agent adds none. An entry the
-repair left with nothing to classify, because it put a unit back as the base has it, has the record
-written again too, with no further run when no unit needs a kind (a unit kept by a review of an older
-build apart). Whenever the record is written again, every entry that classifies nothing as the check
-reads the record is left out, of whatever folder, as `fingerprints --kinds` leaves them out: an entry
-that matches no change, and each of several entries that give one change both kinds. The worker then
-builds the record from those kinds as `fingerprints --kinds` does, has the check confirm it, and commits
-it on top of the repair as a commit that changes that one file. The worker still chooses no kind, and a
-unit that nothing classified at the head reviewed is left as the review found it. The repair's reply
-says one of three things, in the worker's own words. What was done: how many units were classified and
-with which kinds, how many keep their kind, how many earlier entries the record no longer holds (counted
-from the record before and after), and how many units of the folder the record still gives no kind. Or
-that the record was left as it is and why (the run did not finish or changed the worktree, its kinds
-could not be used, the check did not bear the record out, the pull request moved and the kinds given are
-for other changes), with the command that shows where the record stands; that sentence gives no count,
-and the check's and the kinds file's own words are kept in the job folder, `repair-record-errors.txt`,
-never in the reply. Or that the record could not be checked: the pull request has several record files
-of its own, the worker cannot read the record as the check does, or the review kept no units for the
-head it read (its own check met a conflict or did not run to its end). Nothing of this step fails a
-repair, and it leaves the worktree with no file of the further run (files git ignores apart). When the
-pull request moved while the repair ran and the repair is put on top of the new head (another folder's
-repair of the same head was pushed first, and may have written the same record), the record's commit is
-not carried with it: the record is built again on that head from the kinds the agent gave (kept in the
-job folder, `repair-kinds.json`, with the heads they are kept for), with no further run, and only while
-those kinds are for exactly the changes found there; a carry that is stopped inside this step is made
-again as it was. Where no kinds are kept for the head (the record was left as it is, or the step had
-nothing to write), the step is not made again on the new head: every commit of the repair is carried as
-it is, and a sentence the step had left gives way to the one that says the record could not be checked.
+kind, rule, count and digest), names the unit in no `[[section]]` entry and says no other kind of it; an
+entry for a roadmap's whole set stops matching when another unit of the set changes. A unit whose entry
+was removed or rewritten since the review is given no kind: the worker writes no entry for it, and when
+nothing else is to do the reply says that units the record classified at the head reviewed have no kind
+in it any more (it does not say who changed the record: the repair, or the commits a carry found). A
+unit whose key names several units, or whose fingerprint on the base branch has moved since the review,
+is neither asked about nor carried. A unit whose text the repair changed, which the record classified
+then or which the pull request had left as the base has it, is listed in `scratch/repair-kinds.toml`
+with an empty kind, and the repair agent gives it one in a further short run (on the repair's model; its
+brief is kept as `brief-repair-kinds.md`): the kind of the whole change from the base branch to the
+repaired text, not of the repair alone. It may add a note of one plain line; a unit it gives the kind
+the record called it before keeps the note of the entry that classified it, when the record of the head
+the new one is written on still has that entry and the agent adds none. An entry the repair left with
+nothing to classify, because it put a unit back as the base has it, has the record written again too,
+with no further run when no unit needs a kind (a unit kept by a review of an older build apart, and a
+record that would then hold no entry while a unit stays unclassified, which is not written). Whenever
+the record is written again, every entry that classifies nothing as the check reads the record is left
+out, of whatever folder, as `fingerprints --kinds` leaves them out: an entry that matches no change, and
+each of several entries that give one change both kinds. The worker then builds the record from those
+kinds as `fingerprints --kinds` does, has the check confirm it, and commits it on top of the repair as a
+commit that changes that one file. The worker still chooses no kind, and a unit that nothing classified
+at the head reviewed is left as the review found it. Nor does it take a kind away that the check reads:
+where the check reads a unit as classified by the record as it stands and the worker carries no kind
+for it (an entry the worker does not carry classifies it: a `[[roadmap]]` entry beside an entry of its
+roadmap that classifies nothing, or beside one change given both kinds), that unit is not asked about,
+is not counted as without a kind, and no record is written that would leave it without one. The repair's
+reply says one of four things, in the worker's own words, or nothing where the repair left every unit's
+classification as it was. What was done: how many units were classified and with which kinds, how many
+keep their kind, how many earlier entries the record no longer holds (counted from the record before
+and after), and how many units of the folder the record still gives no kind. Or that units classified
+at the head reviewed have no kind any more, as above. Or that the record was left as it is and why (the
+run did not finish or changed the worktree, its kinds could not be used, the check did not bear the
+record out, the worker does not read the record as the check does, the pull request moved and the kinds
+given are for other changes), with the command that shows where the record stands; that sentence gives
+no count, and the check's and the kinds file's own words are kept in the job folder,
+`repair-record-errors.txt`, never in the reply. Or that the record could not be checked: the pull
+request has several record files of its own, the worker cannot read the record as the check does, or the
+review kept no units for the head it read (its own check met a conflict or did not run to its end).
+Nothing of this step fails a repair, and it leaves the worktree with no file of the further run (files
+git ignores apart). When the pull request moved while the repair ran and the repair is put on top of the
+new head (another folder's repair of the same head was pushed first, and may have written the same
+record), the record's commit is not carried with it: the record is built again on that head from the
+kinds the agent gave (kept in the job folder, `repair-kinds.json`, with the agent's own notes and the
+heads they are kept for), with no further run, and only while those kinds are for exactly the changes
+found there; a carry that is stopped inside this step is made again as it was. Where nothing is kept for
+the carried head (the record was left as it is, the step had nothing to write, or the step did not run
+to its end there: it was turned off since, or its job folder failed), every commit of the repair that
+is carried is carried as it is, and a sentence the step had left, or the one owed for a record's commit
+left behind, is the one that says the record could not be checked.
 
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs
 the check, the project branch's copy, on the merge of the head it reviews with the pull request's base

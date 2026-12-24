@@ -1029,6 +1029,7 @@ RECORD_WHY = {
     "touched": "the run that was to give the kinds changed the worktree",
     "kinds": "the kinds given could not be used",
     "refused": "the record could not be written",
+    "misread": "the worker does not read the record as the check does",
     "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
 }
 
@@ -1050,12 +1051,12 @@ def record_left(number: int, why: str) -> str:
 
 
 def record_withdrawn(folder: str, number: int) -> str:
-    """The reply's sentence on a repair that itself took the kind from units of the folder, by removing or
-    rewriting their entry in the record, and left nothing else for the step to do: the record stays as the
-    repair left it."""
-    return (f"This repair changed the pull request's fingerprint record itself, and units of `{folder}/` that the "
-            "record classified before it have no kind in it now. The record is left as the repair has it: "
-            f"`tauceti-roadmap fingerprints --pr {number}` lists them.")
+    """The reply's sentence on units of the folder whose entry in the record was removed or rewritten since the
+    review read it, where nothing else is left for the step to do: the record stays as it is. It names no author
+    of that change: the repair made it or, at a carry, the commits the pull request moved by."""
+    return (f"Units of `{folder}/` that the pull request's fingerprint record classified at the head reviewed, "
+            "and whose change is the same now, have no kind in the record any more. The record is left as it "
+            f"is: `tauceti-roadmap fingerprints --pr {number}` lists them.")
 
 
 def record_follows(path: str, folder: str, base: str, given: list[str], carried: int, gone: int = 0, without: int = 0,
@@ -1099,6 +1100,20 @@ def record_given(ws: Workspace, tip: str) -> tuple[list | None, bool]:
     if not (tip and isinstance(given, list) and isinstance(tips, dict) and isinstance(tips.get(tip), bool)):
         return None, False
     return given, tips[tip]
+
+
+def record_unchecked(ws: Workspace, always: bool = False) -> None:
+    """(`carry`) The reply's sentence on the record becomes RECORD_UNCHECKED where one is kept (REPAIR_RECORD),
+    or in any case (`always`); a sentence that can be neither replaced nor removed is left, and nothing raises."""
+    path = ws.job_dir / REPAIR_RECORD
+    try:
+        if always or path.exists():
+            write_kept(path, RECORD_UNCHECKED.format(pr=ws.extra["pr"]) + "\n")
+    except OSError:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def write_kept(path: Path, text: str) -> None:
@@ -2553,7 +2568,9 @@ class PRReviewLane(Lane):
         (`fprecords.kept_kinds`). No agent runs either when no unit is asked about. Raises RecordLeft when the
         record is left with units that need a kind, or with entries that classify nothing, and anything else
         when that could not be told. Nothing is counted of a record the worker does not read as the check
-        does, several record files of the pull request's own included (RECORD_SEVERAL)."""
+        does, several record files of the pull request's own included (RECORD_SEVERAL), and no record is
+        written that would leave without a kind a unit the check reads as classified (`fprecords.misread`):
+        such a unit is not asked about either, and is not counted among those whose kind was taken away."""
         from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
         cfg, wt, number = ctx.cfg, ws.workdir, ws.extra["pr"]
         readme, base = f"{folder}/README.md", pr_base(ctx, ws)
@@ -2573,8 +2590,17 @@ class PRReviewLane(Lane):
             if len(insp.own) > 1:           # (the worker reads kinds from one record file, the check from all)
                 return RECORD_SEVERAL.format(pr=number), "", []
             asked, same = fprecords.repair_units(insp, readme, before)
+            # Units the check reads as classified for which the worker carries no kind: the worker does not
+            # read the record as the check does for them. None of them is asked about (the record gives it a
+            # kind), none is counted as without a kind, and no record is written unless each keeps its kind in it
+            # (those carried, `same`).
+            misread = {t.transition for t in fprecords.misread(insp)}
+            if misread & {t.transition for t in asked}:
+                raise LaneError("the check reads a kind for a unit the worker would ask about")
             if not asked and not same and not fprecords.repair_stale(insp, before, stale):
                 withdrawn = fprecords.repair_withdrawn(insp, readme, before, same)
+                if any(t.read != fprecords.UNCLASSIFIED for t in withdrawn):
+                    raise LaneError("the check does not read the units without a kind as unclassified")
                 return record_withdrawn(folder, number) if withdrawn else "", "", []
 
             def left(why: str) -> RecordLeft:
@@ -2585,8 +2611,13 @@ class PRReviewLane(Lane):
                     write_kept(ws.job_dir / REPAIR_ERRORS, "\n".join(fprecords.printable(x) for x in lines) + "\n")
                 except OSError:
                     pass
+            if misread - set(same):
+                # (a record built from what the worker carries holds no kind for units the check reads as
+                # classified in the record as it stands: an entry the worker does not carry classifies them, and
+                # writing would take it away. Told before any kind is asked for.)
+                raise left("misread")
             if given is not None:
-                kinds = fprecords.kept_kinds(given, asked, same)
+                kinds = fprecords.kept_kinds(given, asked, same, before, insp.own_record)
                 if kinds is None:
                     raise left("moved")
             else:
@@ -2630,8 +2661,9 @@ class PRReviewLane(Lane):
         changed = [x for x in gitops.git(wt, "diff", "--name-only", "-z", repaired, new).split("\0") if x]
         if changed != [rec.path]:           # (the caller puts the worktree back at the repair's commit)
             raise left("refused")
+        # (kept with the agent's own note: a note the record gave is read again where the kinds are used again)
         gave = [{"key": t.key, "from_fp": t.from_fp, "to_fp": t.to_fp, "kind": kinds.transitions[t.transition][0],
-                 "note": kinds.transitions[t.transition][1]} for t in asked]
+                 "note": kinds.own_notes.get(t.transition, "")} for t in asked]
         return (record_follows(rec.path, folder, base_branch(ctx, ws), [g["kind"] for g in gave], len(same), gone,
                                without, number), new, gave)
 
@@ -3431,15 +3463,12 @@ class PRReviewLane(Lane):
                             "its checks failed: " + "; ".join(problems[:3]))
         if given is not None:
             self.follow_record(job, ctx, ws, found, given)
-        elif (ws.job_dir / REPAIR_RECORD).exists():
-            try:
-                write_kept(ws.job_dir / REPAIR_RECORD, RECORD_UNCHECKED.format(pr=ws.extra["pr"]) + "\n")
-            except OSError:
-                try:
-                    (ws.job_dir / REPAIR_RECORD).unlink(missing_ok=True)
-                except OSError:
-                    pass
         carried = gitops.git(wt, "rev-parse", "HEAD").strip()
+        if given is None or record_given(ws, carried)[0] is None:
+            # Nothing kept for the carried head: there was nothing to write the record from, or the step did
+            # not run to its end here (it is turned off since, or its job folder failed). A sentence left
+            # spoke of the head before the carry; where the record's commit was left behind, one is owed.
+            record_unchecked(ws, always=last != new)
         save_gate(ws.job_dir / REPAIR_GATE, carried, gate, self.gap_mode(job, ctx, ws),
                   section_check=ctx.cfg.gates.require_section_check)
         owe(ctx, job, ws, (), content={"sha": carried})
