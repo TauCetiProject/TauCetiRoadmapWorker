@@ -691,7 +691,7 @@ set out in `{changes}`: the summary, the diff and the files changed outside the 
 full review: check that the updates are correct.
 
 0. **Scope and fit of what the diff adds**, first, as step 0 of the full review says (when the check
-   fails, it stops this review too, unless step 0 says not to stop). When the diff adds no section, no
+   fails, it stops this review too, unless that step says not to stop). When the diff adds no section, no
    target and no source, write the
    previous report's `Scope:` line again and do not repeat the check; when that report has none, make the
    check in full. Otherwise check what the diff adds: a new section or target is a statement that the
@@ -777,7 +777,7 @@ changes, not the whole roadmap again: from the merge base `{merge_base}` to this
 lines, set out in `{changes}`: the summary, the diff and the files changed outside the folder.{previous}
 
 0. **Scope and fit of what the pull request adds**, first, as step 0 of the full review says (when the
-   check fails, it stops this review too, unless step 0 says not to stop): the check is of what the change
+   check fails, it stops this review too, unless that step says not to stop): the check is of what the change
    adds to the roadmap. A new
    section or target is a statement that the roadmap's subject needs and that the literature the roadmap
    cites, or other refereed literature, states; a lemma of the contributor's own devising fails, however

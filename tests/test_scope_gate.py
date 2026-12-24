@@ -242,7 +242,7 @@ def test_the_brief_of_a_decided_authors_round_says_that_the_scope_is_decided(dry
         assert said in brief and brief.index(said) < brief.index("1. **Principles.**") and unsaid not in brief
     # The re-review briefs leave the stop to step 0, which is where a decided round reads that it may not stop.
     for text in (lane_prreview.INCREMENTAL, lane_prreview.CHANGE):
-        assert "it stops this review too, unless step 0 says not to stop" in " ".join(text.split())
+        assert "it stops this review too, unless that step says not to stop" in " ".join(text.split())
 
 
 # --- the comment, the labels, the round --------------------------------------------------------------------

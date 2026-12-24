@@ -3054,12 +3054,12 @@ An operator may put the label on a pull request by hand to hold its reviews the 
 again counts as a decision. A host may hold a standing decision for an author: a review by a host whose
 `[worker] scope_decided_authors` names the pull request's author, in any case, reads the same sentence
 in its brief, may not stop at the scope check, does not put the label on, and does not say in its
-comment that the label marks the pull request; the round's summary says nothing of the label. The
+comment that the label marks the pull request; the label step adds nothing to the round's summary. The
 setting is the host's and decides nothing for the board: `board sync` does not read it, so a pull
 request that carries the label (another host's review put it, or a person), or whose earlier review
 stopped at the check, waits for a maintainer as above, and the worker does not take the label off. A
-review of a pull request whose scope a maintainer decided, by the label's removal or by this setting,
-leaves the sentence about the label out of its warning. A review that stopped while its label
+round that reads that the scope is decided (one filed after the label's removal, or one of a listed
+author) leaves the sentence about the label out of its warning. A review that stopped while its label
 could not be written leaves the pull request waiting (`#N: no round filed for <folder>: its review of
 <sha7> stopped at the scope check, and no maintainer has taken <scope label> off`): put the label on by
 hand, and a maintainer decides as above.
