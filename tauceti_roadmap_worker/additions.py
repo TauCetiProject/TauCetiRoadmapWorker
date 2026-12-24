@@ -2818,13 +2818,15 @@ TABLE_MISSING = ("no table of supplier citations: a section this review covers c
                  "additions)")
 ROWS_MISSING = ("the table of supplier citations has no row for {pairs} (one row per citation: the section in the "
                 "first column, the roadmap and section it cites in the second)")
+ROWS_NAMED = 40         # missing rows a problem names: a repair is told every row it owes, not the first few
 
 
 def _covers(row: list[str], unit: str, roadmap: str) -> bool:
     """Whether a row of the table is about `unit` citing `roadmap`: the unit's id in its first two cells
-    (any row, for a unit read whole or identified by its title) and the roadmap's name in the row."""
+    (any row, for a unit read whole or identified by its title) and the roadmap's name in the row, bare or
+    with the folders it sits under (`Gears/Widgets`, as a README cites a roadmap of a subfolder)."""
     text = " ".join(row)
-    if not re.search(rf"(?<![\w/]){re.escape(roadmap)}\b", text):
+    if not re.search(rf"(?<![\w/])(?:[A-Z][A-Za-z0-9]*/)*{re.escape(roadmap)}\b", text):
         return False
     if unit == "(whole)" or not re.search(r"\d", unit) or " " in unit:
         return True
@@ -2844,8 +2846,8 @@ def table_problems(report: str, found: list[tuple[str, list[str]]]) -> list[str]
     missing = [(uid, r) for uid, cited in found for r in cited if not any(_covers(row, uid, r) for row in rows)]
     if not missing:
         return []
-    return [ROWS_MISSING.format(pairs=", ".join(f"{uid} → {r}" for uid, r in missing[:8])
-                                + (", …" if len(missing) > 8 else ""))]
+    return [ROWS_MISSING.format(pairs=", ".join(f"{uid} → {r}" for uid, r in missing[:ROWS_NAMED])
+                                + (", …" if len(missing) > ROWS_NAMED else ""))]
 
 
 def citation_table_problems(report: str, old: str | None, new: str, own: str,

@@ -1377,6 +1377,27 @@ def test_a_review_owes_a_row_for_each_supplier_citation_of_a_changed_section():
     assert prreviews.contract_problems(parsed, job, set(), adding=True, cites=cites, body=TABLE) == []
 
 
+def test_a_row_may_name_the_cited_roadmap_with_its_folders():
+    report = "# Review of Clocks\n\nSound.\n"
+    for cell in ("Gears/Widgets §1.3", "`Machines/Gears/Widgets` §1.3", "**Gears/Widgets** (§1.3)"):
+        nested = TABLE.replace("| Widgets §1.3 |", f"| {cell} |")
+        assert additions.citation_table_problems(report + "\n" + nested, None, CLOCKS, "Clocks") == [], cell
+    # a file's path is not the roadmap's name, nor is a longer name that ends or starts with it
+    for cell in ("packages/Widgets/README.md", "BigWidgets §1.3", "Gears/BigWidgets §1.3", "WidgetsPartII §1.3",
+                 "gears/Widgets §1.3"):
+        other = TABLE.replace("| Widgets §1.3 |", f"| {cell} |")
+        assert len(additions.citation_table_problems(report + "\n" + other, None, CLOCKS, "Clocks")) == 1, cell
+
+
+def test_a_missing_row_problem_names_every_row_it_owes():
+    table = TABLE.replace("| 1.1 |", "| 9.9 |")
+    [problem] = additions.table_problems(table, [(f"2.{i}", ["Widgets"]) for i in range(1, 13)])
+    assert all(f"2.{i} → Widgets" in problem for i in range(1, 13)) and "…" not in problem
+    [problem] = additions.table_problems(table, [(f"3.{i}", ["Widgets"]) for i in range(1, 46)])
+    assert f"3.{additions.ROWS_NAMED} → Widgets, … (one row per citation" in problem
+    assert f"3.{additions.ROWS_NAMED + 1} →" not in problem
+
+
 def test_a_supplier_addition_is_reviewed_as_a_change_of_its_added_sections(tmp_path):
     cfg = add_cfg()
     job = new_job("PRREVIEW-Widgets~1", inputs={"pr": 5, "head": "a" * 40})
