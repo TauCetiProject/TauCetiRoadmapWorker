@@ -561,6 +561,13 @@ class PRReview:
     # `editorial` the text does not bear out is a finding). One to several runs of about 15 s; a check that
     # cannot be made is one line of the brief, never a failure of the review. Off: no report and no step.
     fingerprint_report: bool = True
+    # The pull request's own fingerprint-change record follows a review's repair (with `fingerprint_report`):
+    # when the repair changed the text of units of the folder that the record classified at the head reviewed,
+    # or that the pull request had left as the base has them, the repair agent gives each its kind in one more
+    # short run and the worker rewrites the record from those kinds, in a commit of its own on the repair. A
+    # record that cannot be brought up to date is left as it is, and the repair's reply says so. Off: a
+    # repair leaves the record alone (an entry for a unit it changed then classifies nothing).
+    repair_record: bool = True
 
 
 @dataclass
