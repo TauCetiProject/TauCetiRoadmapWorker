@@ -2993,7 +2993,9 @@ puts the label on the pull request, through the same writer as the acceptance la
 of `[worker] review_token_command`, else the operator's token); the round's summary says `labelled <scope
 label>`, `<scope label> kept`, `not labelled <scope label>: it was taken off #N before, and a maintainer
 decides`, or `<scope label> not written (...)` when GitHub refused the write, which does not fail the
-review. The worker never takes the label off. Only a maintainer does, once they have decided that the
+review (and nothing for a pull request by an author of the host's `[worker]
+scope_decided_authors`, which it does not label). The worker never takes the label off. Only a
+maintainer does, once they have decided that the
 roadmap belongs; the worker reads the pull request's timeline before it labels, and a pull request from
 which the label was ever taken off (an `unlabeled` event of it) is left alone by every later review,
 flagged or not. While the label is on, the pull request does not get the approval label and loses it at
@@ -3049,12 +3051,15 @@ rounds of the head were closed while the label was on) gets a full review (`#N: 
 stop at the scope check. Write the `Scope:` line as a statement of fact all the same." A review that then
 writes the line in its second form still opens its comment with the warning; the label is not put back.
 An operator may put the label on a pull request by hand to hold its reviews the same way; taking it off
-again counts as a decision. A standing decision for an author needs no label and no removal: a review by
-a host whose `[worker] scope_decided_authors` names the pull request's author, in any case, reads the
-same sentence in its brief, may not stop at the scope check, and does not put the label on (`not labelled
-<scope label>: #N is by an author whose pull requests a maintainer decided are in scope`). The setting
-is the host's: `board sync` does not read it, a label a person put on such a pull request holds its
-reviews as for any other, and the worker does not take it off. A review that stopped while its label
+again counts as a decision. A host may hold a standing decision for an author: a review by a host whose
+`[worker] scope_decided_authors` names the pull request's author, in any case, reads the same sentence
+in its brief, may not stop at the scope check, does not put the label on, and does not say in its
+comment that the label marks the pull request; the round's summary says nothing of the label. The
+setting is the host's and decides nothing for the board: `board sync` does not read it, so a pull
+request that carries the label (another host's review put it, or a person), or whose earlier review
+stopped at the check, waits for a maintainer as above, and the worker does not take the label off. A
+review of a pull request whose scope a maintainer decided, by the label's removal or by this setting,
+leaves the sentence about the label out of its warning. A review that stopped while its label
 could not be written leaves the pull request waiting (`#N: no round filed for <folder>: its review of
 <sha7> stopped at the scope check, and no maintainer has taken <scope label> off`): put the label on by
 hand, and a maintainer decides as above.

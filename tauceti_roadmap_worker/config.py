@@ -641,8 +641,8 @@ class Worker:
     # Authors whose pull requests a maintainer decided are in scope, whatever a review's check of scope says
     # (a maintainer's own, for one): a review of one by this host's workers does not stop at the scope check
     # and does not put `[prreview] scope_label` on it, as for a pull request the label was taken off
-    # (`lanes.prreview.scope_author`). The review states the scope all the same, and a label already on the
-    # pull request is left alone. []: none.
+    # (`lanes.prreview.scope_author`), and its summary on the board says nothing of it. The review states the
+    # scope all the same, and a label already on the pull request is left alone. []: none.
     scope_decided_authors: list[str] = field(default_factory=list)
     # Logins whose reviews and comments this host answers by hand: its `board sync` files no gate round
     # and moves no label for them, and its gate rounds do not count them among the reviews to answer.
