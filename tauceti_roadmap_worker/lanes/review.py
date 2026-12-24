@@ -278,7 +278,7 @@ def package_citation_problems(ctx: Context, ws: Workspace, name: str, report: st
     """Under `[roadmap] supplier_gaps = "add"`: the review's table of supplier citations, owed when a section
     the package adds or changes (its README against the roadmap on main, which a new roadmap lacks, and
     each unit it adds to a supplier, applied to the supplier on main) cites another roadmap in its
-    `*Needs:*` clause (`additions.citation_table_problems`, `base.citable_names`)."""
+    `*Needs:*` clause (`additions.citation_tables_problems`, `base.citable_names`)."""
     pkg, active = ws.package(ctx.cfg, name), ws.content / ctx.cfg.roadmap.active_dir
 
     def read(path):
@@ -286,12 +286,7 @@ def package_citation_problems(ctx: Context, ws: Workspace, name: str, report: st
     pairs = [(read(active / name / "README.md"), read(pkg / "README.md") or "", name)]
     carried, _problems = additions.apply_package(pkg, name, active)
     pairs += [(c.old_readme, c.readme, c.supplier) for c in carried.values() if c.inserted]
-    names = citable_names(ctx, ws)
-    for old, new, own in pairs:
-        found = additions.citation_table_problems(report, old, new, own, names)
-        if found:
-            return found
-    return []
+    return additions.citation_tables_problems(report, pairs, citable_names(ctx, ws))
 
 
 def manifest_record_problems(ctx: Context, ws: Workspace, manifest: str) -> list[str]:

@@ -263,8 +263,9 @@ rule. In every repair, "not actionable in this package: it asks another roadmap 
   exists AND states what this section uses, with hypotheses that cover the use. A citation of a
   section that does not exist is P1; a section that exists but does not state what is used is P2
   ("written as if supplied"). The report carries the table of these citations, headed exactly
-  `| section | cites | found | states what is used? | note |`, one row per citation (the section in the
-  first column, the roadmap and section it cites in the second); a report without it, or without a
+  `| section | cites | found | states what is used? | note |`, one row per citation (the section's
+  id in the first column; in the second the roadmap, by its name as the `*Needs:*` clause writes it, and
+  the section it cites); a report without it, or without a
   row for such a citation, is refused when a changed section cites another roadmap (the review of a
   design owes no table).
 - **Dependencies with no citation.** A changed section whose statement or `*Needs:*` relies on
