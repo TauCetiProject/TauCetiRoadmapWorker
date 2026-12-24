@@ -2827,11 +2827,12 @@ def _covers(row: list[str], unit: str, roadmap: str) -> bool:
     """Whether a row of the table is about `unit` citing `roadmap`: the unit's id in its first two cells
     (any row, for a unit read whole or identified by its title) and the roadmap's name in the row: bare or
     after the CamelCase folders it sits under (`Gears/Widgets`, as a README cites a roadmap of a subfolder),
-    with `/` or `/README.md` after it or not, and with emphasis marks around it. The name as a folder of a
+    with `/` or `/README.md` after it or not, and with emphasis marks around the whole. The name as a folder of a
     longer path (`Widgets/Cogs`), after a folder that is not CamelCase (`packages/Widgets`) or inside a
     longer name (`BigWidgets`, `Widgets_v2`) is no match."""
     text = " ".join(row)
-    name = rf"(?<![\w/])[`*_]*(?:[A-Z][A-Za-z0-9]*/)*{re.escape(roadmap)}(?:/README\.md|/)?[`*_]*(?![\w/])"
+    # underscores of emphasis are word characters, so they are taken with the name; stars and backticks are not
+    name = rf"(?<![\w/])_*(?:[A-Z][A-Za-z0-9]*/)*{re.escape(roadmap)}(?:/README\.md|/)?_*(?![\w/])"
     if not re.search(name, text):
         return False
     if unit == "(whole)" or not re.search(r"\d", unit) or " " in unit:
@@ -2851,7 +2852,8 @@ def table_problems(report: str, found: list[tuple[str, list[str]]], shown: list[
     names each unit of `found` (its id after its roadmap's name, for a unit of another README)."""
     if not found:
         return []
-    shown = shown or [uid for uid, _cited in found]
+    if shown is None or len(shown) != len(found):
+        shown = [uid for uid, _cited in found]
     rows = citation_rows(report)
     if not rows:
         listed = ", ".join(f"{label} cites {', '.join(c)}" for label, (_uid, c) in zip(shown[:ROWS_NAMED], found))
