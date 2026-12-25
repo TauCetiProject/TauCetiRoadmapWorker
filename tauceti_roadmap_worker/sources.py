@@ -551,6 +551,32 @@ def gs_ocr_pages(path: Path, dpi: int = 300) -> list[str]:
                 for png in sorted(Path(tmp).glob("page-*.png"))]
 
 
+SNIFF_SAMPLE = 8192     # bytes of a body that decide whether it is a text
+
+
+def _utf8_sample(data: bytes) -> bool:
+    """The first SNIFF_SAMPLE bytes are UTF-8. A sample that decodes as it stands is accepted and
+    nothing after it is read. Otherwise the sample may end inside a character while the body goes
+    on: it is then extended by the continuation bytes that follow it (three at most) and the
+    longer sample must decode."""
+    end = min(len(data), SNIFF_SAMPLE)
+    try:
+        data[:end].decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        pass
+    stop = end
+    while stop < len(data) and stop < SNIFF_SAMPLE + 3 and (data[stop] & 0xC0) == 0x80:
+        stop += 1
+    if stop == end:
+        return False
+    try:
+        data[:stop].decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        return False
+
+
 def sniff(data: bytes, content_type: str = "") -> str:
     """The kind of a downloaded body: pdf, djvu, ps, html, text or bin (by content, not by name)."""
     head = data[:1024]
@@ -563,12 +589,8 @@ def sniff(data: bytes, content_type: str = "") -> str:
     low = head.lstrip().lower()
     if low.startswith((b"<!doctype html", b"<html")) or b"<html" in low[:512] or "html" in content_type.lower():
         return "html"
-    if b"\x00" not in data[:8192]:
-        try:
-            data[:8192].decode("utf-8")
-            return "text"
-        except UnicodeDecodeError:
-            pass
+    if b"\x00" not in data[:SNIFF_SAMPLE] and _utf8_sample(data):
+        return "text"
     return "bin"
 
 

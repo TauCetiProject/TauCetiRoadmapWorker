@@ -150,6 +150,33 @@ def test_sniff():
     assert sniff(b"\x00\x01\x02\xff") == "bin"
 
 
+def test_sniff_text_whose_sample_ends_inside_a_character():
+    """A UTF-8 text is a text wherever the sniffer's sample happens to end: in a long text with
+    non-ASCII characters the end of the sample can fall inside one of them."""
+    n = sources.SNIFF_SAMPLE
+    for char in ("τ", "∀", "𝔭"):                           # 2, 3 and 4 bytes
+        enc = char.encode()
+        for inside in range(len(enc) + 1):                  # bytes of the character inside the sample
+            body = b"x" * (n - inside) + enc + b" and more text\n"
+            assert sniff(body) == "text", (char, inside)
+    assert sniff(b"a" * (n - 1) + "τ".encode()) == "text"   # the body ends one byte after the sample
+    assert sniff(b"x" * (n - 1) + "τ∀".encode() + b" more\n") == "text"   # another character follows at once
+    # What is not UTF-8 stays unrecognised. At the end of the sample: a body that is exactly the
+    # sample and ends inside a character, a short body that does, a lead byte the body never
+    # completes (an accented letter of a one-byte encoding), an encoded surrogate, a stray
+    # continuation byte as the sample's last byte. Inside the sample: a bad byte.
+    assert sniff(b"a" * (n - 1) + "τ".encode()[:1]) == "bin"
+    assert sniff(b"short text " + "τ".encode()[:1]) == "bin"
+    assert sniff(b"a" * (n - 1) + b"\xe9" + b"a" * 100) == "bin"
+    assert sniff(b"a" * (n - 1) + b"\xcf" + b"a") == "bin"
+    assert sniff(b"a" * (n - 2) + b"\xed\xa0" + b"a" * 100) == "bin"
+    assert sniff(b"a" * (n - 2) + b"\xed\xa0\x80" + b"a" * 100) == "bin"
+    assert sniff(b"a" * (n - 1) + b"\x84" + b"a" * 100) == "bin"
+    assert sniff(b"a" * 100 + b"\xff" + b"a" * 9000) == "bin"
+    # A sample that decodes as it stands decides alone: what follows it is not read.
+    assert sniff(b"a" * n + b"\x84" + b"a" * 10) == "text"
+
+
 # --- text extraction ------------------------------------------------------------------------------
 
 def test_image_only_threshold():
