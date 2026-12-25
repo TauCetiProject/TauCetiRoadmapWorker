@@ -226,6 +226,85 @@ def test_a_proposal_is_built_from_the_agents_opening_and_checked(tmp_path):
     assert (tmp_path / "w" / "run-2.out").is_file()
 
 
+def writer_and_reader(opening, plan, answers, exit_code=0):
+    """The writer of `agent_writing`, and a reader that answers the k-th reading with `answers[k]` (None:
+    it writes nothing) and exits with `exit_code`. The reader is the run whose working directory is a
+    `check-<n>` folder; `seen` has its files and, as `argv`, its command."""
+    write, seen = agent_writing(opening, plan), []
+
+    def launch(argv, cwd=None, **kwargs):
+        if not cwd.name.startswith("check-"):
+            return write(argv, cwd=cwd, **kwargs)
+        seen.append({p.name: p.read_text(encoding="utf-8") for p in cwd.iterdir() if p.is_file()} | {"argv": argv})
+        answer = answers[len(seen) - 1]
+        if answer is not None:
+            (cwd / overview.CHECK_NAME).write_text(json.dumps(answer), encoding="utf-8")
+        return SimpleNamespace(stdin=SimpleNamespace(write=lambda s: None, close=lambda: None), stdout=iter(()),
+                               wait=lambda timeout=None: exit_code, pid=0)
+    return launch, seen
+
+
+def test_a_second_agent_reads_the_opening_against_the_rest_before_it_is_proposed(tmp_path):
+    ctx, plan = context(tmp_path), {"fold_guide": False, "directions": []}
+    args = (ctx, tmp_path / "w", "Toy", "TauCetiRoadmap/Toy/README.md", OLD, "import Mathlib\n")
+    assert overview.sentences(OPENING) == [
+        "**Summary.** This roadmap develops the order of an element of a finite group and proves Lagrange's theorem: "
+        "the order of a subgroup of a finite group divides the order of the group.",
+        "It builds on Mathlib's index of a subgroup.",
+        "Layer 1 defines the order; Layer 2 proves Lagrange's theorem."]
+    assert overview.sentences("**Scope.** See e.g. §2. It has:\n- one layer. Two targets.\n- A gap.") == [
+        "**Scope.** See e.g. §2.", "It has: - one layer.", "Two targets. - A gap."]     # short spans join the next
+    yes = [{"n": 1, "asserts": True, "where": "2.1", "supported": True}, {"n": 2, "where": "suppliers", "supported": True}]
+    good = {"sentences": yes + [{"n": 3, "asserts": False}]}
+    bad = {"sentences": [{"n": 1, "where": "2.1", "supported": False, "why": "2.1 is for finite groups"}, *good["sentences"][1:]]}
+    # Supported throughout: proposed. The reader had the opening, its sentences and the README without it.
+    launch, seen = writer_and_reader(OPENING, plan, [good])
+    got = overview.propose(*args, agent="claude", model="m", launch=launch, check=True)
+    assert got.new and len(seen) == 1 and seen[0][overview.OUT_NAME].strip() == OPENING.strip()
+    assert [x["n"] for x in json.loads(seen[0][overview.SENTENCES_NAME])] == [1, 2, 3]
+    assert "**Summary.**" not in seen[0]["README.md"] and "## Layer 2: Lagrange's theorem" in seen[0]["README.md"]
+    assert seen[0]["README.md"].startswith("# Roadmap: toy groups\n")
+    # A sentence the README does not support goes back to the writer once; unsupported again, nothing is proposed.
+    launch, seen = writer_and_reader(OPENING, plan, [bad, good])
+    assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True).new and len(seen) == 2
+    launch, seen = writer_and_reader(OPENING, plan, [bad, bad])
+    got = overview.propose(*args, agent="claude", model="m", launch=launch, check=True)
+    assert got.new == "" and got.why.startswith("refused: the README does not support “**Summary.** This roadmap develops")
+    assert got.why.endswith("divides the order of the group.” (2.1 is for finite groups)")
+    # The answer is held to the worker's numbers: support for one sentence of three is not a reading of the
+    # opening, nor is an answer by the reader's own list, nor one that calls every sentence orientation.
+    no = "the reader of the opening "
+    for answer, why in ((None, no + "wrote no usable `check.json`"),
+                        ({"sentences": yes[:1]}, no + "answered for 1 of its 3 sentences (not for 2, 3)"),
+                        ({"sentences": [{"sentence": "It proves Lagrange's theorem.", "supported": True}]},
+                         no + "answered for 0 of its 3 sentences (not for 1, 2, 3)"),
+                        ({"sentences": yes + [{"n": True, "supported": True}]}, no + "answered for 2 of its 3 sentences (not for 3)"),
+                        ({"sentences": [{"n": k, "asserts": False} for k in (1, 2, 3)]}, no + "found no sentence that asserts anything"),
+                        ({"sentences": yes + [{"n": 3}]},
+                         "the README does not support “Layer 1 defines the order; Layer 2 proves Lagrange's theorem.”"),
+                        # two answers for one sentence, conflicting, in either order: neither is the reading
+                        ({"sentences": [bad["sentences"][0], *good["sentences"]]},
+                         no + "answered more than once for sentence(s) 1"),
+                        ({"sentences": [*good["sentences"], bad["sentences"][0]]},
+                         no + "answered more than once for sentence(s) 1")):
+        launch, seen = writer_and_reader(OPENING, plan, [answer, answer])
+        assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True).why == "refused: " + why
+    # A reader that fails after writing its support for one sentence has not read the opening.
+    launch, seen = writer_and_reader(OPENING, plan, [good, good], exit_code=1)
+    got = overview.propose(*args, agent="claude", model="m", launch=launch, check=True)
+    assert got.new == "" and got.why == "refused: the reader of the opening did not finish (exit 1)" and len(seen) == 2
+    # A reader of the other family runs on that family's configured model, not on the writer's.
+    launch, seen = writer_and_reader(OPENING, plan, [good])
+    assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True, check_agent="codex").new
+    assert ctx.cfg.agents.codex_model in seen[0]["argv"] and "m" not in seen[0]["argv"]
+    launch, seen = writer_and_reader(OPENING, plan, [good])
+    assert overview.propose(*args, agent="claude", model="m", launch=launch, check=True, check_agent="claude").new
+    assert "m" in seen[0]["argv"]
+    # Without `check` no reader runs.
+    launch, seen = writer_and_reader(OPENING, plan, [])
+    assert overview.propose(*args, agent="claude", model="m", launch=launch).new and seen == []
+
+
 # --- the intake: a chain of such pushes carries the acceptance ---------------------------------------------
 
 def chain_gh(head_readme, lean_changed=False, comments=None, labels=("ai-found-no-errors",)):
