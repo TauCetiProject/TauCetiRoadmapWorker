@@ -48,7 +48,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .board import NAME_RE
 
@@ -58,6 +58,10 @@ BLOCKING = ("CYCLE", "UNRESOLVED", "HELD")
 NEW_ROADMAP = ("NO-NEEDS", "UNSECTIONED")      # blocking only for a roadmap that is not on main yet
 LINE = re.compile(r"^(?P<kind>CYCLE|UNRESOLVED|HELD|NO-NEEDS|UNSECTIONED):")
 TRACEBACK = "Traceback (most recent call last)"
+USAGE = 2               # the script's exit status when it refuses its arguments (argparse's `error`)
+# What the script says of a name more than one roadmap answers to (`roadmap_ids.Unresolved`), before it
+# lists them and asks for "the id or the path of the one meant".
+AMBIGUOUS = " is ambiguous: it names "
 UNAVAILABLE = f"the section check is unavailable in this checkout (it has no `{SCRIPT}`)"
 OFF = "the section check is turned off on this worker (`[gates] require_section_check = false`)"
 # The commits the check makes for itself: under an identity of their own, unsigned, with no hook run.
@@ -173,18 +177,38 @@ def execute(root: Path, command: list[str], timeout: int, script: str = SCRIPT, 
     return Process(output, errors, proc.returncode)
 
 
-def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int | None = None) -> SectionCheck:
+def ambiguous(done: Process) -> bool:
+    """Whether the script refused the roadmap's name because more than one roadmap answers to it: a
+    roadmap whose directory has the name of an archived one's (which keeps another id), for one."""
+    return not done.failure and done.returncode == USAGE and AMBIGUOUS in done.errors
+
+
+def run(root: Path, name: str, base: str = "", new: bool = False, timeout: int | None = None,
+        path: str = "") -> SectionCheck:
     """The checkout's own script on the roadmap `name`, from the checkout's root, bounded by `timeout`
-    (default `TIMEOUT`), as `execute` runs it."""
+    (default `TIMEOUT`), as `execute` runs it. The script takes a roadmap by id, by directory name or by
+    path, and refuses a name that two roadmaps answer to; it is then run once more with `path`, the
+    roadmap's directory relative to the root, which names one roadmap only. A script that knows no
+    paths never calls a name ambiguous, so it is never given one."""
     if not available(root):
         return SectionCheck()
     limit = timeout or TIMEOUT
-    done = execute(root, [sys.executable, SCRIPT, *(("--base", base) if base else ()), "--roadmap", name], limit)
+    command = [sys.executable, SCRIPT, *(("--base", base) if base else ()), "--roadmap"]
+    done = execute(root, [*command, name], limit)
+    if path and path != name and ambiguous(done):
+        done = execute(root, [*command, path], limit)
     if done.failure:
         return SectionCheck(ran=True, new=new, base=base, failure=done.failure)
     check = classify(done.output, done.errors, done.returncode, new)
     check.base = base
     return check
+
+
+def directory(readme: str) -> str:
+    """The directory of a roadmap whose README is `readme` (a path relative to the root), as the script
+    takes a roadmap by path: `TauCetiRoadmap/Name` of `TauCetiRoadmap/Name/README.md`."""
+    folder = PurePosixPath(readme).parent.as_posix().strip("/")
+    return "" if folder in ("", ".") else folder
 
 
 class GitFailed(Exception):
@@ -236,7 +260,7 @@ def in_place(root: Path, name: str, readme: str, base: str = "") -> SectionCheck
         except (GitFailed, OSError, subprocess.SubprocessError) as exc:
             return SectionCheck(ran=True, failure=f"no merge base with {base}: {exc}")
     new = bool(rev) and _git(root, "cat-file", "-e", f"{rev}:{readme}").returncode != 0
-    return run(root, name, base=rev, new=new)
+    return run(root, name, base=rev, new=new, path=directory(readme))
 
 
 SCRIPTS = SCRIPT.rsplit("/", 1)[0]       # the content repository's scripts directory
@@ -459,7 +483,7 @@ def cloned_tree(root: Path, name: str, readme: str, base: str, checker: str,
             except (GitFailed, OSError, subprocess.SubprocessError) as exc:
                 return SectionCheck(ran=True, failure=f"no merge base with {base}: {exc}")
         new = bool(rev) and _git(root, "cat-file", "-e", f"{rev}:{readme}").returncode != 0
-        return replace(run(tree, name, base=rev, new=new), suppliers=written)
+        return replace(run(tree, name, base=rev, new=new, path=directory(readme)), suppliers=written)
 
 
 def roadmap_readme(root: Path, active_dir: str, name: str) -> Path:
@@ -510,7 +534,8 @@ def overlay(content: Path, name: str, readme: str, active_dir: str, readmes: dic
             _must(tree, *COMMIT, "--allow-empty", "-m", "candidate")
         except (GitFailed, OSError, subprocess.SubprocessError) as exc:
             return SectionCheck(ran=True, failure=f"no copy of the content checkout to check in: {exc}")
-        return replace(run(tree, name, base=head, new=new), suppliers=written)
+        return replace(run(tree, name, base=head, new=new, path=target.parent.relative_to(tree).as_posix()),
+                       suppliers=written)
 
 
 def check_readme(readme: Path, name: str, content: Path, active_dir: str, base: str = "",
