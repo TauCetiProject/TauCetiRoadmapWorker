@@ -1340,8 +1340,9 @@ is over 4 MB (`sections.MAX_SUPPLIER_BYTES`: "its README is larger than the boun
 first 32 cited (`sections.MAX_SUPPLIERS`: "over the bound on suppliers", each named), when its README
 cannot be read, when the tree has a roadmap of that name in another case, and when the check does
 not complete with it ("the checker stopped on its README", "the checker did not finish in time").
-That path is bounded to three runs besides the first, so at most four times the check's five
-minutes: one with all the suppliers; then one without those the script's error names, or, when it
+That path is bounded to three runs besides the first, so at most four runs of up to the check's
+five minutes each (a run is repeated once, by the roadmap's path, when the script refuses the
+roadmap's name as one that two roadmaps answer to): one with all the suppliers; then one without those the script's error names, or, when it
 names none, one with each half of them, the half that completes alone being read. When the last run
 fails too the first run stands. Such a supplier never fails the section check of the roadmap that
 cites it. The dependency itself is the README's citation, from which the "Merge order" paragraph of

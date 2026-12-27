@@ -35,6 +35,11 @@ and when the check does not complete with it (the script stops on it, or runs ou
 supplier never fails the check of a roadmap, and the runs it can cost are bounded (three besides the
 first, `with_suppliers`). The result names the suppliers read and those left out, with why in fixed
 words that carry nothing of the script's output (`SectionCheck.suppliers`, `SectionCheck.left_out`).
+
+The script takes a roadmap by id, by directory name or by path. A name that more than one roadmap
+answers to (a roadmap whose directory has the name of an archived one's, which keeps another id) it
+refuses as ambiguous; the worker then runs it once more with the path of the roadmap's folder in
+the tree, which only that roadmap has (`run`, `ambiguous`, `directory`).
 """
 
 from __future__ import annotations
@@ -58,7 +63,7 @@ BLOCKING = ("CYCLE", "UNRESOLVED", "HELD")
 NEW_ROADMAP = ("NO-NEEDS", "UNSECTIONED")      # blocking only for a roadmap that is not on main yet
 LINE = re.compile(r"^(?P<kind>CYCLE|UNRESOLVED|HELD|NO-NEEDS|UNSECTIONED):")
 TRACEBACK = "Traceback (most recent call last)"
-USAGE = 2               # the script's exit status when it refuses its arguments (argparse's `error`)
+USAGE = 2               # the script's exit status when it refuses its arguments
 # What the script says of a name more than one roadmap answers to (`roadmap_ids.Unresolved`), before it
 # lists them and asks for "the id or the path of the one meant".
 AMBIGUOUS = " is ambiguous: it names "
@@ -350,7 +355,8 @@ def with_suppliers(first: SectionCheck, suppliers: dict[str, Supplier] | None,
     read), the names after the first `MAX_SUPPLIERS` (each named), a README that cannot be read, a name
     the tree has in another case (`add_readmes`), and the suppliers with which the check does not
     complete. The failure path is bounded: besides `first`, at most three runs, so the check takes at
-    most four times `TIMEOUT` whatever the suppliers. One run with all of them; when it does not
+    most four runs whatever the suppliers, each of up to `TIMEOUT`, or twice that when the name is one
+    two roadmaps answer to and the run is repeated by path (`run`). One run with all of them; when it does not
     complete, either one without those the script's error names (`.../<Name>/README.md`), or, when it
     names none, one with each half of them, the half that completes alone being read and the other left
     out (when both or neither complete alone, none is read). When the last run does not complete either,
