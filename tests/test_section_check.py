@@ -59,7 +59,7 @@ def roadmap(root, name, readme=CLEAN_README):
     (folder / "metadata.toml").write_text('topic = "math.GR"\n')
 
 
-def content(tmp_path, script=True, sibling=False):
+def content(tmp_path, script=True, sibling=False, text=None):
     """A clone of a content repository whose main holds the roadmap Later (and, with `script`, the
     section check, importing a module of its own directory with `sibling`, as the real one does); the
     clone adds the roadmap Toy on a branch."""
@@ -69,7 +69,7 @@ def content(tmp_path, script=True, sibling=False):
     roadmap(seed, "Later")
     if script:
         (seed / sections.SCRIPT).parent.mkdir(parents=True)
-        (seed / sections.SCRIPT).write_text(("import fake_sections_lib\n" if sibling else "") + FAKE_SCRIPT)
+        (seed / sections.SCRIPT).write_text(("import fake_sections_lib\n" if sibling else "") + (text or FAKE_SCRIPT))
     if sibling:
         (seed / sections.SCRIPT).with_name("fake_sections_lib.py").write_text("KINDS = ('CYCLE',)\n")
     git(seed, "add", "-A")
@@ -940,3 +940,148 @@ def test_the_real_checker_stopping_on_a_supplier_leaves_it_out(real, review):
     assert check.findings == [("UNRESOLVED: TauCetiRoadmap/RankTestsZz/README.md:7: SpectralZz §1.1: no roadmap has "
                                "that name")]
     assert check.left_out == [f"SpectralZz (#12 at {'a' * 7}): {sections.STOPPED}"]        # (no output of the script)
+
+
+# --- a name two roadmaps answer to --------------------------------------------------------------------
+
+# The real script takes a roadmap by id, by directory name or by path, and refuses a bare name that two
+# roadmaps answer to (an archived roadmap keeps its directory name under another id). This one refuses
+# every bare name the spec lists as `twins`, in the real one's words, and accepts a path.
+TWIN_SCRIPT = textwrap.dedent("""\
+    import json, os, sys
+    spec = json.load(open(os.environ["FAKE_SECTIONS"]))
+    with open(spec["log"], "a") as log:
+        log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+    ref = sys.argv[sys.argv.index("--roadmap") + 1]
+    if spec.get("usage"):
+        sys.stderr.write("usage: check_sections.py [--base REV]\\ncheck_sections.py: error: " + spec["usage"] + "\\n")
+        sys.exit(2)
+    if "/" not in ref and ref in spec.get("twins", []):
+        sys.stderr.write("usage: check_sections.py [--base REV]\\ncheck_sections.py: error: " + repr(ref)
+                         + " is ambiguous: it names TauCetiRoadmap/" + ref + " (id " + ref + ") and Completed/" + ref
+                         + " (id " + ref + "Archived); write the id or the path of the one meant\\n")
+        sys.exit(spec.get("refusal", 2))
+    for line in spec.get("lines", []):
+        print(line)
+    sys.exit(spec.get("code", 0))
+    """)
+
+
+def twin_tree(tmp_path):
+    root = tmp_path / "tree"
+    (root / sections.SCRIPT).parent.mkdir(parents=True)
+    (root / sections.SCRIPT).write_text(TWIN_SCRIPT)
+    return root
+
+
+def roadmap_args(fake):
+    return [call["argv"][call["argv"].index("--roadmap") + 1] for call in fake.calls()]
+
+
+def test_a_name_two_roadmaps_answer_to_is_checked_again_by_its_path(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(twins=["Twin"])
+    check = sections.run(root, "Twin", base="abc123", path="TauCetiRoadmap/Twin")
+    assert check.ran and check.ok and not check.failure and check.base == "abc123"
+    assert roadmap_args(fake) == ["Twin", "TauCetiRoadmap/Twin"]
+    assert all(call["argv"][:2] == ["--base", "abc123"] for call in fake.calls())     # the same check, both times
+
+
+def test_the_findings_of_the_run_by_path_are_the_checks_findings(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(twins=["Twin"], lines=["CYCLE: Twin §1.1 -> §1.1"], code=1)
+    check = sections.run(root, "Twin", path="TauCetiRoadmap/Twin")
+    assert check.findings == ["CYCLE: Twin §1.1 -> §1.1"] and not check.failure and not check.ok
+
+
+def test_a_name_one_roadmap_answers_to_is_run_once(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(twins=["Twin"])
+    assert sections.run(root, "Toy", path="TauCetiRoadmap/Toy").ok and roadmap_args(fake) == ["Toy"]
+
+
+def test_without_a_path_an_ambiguous_name_stays_a_failure_of_the_check(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(twins=["Twin"])
+    check = sections.run(root, "Twin")
+    assert check.failure.startswith(f"{sections.SCRIPT} exited 2") and "is ambiguous" in check.failure
+    assert roadmap_args(fake) == ["Twin"]
+
+
+def test_another_refusal_of_the_arguments_is_not_run_again(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(usage="unrecognized arguments: --frobnicate")
+    check = sections.run(root, "Twin", path="TauCetiRoadmap/Twin")
+    assert check.failure.startswith(f"{sections.SCRIPT} exited 2") and roadmap_args(fake) == ["Twin"]
+
+
+def test_a_path_the_script_also_refuses_is_a_failure_after_two_runs(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    (root / sections.SCRIPT).write_text(TWIN_SCRIPT.replace('"/" not in ref and ', ""))
+    fake(twins=["Twin", "TauCetiRoadmap/Twin"])
+    check = sections.run(root, "Twin", path="TauCetiRoadmap/Twin")
+    assert check.failure.startswith(f"{sections.SCRIPT} exited 2") and len(fake.calls()) == 2
+
+
+@pytest.mark.parametrize("readme,folder", [
+    ("TauCetiRoadmap/Toy/README.md", "TauCetiRoadmap/Toy"),
+    ("TauCetiRoadmap/Family/Toy/README.md", "TauCetiRoadmap/Family/Toy"),
+    ("./TauCetiRoadmap/Toy/README.md", "TauCetiRoadmap/Toy"),
+    ("README.md", ""),
+])
+def test_the_directory_of_a_readme_is_the_path_the_script_takes(readme, folder):
+    assert sections.directory(readme) == folder
+
+
+def test_the_gates_check_of_a_tree_names_an_ambiguous_roadmap_by_its_path(tmp_path, fake):
+    wt = content(tmp_path, text=TWIN_SCRIPT)
+    fake(twins=["Toy"])
+    check = sections.check_tree(wt, "Toy", "TauCetiRoadmap/Toy/README.md", "origin/main")
+    assert check.ran and check.ok and check.new
+    assert roadmap_args(fake) == ["Toy", "TauCetiRoadmap/Toy"]
+
+
+def test_a_head_under_review_with_an_ambiguous_name_is_checked_by_its_path(tmp_path, fake):
+    wt = content(tmp_path, text=TWIN_SCRIPT)
+    fake(twins=["Toy"])
+    check = sections.check_tree(wt, "Toy", "TauCetiRoadmap/Toy/README.md", "origin/main", checker="origin/main")
+    assert check.ran and check.ok, check.failure
+    assert roadmap_args(fake) == ["Toy", "TauCetiRoadmap/Toy"]
+
+
+def test_an_overlay_of_an_ambiguous_roadmap_is_checked_by_its_path(tmp_path, fake):
+    wt = content(tmp_path, text=TWIN_SCRIPT)
+    git(wt, "checkout", "-q", "origin/main")
+    fake(twins=["Later"])
+    check = sections.check_overlay(wt, "Later", CLEAN_README + "\nMore.\n", "TauCetiRoadmap")
+    assert check.ran and check.ok and not check.new, check.failure
+    assert roadmap_args(fake) == ["Later", "TauCetiRoadmap/Later"]
+
+
+def test_the_words_of_ambiguity_under_another_exit_status_are_not_run_again(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    fake(twins=["Twin"], refusal=1)
+    check = sections.run(root, "Twin", path="TauCetiRoadmap/Twin")
+    assert roadmap_args(fake) == ["Twin"] and not check.ok
+
+
+def test_a_roadmap_already_named_by_its_path_is_run_once(tmp_path, fake):
+    root = twin_tree(tmp_path)
+    (root / sections.SCRIPT).write_text(TWIN_SCRIPT.replace('"/" not in ref and ', ""))
+    fake(twins=["TauCetiRoadmap/Twin"])
+    check = sections.run(root, "TauCetiRoadmap/Twin", path="TauCetiRoadmap/Twin")
+    assert check.failure.startswith(f"{sections.SCRIPT} exited 2") and len(fake.calls()) == 1
+
+
+def test_an_overlay_of_a_nested_ambiguous_roadmap_is_checked_by_its_nested_path(tmp_path, fake):
+    wt = content(tmp_path, text=TWIN_SCRIPT)
+    git(wt, "checkout", "-q", "origin/main")
+    folder = wt / "TauCetiRoadmap" / "Family" / "Nested"
+    folder.mkdir(parents=True)
+    (folder / "README.md").write_text(CLEAN_README)
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "-m", "a nested roadmap")
+    fake(twins=["Nested"])
+    check = sections.check_overlay(wt, "Nested", CLEAN_README + "\nMore.\n", "TauCetiRoadmap")
+    assert check.ran and check.ok and not check.new, check.failure
+    assert roadmap_args(fake) == ["Nested", "TauCetiRoadmap/Family/Nested"]
