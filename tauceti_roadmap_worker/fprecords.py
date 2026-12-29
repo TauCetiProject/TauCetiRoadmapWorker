@@ -1887,20 +1887,29 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     `kept`: the transitions of such a set, where the entries of its digest, grouped before anything else of them is
     read as the check groups them, agree on one kind and all have that count. `lost`: a transition in neither
     `asked` nor `same` that would have no kind though the record speaks of it (`Transition.said`, or an unconfirmed
-    `[[roadmap]]` entry of its roadmap); and one of `asked` that entries of one kind may cover, by the digest of
-    what its roadmap has left or of its whole set, without being confirmed. Raises TreeProblem when the check does
+    `[[roadmap]]` entry of its roadmap); and one of `asked` that entries of one kind may cover without being
+    confirmed, by the digest of what its roadmap has left with those `[[section]]` entries, or with only the ones that
+    have a kind (the check prints no digest while an entry lacks one, so an entry is of no other current set). Raises TreeProblem when the check does
     not print the sets."""
     out = EarlySets()
     if not insp.check.early or not insp.own:
         return out
     named = own_entries(insp).named & {t.transition for t in insp.transitions}
-    sets = insp.whole
-    if named:
+    with_kind = {t for t in named if any(isinstance(e, dict) and e.get("kind") in KINDS
+                                         and (e.get("key"), e.get("from_fp"), e.get("to_fp")) == t
+                                         for e in insp.own_record["section"])}
+
+    def left_by(some: set[tuple]) -> dict[str, tuple[str, int]]:
+        if not some:
+            return insp.whole
         run = tree.run({insp.own[0]: render([{"key": k, "from_fp": a, "to_fp": b, "fp_rule": insp.fp_rule,
-                                              "kind": KINDS[0]} for k, a, b in sorted(named)], [])})
+                                              "kind": KINDS[0]} for k, a, b in sorted(some)], [])})
         if not run.completed or run.early or run.incomplete or run.problems:
             raise TreeProblem("the check does not print the sets the [[section]] entries leave")
-        sets = run.roadmaps
+        return run.roadmaps
+
+    sets = left_by(named)
+    settled = sets if with_kind == named else left_by(with_kind)
     entries = insp.own_record.get("roadmap")
     groups: dict[str, dict[str, list[dict]]] = {}
     for e in entries if isinstance(entries, list) else []:
@@ -1926,7 +1935,7 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
             continue
         open_ = {d: kinds_of[(t.roadmap, d)] for d in groups.get(t.roadmap, {}) if (t.roadmap, d) not in confirmed}
         if t.transition in wanted:
-            current = {x[t.roadmap][0] for x in (sets, insp.whole) if t.roadmap in x}
+            current = {x[t.roadmap][0] for x in (sets, settled) if t.roadmap in x}
             if any(len(kinds) == 1 and kinds <= set(KINDS) for d, kinds in open_.items() if d in current):
                 out.lost.append(t)
         elif t.said or any(kinds & set(KINDS) for kinds in open_.values()):
