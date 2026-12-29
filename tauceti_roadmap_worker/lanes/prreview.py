@@ -2663,7 +2663,11 @@ class PRReviewLane(Lane):
                 return RECORD_SEVERAL.format(pr=number), "", []
             asked, same = fprecords.repair_units(insp, readme, before)
             # (a record the check stops at: the sets its [[roadmap]] entries verifiably classify keep their kinds)
-            sets = fprecords.early_sets(insp)
+            try:
+                early = fprecords.early_sets(tree, insp, asked, same)
+            except fprecords.TreeProblem as exc:
+                raise LaneError(str(exc)) from exc
+            sets = early.kept
             same |= {t.transition: sets[t.transition] for t in asked if t.transition in sets}
             asked = [t for t in asked if t.transition not in sets]
             known = fprecords.told_apart(insp, before)
@@ -2692,6 +2696,8 @@ class PRReviewLane(Lane):
                 # classified in the record as it stands: an entry the worker does not carry classifies them, and
                 # writing would take it away. Told before any kind is asked for.)
                 raise left("misread")
+            if early.lost:
+                raise left("unread")
             if given is not None:
                 kinds = fprecords.kept_kinds(given, asked, same, known, insp.own_record)
                 if kinds is None:
@@ -2723,8 +2729,6 @@ class PRReviewLane(Lane):
                             or ["units stay unclassified"])
                 self.note(ws, f"fingerprint record: the record was not confirmed; why is kept in {REPAIR_ERRORS}")
                 raise left("refused")
-            if fprecords.early_lost(insp, rec.remaining):
-                raise left("unread")
             without = sum(1 for t in rec.remaining if t.file == readme)
             # (by the two texts of the record: the count cannot differ from what was written)
             gone = fprecords.left_out(insp.own_record, None if rec.remove else rec.text)

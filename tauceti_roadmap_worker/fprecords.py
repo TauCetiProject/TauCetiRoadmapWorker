@@ -1873,35 +1873,65 @@ def stale_waits(insp: Inspection, readme: str, stale: list[tuple]) -> bool:
     return any(f"{s[2]}.".startswith(f"{r}.") for s in stale for r in others)
 
 
-def early_sets(insp: Inspection) -> dict[tuple, tuple[str, str]]:
-    """Transition -> (kind, note), for a record the check stops at (`FingerprintCheck.early`, so that it reads
-    nothing in it as classified and `own_entries` carries no `[[roadmap]]` entry): those of each roadmap whose
-    `[[roadmap]]` entry has exactly the digest and count the check printed for the roadmap's whole set with the
-    record set aside (`Inspection.whole`), with one kind, and of which no `[[section]]` entry names a unit (the
-    entry's set would then be a part of the whole). {} for any other record."""
-    if not insp.check.early or insp.incomplete or insp.own_mismatch:
-        return {}
-    listed = {table: [e for e in entries if isinstance(e, dict)] if isinstance(
-        entries := insp.own_record.get(table), list) else [] for table in ("section", "roadmap")}
-    named = {str(e.get("key")).split(".", 1)[0] for e in listed["section"]}
-    out = {}
-    for roadmap, whole in insp.whole.items():
-        entries = [e for e in listed["roadmap"] if e.get("roadmap") == roadmap
-                   and (e.get("digest"), e.get("sections"), e.get("fp_rule")) == (*whole, insp.fp_rule)]
-        kinds = [e.get("kind") for e in entries]
-        if roadmap in named or not entries or kinds[0] not in KINDS or any(k != kinds[0] for k in kinds):
+@dataclass
+class EarlySets:
+    """(`early_sets`) What the `[[roadmap]]` entries give of a record the check stops at."""
+    kept: dict[tuple, tuple[str, str]] = field(default_factory=dict)    # transition -> (kind, note), confirmed
+    lost: list[Transition] = field(default_factory=list)    # those whose kind writing the record again would drop
+
+
+def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same) -> EarlySets:
+    """For a record the check stops at (`FingerprintCheck.early`: it reads nothing in it as classified, and
+    `own_entries` carries no `[[roadmap]]` entry); nothing for any other. The check is run with a kind for each
+    transition a `[[section]]` entry names, so that it prints the digest and count of what each roadmap has left.
+    `kept`: the transitions of such a set, where the entries of its digest, grouped before anything else of them is
+    read as the check groups them, agree on one kind and all have that count. `lost`: a transition in neither
+    `asked` nor `same` that would have no kind though the record speaks of it (`Transition.said`, or an unconfirmed
+    `[[roadmap]]` entry of its roadmap); and one of `asked` that entries of one kind may cover, by the digest of
+    what its roadmap has left or of its whole set, without being confirmed. Raises TreeProblem when the check does
+    not print the sets."""
+    out = EarlySets()
+    if not insp.check.early or not insp.own:
+        return out
+    named = own_entries(insp).named & {t.transition for t in insp.transitions}
+    sets = insp.whole
+    if named:
+        run = tree.run({insp.own[0]: render([{"key": k, "from_fp": a, "to_fp": b, "fp_rule": insp.fp_rule,
+                                              "kind": KINDS[0]} for k, a, b in sorted(named)], [])})
+        if not run.completed or run.early or run.incomplete or run.problems:
+            raise TreeProblem("the check does not print the sets the [[section]] entries leave")
+        sets = run.roadmaps
+    entries = insp.own_record.get("roadmap")
+    groups: dict[str, dict[str, list[dict]]] = {}
+    for e in entries if isinstance(entries, list) else []:
+        if isinstance(e, dict) and _text(e.get("roadmap"), e.get("digest")):
+            groups.setdefault(e["roadmap"], {}).setdefault(e["digest"], []).append(e)
+    kinds_of = {(r, d): {str(e.get("kind")) for e in es if _count(e.get("fp_rule")) and e["fp_rule"] == insp.fp_rule}
+                for r, by_digest in groups.items() for d, es in by_digest.items()}
+    confirmed = set()
+    for roadmap, (digest, count) in sets.items():
+        found = [e for e in groups.get(roadmap, {}).get(digest, []) if _count(e.get("fp_rule"))
+                 and e["fp_rule"] == insp.fp_rule]
+        kinds = kinds_of.get((roadmap, digest), set())
+        if len(kinds) != 1 or not kinds <= set(KINDS) \
+                or any(not _count(e.get("sections")) or e["sections"] != count for e in found):
             continue
-        note = entries[0].get("note")
-        out.update({t.transition: (kinds[0], note if isinstance(note, str) else "")
-                    for t in insp.transitions if t.roadmap == roadmap})
+        confirmed.add((roadmap, digest))
+        note = found[0].get("note")
+        out.kept.update({t.transition: (found[0]["kind"], note if isinstance(note, str) else "")
+                         for t in insp.transitions if t.roadmap == roadmap and t.transition not in named})
+    wanted = {t.transition for t in asked}
+    for t in insp.unclassified:
+        if t.transition in out.kept or t.transition in same:
+            continue
+        open_ = {d: kinds_of[(t.roadmap, d)] for d in groups.get(t.roadmap, {}) if (t.roadmap, d) not in confirmed}
+        if t.transition in wanted:
+            current = {x[t.roadmap][0] for x in (sets, insp.whole) if t.roadmap in x}
+            if any(len(kinds) == 1 and kinds <= set(KINDS) for d, kinds in open_.items() if d in current):
+                out.lost.append(t)
+        elif t.said or any(kinds & set(KINDS) for kinds in open_.values()):
+            out.lost.append(t)
     return out
-
-
-def early_lost(insp: Inspection, left: list[Transition]) -> list[Transition]:
-    """Of the transitions `left` that a record written in place of one the check stops at would leave without a
-    kind, those the old record speaks of (`Transition.said`): whether its entry was right cannot be told, so
-    writing would drop a kind and a note somebody gave."""
-    return [t for t in left if insp.check.early and t.said]
 
 
 def left_out(record: dict, text: str | None) -> int:

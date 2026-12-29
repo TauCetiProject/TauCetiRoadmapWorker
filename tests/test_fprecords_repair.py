@@ -1223,20 +1223,35 @@ def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(
 
 
 @needs_git
-@pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section"])
+@pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section", "two-kinds", "count",
+                                  "true-count", "hidden", "own-part", "own-part-count", "own-hidden"])
 def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_path, fake, monkeypatch, case):  # noqa: F811
-    """Alpha.1 (Beta.1 in `own-set`) has the check's placeholder for a kind, so the check reads nothing as classified,
-    and the other roadmap has a [[roadmap]] entry. Its kind and note are kept where its digest is that of the
-    roadmap's whole set; else the record is left as it is."""
-    alpha, beta, placeholder = changes("Alpha", 1), changes("Beta", 2), fprecords.PLACEHOLDER
-    if case == "own-set":
-        text = entry(beta[0], placeholder) + roadmap_entry("Alpha", "strengthened", 1, digest_of(alpha), "sharper")
-        beta = beta[:1]
-    else:
-        text = entry(alpha[0], placeholder) + roadmap_entry("Beta", "strengthened", 2, digest_of(
-            beta if case == "set" else beta[1:] if case == "with-a-section" else alpha), "sharper")
-        text = text.replace("sections = 2", "sections = 1") + entry(beta[0], "editorial") \
-            if case == "with-a-section" else text
+    """A [[section]] entry has the check's placeholder for a kind, so the check reads nothing as classified. The kind
+    and note of a [[roadmap]] entry are kept where its digest and count are of what the [[section]] entries leave of
+    its roadmap and no entry of that digest gives another kind; else the record is left as it is, and no kind asked
+    for."""
+    placeholder, sharper = fprecords.PLACEHOLDER, ("strengthened", "sharper")
+    alpha, beta = changes("Alpha", 2 if case.startswith("own-") and case != "own-set" else 1), changes("Beta", 2)
+    first, rest = entry(alpha[0], placeholder), [("Beta.1", *sharper), ("Beta.2", *sharper)]
+
+    def bulk(name, cs, count=None, kind="strengthened"):
+        return roadmap_entry(name, kind, len(cs) if count is None else count, digest_of(cs), "sharper")
+
+    text, kept = {
+        "set": (first + bulk("Beta", beta), rest),
+        "own-set": (entry(beta[0], placeholder) + bulk("Alpha", alpha), [("Alpha.1", *sharper)]),
+        "old-digest": (first + bulk("Beta", alpha), None),
+        "with-a-section": (first + entry(beta[0], "editorial") + bulk("Beta", beta[1:]),
+                           [("Beta.1", "editorial", ""), rest[1]]),
+        "two-kinds": (first + bulk("Beta", beta, kind="editorial") + bulk("Beta", beta, 3), None),
+        "count": (first + bulk("Beta", beta, 3), None),
+        "true-count": (first + entry(beta[0], "editorial") + bulk("Beta", beta[1:], "true"), None),
+        "hidden": (first + entry(beta[0], placeholder) + bulk("Beta", beta), None),
+        "own-part": (first + bulk("Alpha", alpha[1:]), [("Alpha.2", *sharper)]),
+        "own-part-count": (first + bulk("Alpha", alpha[1:], 2), None),
+        "own-hidden": (first + bulk("Alpha", alpha), None)}[case]
+    if case.startswith("own-"):
+        beta = beta[:1] if case == "own-set" else []
     root, main, head = content(tmp_path, own={OWN: text})
     fake([*alpha, *beta])
     lane, job, ws, ctx = repair_ws(tmp_path, root, head)
@@ -1244,14 +1259,14 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
     kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"}, briefs)
     lane.follow_record(job, ctx, ws, head)
     tip = git(root, "rev-parse", "HEAD")
-    if case in ("set", "own-set"):
-        kept = ["Alpha.1"] if case == "own-set" else ["Beta.1", "Beta.2"]
-        assert git(root, "rev-parse", "HEAD~1") == head and len(briefs) == (case == "set")
-        assert entries(root) == [("Alpha.1", "editorial", "")] * (case == "set") + [(k, "strengthened", "sharper") for k in kept]
-        assert reading(tmp_path, root, main, tip) == ((1, 2, 0, 0) if case == "set" else (0, 1, 1, 0))
-    else:
-        assert tip == head and (root / OWN).read_text() == text
+    if kept is None:
+        assert tip == head and (root / OWN).read_text() == text and not briefs
         assert lane_prreview.record_line(ws) == left_line("unread") and lane.record_failed(ws, tip)
+        return
+    asked = [("Alpha.1", "editorial", "")] if case != "own-set" else []
+    assert git(root, "rev-parse", "HEAD~1") == head and len(briefs) == len(asked)
+    assert sorted(entries(root)) == sorted([*asked, *kept])
+    assert reading(tmp_path, root, main, tip)[2:] == ((1, 0) if case == "own-set" else (0, 0))
 
 
 @needs_git
