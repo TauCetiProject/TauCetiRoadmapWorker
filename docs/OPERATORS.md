@@ -1580,18 +1580,21 @@ no count, and the check's and the kinds file's own words are kept in the job fol
 `repair-record-errors.txt`, never in the reply. Or that the record could not be checked (the same file says
 why): the pull request has several record files of its own, the worker cannot read the record as the check does, or the
 review kept no units for the head it read (its own check met a conflict or did not run to its end).
-The repair's brief says that the worker writes the record, so a point asking only for that is answered as
-`applied`; a small correction about the record that an earlier repair deferred as outside the folder no
-longer stands, and a later review raises it again. Nothing of this step fails a repair, and it leaves the
-worktree with no file of the further run (files git ignores apart). When the pull
-request moved while the repair ran and the repair is put on top of the new head (another folder's repair of the same head was pushed first, and may have written the same
-record), the record's commit is not carried with it: the record is built again on that head from the
-kinds the agent gave (kept in the job folder, `repair-kinds.json`, with the agent's own notes and the
-heads they are kept for), with no further run, and only while those kinds are for exactly the changes
-found there; a carry that is stopped inside this step is made again as it was. Where nothing is kept for
-the carried head (the record was left as it is, the step had nothing to write, or the step did not run
-to its end there: it was turned off since, or its job folder failed), every commit of the repair that
-is carried is carried as it is, and a sentence the step had left, or the one owed for a record's commit
+The repair's brief says that the worker writes the record, so a point asking only for that is
+answered as `applied`, and the reply ends with what became of it. When a record the review found
+behind could not be written, the reply says so though the head did not change, and `carry_minor`
+settles nothing; a small correction about the record that an earlier repair deferred as outside the
+folder no longer stands, and a later review raises it again. Nothing of this step fails a repair,
+and it leaves the worktree with no file of the further run (files git ignores apart). When the pull
+request moved while the repair ran and the repair is put on top of the new head (another folder's
+repair of the same head was pushed first, and may have written the same record), the record's commit
+is not carried with it: the record is built again on that head from the kinds the agent gave (kept
+in the job folder, `repair-kinds.json`, with the agent's own notes and the heads they are kept for),
+with no further run, and only while those kinds are for exactly the changes found there; a carry
+that is stopped inside this step is made again as it was. Where nothing is kept for the carried head
+(the record was left as it is, the step had nothing to write, or the step did not run to its end
+there: it was turned off since, or its job folder failed), every commit of the repair that is
+carried is carried as it is, and a sentence the step had left, or the one owed for a record's commit
 left behind, is the one that says the record could not be checked.
 
 **The review reads the kinds.** With `[prreview] fingerprint_report` (on by default) each review job runs

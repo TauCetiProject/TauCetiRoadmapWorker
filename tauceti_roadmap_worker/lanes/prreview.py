@@ -1418,8 +1418,9 @@ and later reviews of this folder do not raise it again."""
 # With `[prreview] repair_record`: what the repair answers to a point `follow_record` settles after it.
 RECORD_BRIEF = """The pull request's fingerprint record (`goals/fingerprint-changes/`) is written by the worker \
 after your repair: it asks you then for the kind of every unit of this folder the record leaves without one, and \
-drops the entries that classify nothing. A point that asks for only that is `applied`: say in its section that the \
-worker writes the record after this repair, and do not call it `outside this folder`. You never edit the record. A \
+drops the entries that classify nothing. A point that asks for only that is `applied`: say in its section only \
+that it is left to the worker's record step, whose outcome this reply gives at its end, and do not call it `outside \
+this folder`. You never edit the record. A \
 point that says a kind already given is wrong is not settled by that step."""
 
 
@@ -2596,6 +2597,11 @@ class PRReviewLane(Lane):
             return False
         return before is not None and fprecords.record_gaps(before, stale)
 
+    def record_failed(self, ws: Workspace, tip: str) -> bool:
+        """Whether the review found the record behind and the repair, whose head is `tip`, wrote none:
+        `follow_record` left a sentence that says why (`record_line`)."""
+        return bool(record_line(ws)) and not record_given(ws, tip)[1] and self.record_behind(ws)
+
     @staticmethod
     def keep_errors(ws: Workspace, lines: list[str]) -> None:
         """(`follow_record`) Why the record did not follow, in the job folder (REPAIR_ERRORS) only."""
@@ -3167,7 +3173,8 @@ class PRReviewLane(Lane):
         carried onto, when the pull request moved meanwhile; `folders`: the roadmap folders of the pull
         request the repair's push changed; `outside`: it changed a file outside them (a merge of the
         base branch, a family index), the pull request's own fingerprint-change record apart
-        (`own_record_files`); `findings` and `lines`."""
+        (`own_record_files`); `findings` and `lines`. None too when the review found that record behind
+        and the repair could not bring it up to date (`record_failed`): nothing is settled then."""
         cfg = ctx.cfg
         report = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
         accepted = self.verdict(job, ctx, ws).get("status") == "accepted"
@@ -3177,6 +3184,8 @@ class PRReviewLane(Lane):
             return None          # (a pass before the final review settles nothing: that review follows)
         head = ws.extra["head"]
         new, onto = repaired_head(ctx, job) or head, carried_onto(ctx, job)
+        if self.record_failed(ws, new):
+            return None
         active, own = cfg.roadmap.active_dir.strip("/"), board.prreview_folder(job)
         record = {"from": head, "head": new, "findings": findings, "lines": 0, "folders": [],
                   **({"corrections": True} if accepted else {})}
@@ -3388,12 +3397,13 @@ class PRReviewLane(Lane):
             minor = self.carry_record(job, ctx, ws)
             if minor:
                 note = "\n\n".join(x for x in (note, minor_note(minor)) if x)
-            if new != head and (said := record_line(ws)):
+            # (said of an unchanged head too: its record was behind and could not be written)
+            if said := record_line(ws):
                 note = "\n\n".join(x for x in (note, said) if x)
             try:
                 label = push_and_reply(self, ctx, job, ws, report.read_text(encoding="utf-8"), answered, gate,
                                        branch=ws.extra["pr_branch"], base=onto or head, moved=new != head,
-                                       reply=REPAIR_COMMENT, note=note,
+                                       reply=REPAIR_COMMENT, note=note, unmade=self.record_failed(ws, new),
                                        after_push=lambda: text.append(self.deliver_text(job, ctx, ws)),
                                        text_changed=lambda: any(text_rewritten(x) for x in text))
                 break
@@ -3407,7 +3417,8 @@ class PRReviewLane(Lane):
             wrote = f" with {base_branch(ctx, ws)} merged at {merged[:7]}{wrote}"
         return (f"repaired at {new[:7]}{wrote} and answered the review ({label})" if new != head
                 else f"answered the review, no change to the files needed{wrote} ({label})" if wrote
-                else f"answered the review, no change needed ({label})")
+                else f"answered the review, the fingerprint record not brought up to date ({label})"
+                if self.record_failed(ws, new) else f"answered the review, no change needed ({label})")
 
     def refuse_moved(self, job: Job, ctx: Context, ws: Workspace, head: str) -> None:
         """Before the repair agent runs: no repair is made for a pull request whose branch has already
@@ -3477,6 +3488,7 @@ class PRReviewLane(Lane):
         (another folder's repair of the same head, which made the same merge), and the repair's own
         commits, the ones after the merge, are put on top of it. The merge commit is then no longer in
         the branch, and the record drops it."""
+        from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
         wt, branch, cfg = ws.workdir, ws.extra["pr_branch"], ctx.cfg
         start = carried_onto(ctx, job) or head
         since = merged_base(ctx, job) or start      # the commit the repair's own commits stand on
@@ -3505,11 +3517,16 @@ class PRReviewLane(Lane):
         last = new
         if wrote:
             last = gitops.git(wt, "rev-parse", "-q", "--verify", f"{new}~1^{{commit}}", check=False).strip()
-            if not last or last == since:
+            # (the repair's only commit is the record's when the repair left the folder alone; what was kept
+            # is not taken at its word there, since a commit wrongly named would be dropped)
+            if not last or last == since and any(
+                    not path.startswith(f"{fprecords.RECORDS}/")
+                    for path in gitops.names(wt, "diff", "--name-only", "--no-renames", since, new, check=False)):
                 given, last = None, new
         try:
             gitops.git(wt, "reset", "-q", "--hard", found)
-            gitops.git(wt, "cherry-pick", "--allow-empty", f"{since}..{last}")
+            if last != since:           # (git refuses an empty range)
+                gitops.git(wt, "cherry-pick", "--allow-empty", f"{since}..{last}")
         except gitops.GitError:
             gitops.git(wt, "cherry-pick", "--abort", check=False)
             gitops.git(wt, "reset", "-q", "--hard", new, check=False)

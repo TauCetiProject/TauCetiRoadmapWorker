@@ -2137,6 +2137,75 @@ def test_a_kept_file_that_takes_the_repairs_only_commit_for_the_records_drops_no
     assert pushed(rh)[2] == []
 
 
+def record_only(hub, fake, monkeypatch, tmp_path, move=None, limited=False):  # noqa: F811
+    """A review of Foo that found its one change, FOO, without a kind, and a repair that makes no commit; with
+    `move` (a path and its text) the branch gains a commit meanwhile. As `whole_repair` returns it."""
+    with_the_check(hub, tmp_path)
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    fake([FOO])
+    labels = []
+    whole_agent(monkeypatch, fake, [FOO, CLOCKS] if move and move[0] == FOO_RECORD else [FOO], labels, [], limited)
+    if move:
+        moving(monkeypatch, tmp_path, rh, *move)
+    ctx = pool_ctx(rh)
+    lane = lane_for(job)
+    ws = reviewed(lane, job, ctx, head)
+    assert kept_states(ws) == ["unclassified"]
+    return rh, head, job, ctx, lane, ws, labels
+
+
+@needs_git
+@pytest.mark.parametrize("limited", [False, True])
+def test_a_record_only_repair_says_and_settles_what_became_of_the_record(hub, fake, monkeypatch, tmp_path, limited):  # noqa: F811
+    rh, head, job, ctx, lane, ws, labels = record_only(hub, fake, monkeypatch, tmp_path, limited=limited)
+    ctx.cfg.prreview.carry_minor = True
+    monkeypatch.setattr(lane_prreview, "minor_findings", lambda report: 1)      # (every finding of it is P3)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted", result.detail
+    _new, files, said = pushed(rh)
+    assert labels.count("repair-kinds") == 1 and len(said) == 1
+    reply = next(c["body"] for c in rh.comments[905] if "fingerprint record" in c["body"])
+    carried = json.loads(lane.verdict_file(job, ctx, ws).read_text())["review"].get("carried")
+    if limited:
+        assert subjects_of(rh, head) == [] and files == [] and carried is None
+        assert said == [lane_prreview.record_left(905, lane_prreview.RECORD_WHY["agent"])]
+        assert "no change made" in reply and "no change needed" not in reply + result.detail
+        assert "no further review" not in reply + result.detail
+    else:
+        assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE] and len(files) == 1
+        assert "follows this repair" in said[0] and carried["head"] == rh.head(905)
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["same-file", "other-folder", "twice"])
+def test_a_record_only_repair_is_written_again_on_a_head_that_moved(hub, fake, monkeypatch, tmp_path, case):  # noqa: F811
+    move = BAR if case == "other-folder" else (FOO_RECORD, RECORD_TEXT)
+    rh, head, job, ctx, lane, ws, labels = record_only(hub, fake, monkeypatch, tmp_path, move=move)
+    if case == "twice":                 # the branch moves again after the first carry
+        real, carries = lane_prreview.PRReviewLane.carry, []
+
+        def carry(self, *a):
+            out = real(self, *a)
+            carries.append(out[0])
+            if len(carries) == 1:
+                other = tmp_path / "other"
+                write(other, *BAR)
+                sh(other, "add", "-A")
+                sh(other, "commit", "-q", "-m", "another change made meanwhile")
+                sh(other, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+            return out
+        monkeypatch.setattr(lane_prreview.PRReviewLane, "carry", carry)
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted" and "repaired at" in result.detail, result.detail
+    new, files, said = pushed(rh)
+    assert labels.count("repair-kinds") == 1 and len(files) == 1
+    assert subjects_of(rh, head) == [lane_prreview.RECORD_MESSAGE] + ["another change made meanwhile"] * (
+        case == "twice") + ["a change made meanwhile"]
+    record = tomllib.loads(sh(rh.content, "show", f"{new}:{files[0]}"))
+    assert [e["key"] for e in record["section"]] == ([] if case == "other-folder" else ["Clocks.1.1"]) + ["Foo.1"]
+    assert len(said) == 1 and "follows this repair" in said[0]
+
+
 def test_the_setting_is_on_by_default_and_takes_a_boolean():
     text = EXAMPLE.read_text(encoding="utf-8")
     assert config.PRReview().repair_record is True and example_config().prreview.repair_record is True
