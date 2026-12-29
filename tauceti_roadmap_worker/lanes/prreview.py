@@ -988,15 +988,15 @@ FINGERPRINT_WHY = {
 # and writes the record; the kinds are the agent's.
 KINDS_BRIEF = """# The fingerprint record after your repair of pull request #{pr}
 
-You have just repaired `{folder}/` in the worktree `{worktree}` (your work is committed, at `{head}`), and the
-worker's checks passed. One small thing is left.
+You have just answered the review of `{folder}/` in the worktree `{worktree}` (your work is committed,
+at `{head}`), and the worker's checks passed. One small thing is left.
 
 The pull request keeps a fingerprint-change record, a file under `goals/fingerprint-changes/`. Each entry of it
 classifies the change of one unit of a roadmap (a section, with the Lean statements it names) between `{base}`,
 the branch the pull request merges into, and the pull request's head: `editorial` when what must be proved is
 unchanged, `strengthened` when it is not. An entry names the unit's fingerprint on both sides, so the entry of a
-unit whose text your repair changed classifies nothing any more, and the content repository's check would fail
-on the repaired head.
+unit whose text your repair changed classifies nothing any more, and the pull request may have changed other
+units it never classified. The content repository's check fails on either.
 
 `{kinds}` lists the {count} such unit{s}: for each, its key, its fingerprint on `{base}` (`from_fp`), its
 fingerprint now (`to_fp`) and, in comments, its README line and what the record called it before your repair.
@@ -1066,7 +1066,7 @@ def record_withdrawn(folder: str, number: int) -> str:
 
 def record_follows(path: str, folder: str, base: str, given: list[str], carried: int, gone: int = 0, without: int = 0,
                    number: int = 0) -> str:
-    """The reply's sentence on a record that followed the repair: the units the repair changed, with the kinds
+    """The reply's sentence on a record that followed the repair: the units it left without a kind, with the kinds
     the repair agent gave them (`given`, one kind a unit), the number of units the repair left alone that keep
     the kind the record gives them (`carried`), the number of entries the record had that the text written does
     not hold (`gone`, of any folder: `fprecords.left_out`); and, in a sentence of its own, the number of other
@@ -1075,7 +1075,7 @@ def record_follows(path: str, folder: str, base: str, given: list[str], carried:
     parts = []
     if given:
         told = ", ".join(f"{given.count(kind)} {kind}" for kind in ("editorial", "strengthened") if kind in given)
-        parts.append(f"{len(given)} unit{'' if len(given) == 1 else 's'} of `{folder}/` whose text the repair changed "
+        parts.append(f"{len(given)} unit{'' if len(given) == 1 else 's'} of `{folder}/` it left without a kind "
                      f"{'is' if len(given) == 1 else 'are'} classified ({told}; the kinds are the repair agent's, each "
                      f"for the whole change from `{base}`)")
     if carried:
@@ -1414,6 +1414,23 @@ section with the number the review gives the finding (`F03:`), and say in one se
 there. Use it only when no edit of the files above can settle the point: the next review checks that, and \
 raises the point again when the folder could have settled it. Such a finding is recorded once on the board \
 and later reviews of this folder do not raise it again."""
+
+# With `[prreview] repair_record`: what the repair answers to a point `follow_record` settles after it.
+RECORD_BRIEF = """The pull request's fingerprint record (`goals/fingerprint-changes/`) is written by the worker \
+after your repair: it asks you then for the kind of every unit of this folder the record leaves without one, and \
+drops the entries that classify nothing. A point that asks for only that is `applied`: say in its section that the \
+worker writes the record after this repair, and do not call it `outside this folder`. You never edit the record. A \
+point that says a kind already given is wrong is not settled by that step."""
+
+
+def standing_entries(cfg, items: list[dict]) -> list[dict]:
+    """The deferred findings that stay deferred: with `[prreview] repair_record`, not the small corrections
+    (no severity) about the fingerprint record, which a repair now settles (`follow_record`). A finding with a
+    severity, such as a wrong kind, stays: the step leaves given kinds alone, and it would be raised forever."""
+    if not (cfg.prreview.repair_record and cfg.prreview.fingerprint_report):
+        return items
+    return [d for d in items if d.get("severity") or "goals/fingerprint-changes" not in d.get("where", "")]
+
 
 NO_OPERATOR_BRIEF = """This repair answers the board's own review, not a person's comment: it leaves no point to the \
 operator (`operator` is for a gate round, which is blocked for it). {settle}"""
@@ -2344,7 +2361,7 @@ class PRReviewLane(Lane):
             return []
         if not isinstance(review, dict) or str(review.get("pr")) != str(job.inputs.get("pr")):
             return []
-        return deferred_entries(review.get("deferred"))
+        return standing_entries(ctx.cfg, deferred_entries(review.get("deferred")))
 
     def standing_deferred(self, job: Job, ctx: Context, ws: Workspace) -> list[dict]:
         """The deferred findings that stand after this review: those it was given (`previous_deferred`)
@@ -2496,7 +2513,8 @@ class PRReviewLane(Lane):
         writes the record from those kinds and from the kinds it carries for the changes the repair left alone
         (`repair_kinds`, `build`), without the entries that classify nothing (`repair_stale` says when that
         alone has the record written again), as a commit of its own that changes that one file. The worker
-        chooses no kind.
+        chooses no kind. Where the review found the record behind (`record_behind`), the step runs though the
+        repair left the folder alone, and the units the record gives no kind are asked about with the rest.
         Nothing here fails the repair: a record that cannot follow is left as it is, the worktree is back at
         the repair's commit with no file the further run left in it (files git ignores apart), and the repair's
         reply says so in the worker's own words (REPAIR_RECORD, `record_line`); what the check or the kinds
@@ -2523,8 +2541,9 @@ class PRReviewLane(Lane):
         folder = f"{cfg.roadmap.active_dir.strip('/')}/{board.prreview_folder(job).strip('/')}"
         number, line, new, gave = ws.extra["pr"], "", "", []
         try:
-            if repaired == since or not gitops.git(wt, "diff", "--name-only", since, repaired, "--", folder,
-                                                  check=False).strip():
+            changed = repaired != since and gitops.git(wt, "diff", "--name-only", since, repaired, "--", folder,
+                                                       check=False).strip()
+            if not changed and not self.record_behind(ws):
                 return
             # (a roadmap the base branch lacks has no change for a record to classify; a content repository
             # with no fingerprint check has no record)
@@ -2536,8 +2555,9 @@ class PRReviewLane(Lane):
             line, new, gave = self.record_after_repair(job, ctx, ws, repaired, folder, before, stale, given)
         except RecordLeft as exc:
             line = record_left(number, exc.why)
-        except Exception:  # noqa: BLE001 - the record is bookkeeping of the pull request: it never fails the repair
+        except Exception as exc:  # noqa: BLE001 - the record is bookkeeping of the pull request: it never fails the repair
             line = RECORD_UNCHECKED.format(pr=number)
+            self.keep_errors(ws, [f"{type(exc).__name__}: {exc}"])
         # The worktree is at a commit, the repair's or the record's on top of it, with nothing staged, changed or
         # left beside the tracked files, a repository of its own included (the checks that follow count such a
         # file; what git ignores stays, as the checkout's caches do).
@@ -2563,6 +2583,26 @@ class PRReviewLane(Lane):
                 write_kept(kinds, json.dumps({"given": gave if given is None else given,
                                               "tips": {**tips, new or repaired: bool(new)}}, indent=1) + "\n")
         except OSError:                 # (a carry then finds nothing kept for the head: `carry`)
+            pass
+
+    def record_behind(self, ws: Workspace) -> bool:
+        """(`follow_record`) Whether the review found the record behind at the head it read
+        (`fprecords.record_gaps`), so that it is written though the repair left the folder alone; False when the
+        review kept nothing that says so."""
+        from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+        try:
+            before, stale = self.kept_units(ws)
+        except (LaneError, OSError, ValueError):
+            return False
+        return before is not None and fprecords.record_gaps(before, stale)
+
+    @staticmethod
+    def keep_errors(ws: Workspace, lines: list[str]) -> None:
+        """(`follow_record`) Why the record did not follow, in the job folder (REPAIR_ERRORS) only."""
+        from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+        try:
+            write_kept(ws.job_dir / REPAIR_ERRORS, "\n".join(fprecords.printable(x) for x in lines) + "\n")
+        except OSError:
             pass
 
     def kept_units(self, ws: Workspace) -> tuple[list | None, list | None]:
@@ -2617,7 +2657,8 @@ class PRReviewLane(Lane):
             misread = {t.transition for t in fprecords.misread(insp)}
             if misread & {t.transition for t in asked}:
                 raise LaneError("the check reads a kind for a unit the worker would ask about")
-            if not asked and not same and not fprecords.repair_stale(insp, before, stale):
+            if not (asked or same or fprecords.repair_stale(insp, before, stale)
+                    or fprecords.still_stale(insp, readme, stale)):
                 withdrawn = fprecords.repair_withdrawn(insp, readme, before, same)
                 if any(t.read != fprecords.UNCLASSIFIED for t in withdrawn):
                     raise LaneError("the check does not read the units without a kind as unclassified")
@@ -2626,11 +2667,6 @@ class PRReviewLane(Lane):
             def left(why: str) -> RecordLeft:
                 return RecordLeft(RECORD_WHY[why])
 
-            def errors_kept(lines: list[str]) -> None:
-                try:
-                    write_kept(ws.job_dir / REPAIR_ERRORS, "\n".join(fprecords.printable(x) for x in lines) + "\n")
-                except OSError:
-                    pass
             if misread - set(same):
                 # (a record built from what the worker carries holds no kind for units the check reads as
                 # classified in the record as it stands: an entry the worker does not carry classifies them, and
@@ -2652,7 +2688,7 @@ class PRReviewLane(Lane):
                         raise left("kinds") from exc
                 kinds, errors = fprecords.repair_kinds(text, asked, same, before, record=insp.own_record)
                 if errors:              # (they quote the kinds file: kept in the job folder, not in a log line)
-                    errors_kept(errors)
+                    self.keep_errors(ws, errors)
                     self.note(ws, f"fingerprint record: the kinds file has {len(errors)} error(s), kept in {REPAIR_ERRORS}")
                     raise left("kinds")
             tree.deadline = time.monotonic() + FINGERPRINT_BUDGET
@@ -2662,7 +2698,7 @@ class PRReviewLane(Lane):
             # read as written, no problem left with the record files, every unit asked about or carried classified.
             if (rec.refused or rec.errors or not rec.path or rec.check is None or not rec.check.completed
                     or rec.check.early or rec.check.problems or wanted & {t.transition for t in rec.remaining}):
-                errors_kept([rec.refused] if rec.refused else [*rec.errors, *(rec.check.problems if rec.check else [])]
+                self.keep_errors(ws, [rec.refused] if rec.refused else [*rec.errors, *(rec.check.problems if rec.check else [])]
                             or ["units stay unclassified"])
                 self.note(ws, f"fingerprint record: the record was not confirmed; why is kept in {REPAIR_ERRORS}")
                 raise left("refused")
@@ -3185,8 +3221,9 @@ class PRReviewLane(Lane):
             answer = ws.job_dir / REPAIR_REPORT
             review = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
             record = {"carried": self.carry_record(job, ctx, ws),
-                      "deferred": (new_deferred(review, answer.read_text(encoding="utf-8", errors="replace"), job.id,
-                                                self.standing_deferred(job, ctx, ws))
+                      "deferred": (standing_entries(ctx.cfg, new_deferred(
+                                       review, answer.read_text(encoding="utf-8", errors="replace"), job.id,
+                                       self.standing_deferred(job, ctx, ws)))
                                    if p.defer_outside and answer.is_file() else [])}
             if entry is not None:
                 entry["closed"] = record
@@ -3593,7 +3630,9 @@ class PRReviewLane(Lane):
             family_brief(index, folder), board_edits_brief(job, ctx, ws),
             description_brief(ws, pr_base(ctx, ws), f"{ctx.cfg.roadmap.active_dir}/{folder}") if with_text else "",
             summary_brief(ws) if with_text else "",
-            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "", no_operator_brief(ctx.cfg.prreview.defer_outside))
+            OUTSIDE_BRIEF if ctx.cfg.prreview.defer_outside else "",
+            RECORD_BRIEF if ctx.cfg.prreview.repair_record and ctx.cfg.prreview.fingerprint_report else "",
+            no_operator_brief(ctx.cfg.prreview.defer_outside))
             if x)
         values = {**self.common_values(job, ctx, ws), **answer_values(ctx, ws, job.name, folder, reviews, report),
                   "BOARD_EDITS": edits_brief}

@@ -298,6 +298,10 @@ dependency_label = ""
 # requested changes, is not in the merge queue and does not conflict with its base branch. `board sync`
 # takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
 approval_label = ""
+# The content repository's check run that also holds that label back. It is not required for merging and is
+# from the last push, so a red one is made again on the merge with the base branch as it is now, and the label
+# waits only while that fails. Empty: no such wait.
+approval_check = "sections"
 # Nor does that label stand on a pull request whose Lean files import a module that these packages lack at
 # the pins its merge builds with (the base branch's lake-manifest.json, or its own when it changes that
 # file and its author is in `[roadmap] pool`); `roadmaps stale-imports` lists such imports. Root module name -> the package's name in

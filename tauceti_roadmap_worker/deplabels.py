@@ -61,6 +61,13 @@ label, were approved, and failed the merge queue 19 times. One with such an impo
 (`<file> imports <module>, which <package> at <rev> does not have`); one whose imports could not be
 checked (the manifest not read, a module list not fetched) keeps the label as it is.
 
+Last, `[prreview] approval_check` names a check run of the content repository (`sections`). It is not
+required for merging, and it is from the last push: a citation of a supplier that has merged since is still
+red there. So a pull request whose newest such run failed has the two scripts of that check run here, main's
+copies, on its merge with main as it is (`section_verdicts`): one that still fails is not ready, one that
+passes is, and one that could not be checked keeps the label as it is. A check run GitHub did not give
+holds nothing back.
+
 A pull request an operator handed to the maintainers (`[prreview] handed_over_prs`) is the exception:
 the maintainers merge it on their own reading, without the acceptance label, so the approval label is
 on it whatever else it carries or waits for, until an approving review stands or it merges. The scope
@@ -72,7 +79,11 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import quote
 
 from . import openroadmaps, overlaps, pinnedimports
@@ -88,6 +99,10 @@ STATES = {"OPEN": "open", "MERGED": "merged", "CLOSED": "closed"}
 MERGE = ("p%d: issueOrPullRequest(number: %d) { __typename ... on PullRequest { state isDraft reviewDecision "
          "mergeable isInMergeQueue } }")
 READ_BATCH = 50                # roadmap folders of a pull request read from the mirror at a time (`_texts`)
+FAILED = frozenset({"failure", "timed_out", "startup_failure"})
+CHECK_WORKERS = 4              # merges checked at once (`section_verdicts`), each about 40 s
+CHECK_BUDGET = 8 * 60          # seconds for all of them; one not reached in time keeps its label
+ERRORS = re.compile(r"^check_sections: .*?(\d+) errors?\.$", re.M)
 TRIES = 3                      # readings of a mergeability GitHub has not computed yet (it computes on request)
 PAUSE = 5.0                    # seconds between them
 
@@ -167,6 +182,73 @@ def merge_states(gh, repo: str, numbers, *, batch: int = BATCH) -> dict[int, dic
                     out[n] = node
         wanted = [n for n in wanted if out[n] is None or out[n].get("mergeable") == "UNKNOWN"]
     return out
+
+
+def failed_checks(gh, repo: str, heads: dict[int, str], check: str) -> tuple[set[int], list[int]]:
+    """(the pull requests of `heads`, number -> head commit, whose newest completed check run named `check`
+    failed, those GitHub gave no answer for). Read over REST, which gives a public repository's check runs to a
+    token without `checks: read`."""
+    failed, unread = set(), []
+    for number, head in sorted(heads.items()):
+        try:
+            got = gh.api(f"repos/{repo}/commits/{head}/check-runs?check_name={quote(check, safe='')}&per_page=100")
+        except GHError:
+            unread.append(number)
+            continue
+        done = [r for r in (got or {}).get("check_runs") or [] if r.get("name") == check and r.get("completed_at")]
+        if done and max(done, key=lambda r: r["completed_at"]).get("conclusion") in FAILED:
+            failed.add(number)
+    return failed, unread
+
+
+def section_verdict(state, branch: str, number: int, work: Path, deadline: float) -> tuple[bool | None, str]:
+    """Whether the content repository's section and fingerprint checks pass on the merge of a pull request's
+    head with `branch`, both as the mirror has them and with `branch`'s scripts: (True, ""), (False, why), or
+    (None, why) when they gave no answer. The reason holds counts only, never the pull request's text."""
+    from . import fprecords, sections          # here: fprecords imports the intake, which imports this module's callers
+    base = f"refs/heads/{branch}"
+    with fprecords.MergedTree(openroadmaps.mirror(state), base, head=openroadmaps.pr_ref(number), base=base,
+                              work=work, base_name=branch) as tree:
+        if not tree.ready:
+            return None, "its section check could not be run"
+        tree.deadline = deadline
+        left = int(deadline - time.monotonic())
+        if left < 1:
+            return None, "its section check was not reached in this run"
+        done = sections.execute(tree.tree, [sys.executable, "-B", "-E", "-s", sections.SCRIPT, "--base", tree.base],
+                                min(left, sections.TIMEOUT), env={"TMPDIR": str(work)})
+        if done.failure or done.returncode not in (0, 1) or sections.TRACEBACK in done.errors:
+            return None, "its section check did not complete"
+        if done.returncode:
+            found = ERRORS.search(done.output)
+            return False, f"its section check fails on {branch}" + (f" ({found[1]} errors)" if found else "")
+        marks = tree.run()
+        if not marks.completed:
+            return None, "its fingerprint check did not complete"
+        if marks.returncode:
+            lacking, wrong = (marks.counts.get(k, 0) for k in ("unclassified", "problems"))
+            return False, (f"its fingerprint record fails on {branch} ({lacking} changes unclassified, "
+                           f"{wrong} problems with the record)")
+    return True, ""
+
+
+def section_verdicts(state, branch: str, numbers) -> dict[int, tuple[bool | None, str]]:
+    """`section_verdict` of each pull request of `numbers`, `CHECK_WORKERS` at once, in `CHECK_BUDGET` seconds."""
+    numbers, deadline = sorted(numbers), time.monotonic() + CHECK_BUDGET
+    if not numbers:
+        return {}
+
+    def one(number: int) -> tuple[bool | None, str]:
+        if time.monotonic() >= deadline:
+            return None, "its section check was not reached in this run"
+        try:
+            with tempfile.TemporaryDirectory(prefix="section-verdict-") as work:
+                return section_verdict(state, branch, number, Path(work), deadline)
+        except Exception as exc:  # noqa: BLE001 - one pull request's check never stops the run
+            return None, f"its section check could not be run ({type(exc).__name__})"
+
+    with ThreadPoolExecutor(CHECK_WORKERS) as pool:
+        return dict(zip(numbers, pool.map(one, numbers)))
 
 
 HANDED = "handed over by an operator: prreview.handed_over_prs"
@@ -473,6 +555,15 @@ def _approval(ctx, index: dict, prs: list[dict], free: dict[int, bool | None], a
         verdicts[number] = only_approval(node)
         if verdicts[number][0] and pinned[number][0] is None:
             verdicts[number] = pinned[number]
+    if check := ctx.cfg.prreview.approval_check:
+        failed, unread = failed_checks(ctx.gh, repo, {p["pr"]: p["head"] for p in prs if p["pr"] in ask
+                                                      and verdicts.get(p["pr"], (None,))[0]}, check)
+        if unread:
+            out.append(f"{check} check not read, so it holds nothing back: "
+                       + ", ".join(f"#{n}" for n in unread))
+        for number, got in section_verdicts(ctx.cfg.state_dir(), index.get("branch", "main"), failed).items():
+            if not got[0]:
+                verdicts[number] = got
     verdicts.update({n: got for n, got in pinned.items() if got[0] is False})
     for p in sorted(prs, key=lambda x: x["pr"]):
         number, labelled = p["pr"], approval in p.get("labels", [])
