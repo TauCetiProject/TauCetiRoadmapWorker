@@ -1889,15 +1889,21 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     `asked` nor `same` that would have no kind though the record speaks of it (`Transition.said`, or an unconfirmed
     `[[roadmap]]` entry of its roadmap); and one of `asked` that entries of one kind may cover without being
     confirmed, by the digest of what its roadmap has left with those `[[section]]` entries, or with only the ones that
-    have a kind (the check prints no digest while an entry lacks one, so an entry is of no other current set). Raises TreeProblem when the check does
-    not print the sets."""
+    have a kind (the check prints no digest while an entry lacks one, so an entry is of no other current set).
+    An entry of another rule than the check's, or of none, gives nothing. Raises TreeProblem when the check does not
+    print the sets."""
     out = EarlySets()
     if not insp.check.early or not insp.own:
         return out
+
+    def current(table: str) -> list[dict]:
+        entries = insp.own_record.get(table)
+        return [e for e in entries if isinstance(e, dict) and _count(e.get("fp_rule"))
+                and e["fp_rule"] == insp.fp_rule] if isinstance(entries, list) else []
+
     named = own_entries(insp).named & {t.transition for t in insp.transitions}
-    with_kind = {t for t in named if any(isinstance(e, dict) and e.get("kind") in KINDS
-                                         and (e.get("key"), e.get("from_fp"), e.get("to_fp")) == t
-                                         for e in insp.own_record["section"])}
+    with_kind = {t for t in named if any((e.get("key"), e.get("from_fp"), e.get("to_fp")) == t
+                                         and e.get("kind") in KINDS for e in current("section"))}
 
     def left_by(some: set[tuple]) -> dict[str, tuple[str, int]]:
         if not some:
@@ -1910,17 +1916,15 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
 
     sets = left_by(named)
     settled = sets if with_kind == named else left_by(with_kind)
-    entries = insp.own_record.get("roadmap")
     groups: dict[str, dict[str, list[dict]]] = {}
-    for e in entries if isinstance(entries, list) else []:
-        if isinstance(e, dict) and _text(e.get("roadmap"), e.get("digest")):
+    for e in current("roadmap"):
+        if _text(e.get("roadmap"), e.get("digest")):
             groups.setdefault(e["roadmap"], {}).setdefault(e["digest"], []).append(e)
-    kinds_of = {(r, d): {str(e.get("kind")) for e in es if _count(e.get("fp_rule")) and e["fp_rule"] == insp.fp_rule}
-                for r, by_digest in groups.items() for d, es in by_digest.items()}
+    kinds_of = {(r, d): {str(e.get("kind")) for e in es} for r, by_digest in groups.items()
+                for d, es in by_digest.items()}
     confirmed = set()
     for roadmap, (digest, count) in sets.items():
-        found = [e for e in groups.get(roadmap, {}).get(digest, []) if _count(e.get("fp_rule"))
-                 and e["fp_rule"] == insp.fp_rule]
+        found = groups.get(roadmap, {}).get(digest, [])
         kinds = kinds_of.get((roadmap, digest), set())
         if len(kinds) != 1 or not kinds <= set(KINDS) \
                 or any(not _count(e.get("sections")) or e["sections"] != count for e in found):
@@ -1935,8 +1939,8 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
             continue
         open_ = {d: kinds_of[(t.roadmap, d)] for d in groups.get(t.roadmap, {}) if (t.roadmap, d) not in confirmed}
         if t.transition in wanted:
-            current = {x[t.roadmap][0] for x in (sets, settled) if t.roadmap in x}
-            if any(len(kinds) == 1 and kinds <= set(KINDS) for d, kinds in open_.items() if d in current):
+            digests = {x[t.roadmap][0] for x in (sets, settled) if t.roadmap in x}
+            if any(len(kinds) == 1 and kinds <= set(KINDS) for d, kinds in open_.items() if d in digests):
                 out.lost.append(t)
         elif t.said or any(kinds & set(KINDS) for kinds in open_.values()):
             out.lost.append(t)

@@ -1224,7 +1224,8 @@ def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(
 
 @needs_git
 @pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section", "two-kinds", "count",
-                                  "true-count", "hidden", "own-part", "own-part-count", "own-hidden", "own-mixed"])
+                                  "true-count", "hidden", "own-part", "own-part-count", "own-hidden", "own-mixed",
+                                  "own-no-rule", "own-true-rule"])
 def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_path, fake, monkeypatch, case):  # noqa: F811
     """A [[section]] entry has the check's placeholder for a kind, so the check reads nothing as classified. The kind
     and note of a [[roadmap]] entry are kept where its digest and count are of what the [[section]] entries leave of
@@ -1237,6 +1238,7 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
     def bulk(name, cs, count=None, kind="strengthened"):
         return roadmap_entry(name, kind, len(cs) if count is None else count, digest_of(cs), "sharper")
 
+    twice = entry(alpha[0], "strengthened")
     text, kept = {
         "set": (first + bulk("Beta", beta), rest),
         "own-set": (entry(beta[0], placeholder) + bulk("Alpha", alpha), [("Alpha.1", *sharper)]),
@@ -1250,7 +1252,9 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
         "own-part": (first + bulk("Alpha", alpha[1:]), [("Alpha.2", *sharper)]),
         "own-part-count": (first + bulk("Alpha", alpha[1:], 2), None),
         "own-hidden": (first + bulk("Alpha", alpha), None),
-        "own-mixed": (first + entry(alpha[-1], "editorial") + bulk("Alpha", alpha[:1]), None)}[case]
+        "own-mixed": (first + entry(alpha[-1], "editorial") + bulk("Alpha", alpha[:1]), None),
+        "own-no-rule": (first + twice.replace("fp_rule = 1\n", "") + bulk("Alpha", alpha), None),
+        "own-true-rule": (first + twice.replace("fp_rule = 1", "fp_rule = true") + bulk("Alpha", alpha), None)}[case]
     if case.startswith("own-"):
         beta = beta[:1] if case == "own-set" else []
     root, main, head = content(tmp_path, own={OWN: text})
