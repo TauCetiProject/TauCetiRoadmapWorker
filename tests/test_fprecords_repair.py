@@ -420,6 +420,8 @@ WHY = {
     "refused": "the record could not be written",
     "misread": "the worker does not read the record as the check does",
     "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
+    "waits": ("an entry that classifies nothing belongs to another roadmap, whose changes do not all have a kind yet: "
+              "that roadmap's own round writes it"),
 }
 
 
@@ -1194,14 +1196,41 @@ def test_a_record_the_review_found_behind_is_written_though_the_repair_changed_n
     assert "follows this repair" in lane_prreview.record_line(ws)
 
 
-def test_a_small_correction_about_the_record_does_not_stay_deferred():
-    cfg = config.Config()
-    record = {"id": "D01", "severity": "", "title": "no record", "where": "goals/fingerprint-changes/A.toml", "raised": "j"}
-    kind = {**record, "id": "D02", "severity": "P2"}
-    other = {**record, "id": "D03", "where": "TauCetiRoadmap/Beta"}
-    assert lane_prreview.standing_entries(cfg, [record, kind, other]) == [kind, other]
-    cfg.prreview.repair_record = False
-    assert lane_prreview.standing_entries(cfg, [record, kind, other]) == [record, kind, other]
+@needs_git
+@pytest.mark.parametrize("settled", [True, False])
+def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(tmp_path, fake, monkeypatch, settled):  # noqa: F811
+    """No repair commit, and in one record Alpha.1 and Beta.1 each have an entry for an earlier text. With a current
+    entry each too, the first folder's round drops both; while Beta.1 has none, Alpha's round leaves the record, says
+    so, and settles nothing."""
+    alpha, beta = change("Alpha.1", 1), change("Beta.1", 1)
+    current = entry(alpha, "editorial", "a locator") + (entry(beta, "strengthened", "sharper") if settled else "")
+    text = current + entry(moved(alpha, "e" * 12), "editorial") + entry(moved(beta, "e" * 12), "editorial", "Beta's")
+    root, main, head = content(tmp_path, own={OWN: text})
+    fake([alpha, beta])
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    assert reading(tmp_path, root, main, head) == (1, int(settled), int(not settled), 2)
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
+    lane.follow_record(job, ctx, ws, head)
+    tip = git(root, "rev-parse", "HEAD")
+    if settled:
+        assert git(root, "rev-parse", "HEAD~1") == head and tomllib.loads((root / OWN).read_text()) == tomllib.loads(current)
+        assert reading(tmp_path, root, main, tip) == (1, 1, 0, 0) and not lane.record_failed(ws, tip)
+    else:
+        assert tip == head and (root / OWN).read_text() == text
+        assert lane_prreview.record_line(ws) == left_line("waits") and lane.record_failed(ws, tip)
+
+
+def test_a_deferred_finding_about_the_record_stands_and_the_brief_says_which_to_raise_again():
+    kind = {"id": "D01", "severity": "", "title": "`strengthened` for a rewording", "raised": "j",
+            "where": "goals/fingerprint-changes/A.toml"}
+    other = {**kind, "id": "D02", "title": "a lemma", "where": "TauCetiRoadmap/Beta"}
+    review = "# Review\n\n## Deferred findings\n\n- D01 — stands\n"
+    assert lane_prreview.new_deferred(review, "", "k", [kind]) == []        # (written after those that stand)
+    assert lane_prreview.deferred_entries([kind]) == [kind]
+    text = lane_prreview.deferred_text([kind, other], True)
+    assert text.endswith(lane_prreview.DEFERRED_RECORD) and "raise it again" in text and "wrong stands" in text
+    assert lane_prreview.DEFERRED_RECORD not in lane_prreview.deferred_text([kind, other])
+    assert lane_prreview.DEFERRED_RECORD not in lane_prreview.deferred_text([other], True)
 
 
 @needs_git
@@ -1236,8 +1265,9 @@ def test_a_unit_whose_own_entry_is_gone_gets_no_note_from_the_roadmaps_entry(tmp
 
 @needs_git
 def test_the_reply_counts_every_entry_the_rewrite_leaves_out(tmp_path, fake, monkeypatch):  # noqa: F811
-    """Two entries classified nothing at the head reviewed already, one of them another folder's. With nothing else
-    to do they stay; when the record is written again they go, and the reply counts them with the one
+    """Two entries classified nothing at the head reviewed already, one of them of another folder whose change has
+    no kind yet. With nothing else to do they stay, and the reply says so; when the record is written
+    again they go, and the reply counts them with the one
     of the unit classified again."""
     cs, beta = changes("Alpha", 1), change("Beta.1", 1)
     stale = entry(change("Alpha.9", 9), "editorial", "kept by the author")
@@ -1250,7 +1280,8 @@ def test_the_reply_counts_every_entry_the_rewrite_leaves_out(tmp_path, fake, mon
     assert [s[2] for s in kept["stale"]] == ["Alpha.9", "Beta"]
     new = repaired(root, head)
     lane.follow_record(job, ctx, ws, head)
-    assert git(root, "rev-parse", "HEAD") == new and (root / OWN).read_text() == text and lane_prreview.record_line(ws) == ""
+    assert git(root, "rev-parse", "HEAD") == new and (root / OWN).read_text() == text
+    assert lane_prreview.record_line(ws) == left_line("waits")
     fake([moved(cs[0]), beta])
     kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"})
     lane.follow_record(job, ctx, ws, head)

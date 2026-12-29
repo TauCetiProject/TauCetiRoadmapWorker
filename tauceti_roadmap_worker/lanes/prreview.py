@@ -1034,6 +1034,8 @@ RECORD_WHY = {
     "touched": "the run that was to give the kinds changed the worktree",
     "kinds": "the kinds given could not be used",
     "refused": "the record could not be written",
+    "waits": ("an entry that classifies nothing belongs to another roadmap, whose changes do not all have a kind yet: "
+              "that roadmap's own round writes it"),
     "misread": "the worker does not read the record as the check does",
     "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
 }
@@ -1424,15 +1426,6 @@ this folder`. You never edit the record. A \
 point that says a kind already given is wrong is not settled by that step."""
 
 
-def standing_entries(cfg, items: list[dict]) -> list[dict]:
-    """The deferred findings that stay deferred: with `[prreview] repair_record`, not the small corrections
-    (no severity) about the fingerprint record, which a repair now settles (`follow_record`). A finding with a
-    severity, such as a wrong kind, stays: the step leaves given kinds alone, and it would be raised forever."""
-    if not (cfg.prreview.repair_record and cfg.prreview.fingerprint_report):
-        return items
-    return [d for d in items if d.get("severity") or "goals/fingerprint-changes" not in d.get("where", "")]
-
-
 NO_OPERATOR_BRIEF = """This repair answers the board's own review, not a person's comment: it leaves no point to the \
 operator (`operator` is for a gate round, which is blocked for it). {settle}"""
 
@@ -1456,6 +1449,15 @@ one, account for it as `- R0n — not repaired: deferred (D0n)` and do not write
 all, raise it as an ordinary finding of this report and mark its line `resolved: raised as R0n`.
 
 {items}"""
+
+# With `[prreview] repair_record`, when a deferred finding names the fingerprint record as its place.
+DEFERRED_RECORD = """
+
+The repair of this folder now also writes the pull request's fingerprint record. A finding above that asks only for a \
+kind the record lacks for a unit of this folder, or for an entry that classifies nothing to be dropped, can therefore \
+be settled here: while the fingerprint report still shows it, raise it again and mark its line `resolved: raised as` \
+with its new number; when the report no longer shows it, mark it `resolved`. A finding that a kind the record gives is \
+wrong stands, since the repair changes no kind already given."""
 
 DEFERRED_ID = re.compile(r"^D(\d+)$")
 
@@ -1484,13 +1486,15 @@ def deferred_resolved(report: str, fid: str) -> bool:
                           re.IGNORECASE | re.MULTILINE))
 
 
-def deferred_text(items: list[dict]) -> str:
-    """The brief's paragraph on the deferred findings standing for the folder ('' when there are none)."""
+def deferred_text(items: list[dict], record: bool = False) -> str:
+    """The brief's paragraph on the deferred findings standing for the folder ('' when there are none).
+    `record`: the repair writes the pull request's fingerprint record (`follow_record`)."""
     if not items:
         return ""
     return DEFERRED_BRIEF.format(items="\n".join(
         f"- {d['id']}" + (f" ({d['severity']}, raised by {d['raised']})" if d["severity"] else f" (raised by {d['raised']})")
-        + f" — {d['title']}. Outside this folder: {d['where'] or 'not named'}." for d in items))
+        + f" — {d['title']}. Outside this folder: {d['where'] or 'not named'}." for d in items)) + (
+        DEFERRED_RECORD if record and any("fingerprint" in f"{d['where']} {d['title']}" for d in items) else "")
 
 
 def new_deferred(review: str, repair: str, job_id: str, standing: list[dict]) -> list[dict]:
@@ -2362,7 +2366,7 @@ class PRReviewLane(Lane):
             return []
         if not isinstance(review, dict) or str(review.get("pr")) != str(job.inputs.get("pr")):
             return []
-        return standing_entries(ctx.cfg, deferred_entries(review.get("deferred")))
+        return deferred_entries(review.get("deferred"))
 
     def standing_deferred(self, job: Job, ctx: Context, ws: Workspace) -> list[dict]:
         """The deferred findings that stand after this review: those it was given (`previous_deferred`)
@@ -2663,11 +2667,14 @@ class PRReviewLane(Lane):
             misread = {t.transition for t in fprecords.misread(insp)}
             if misread & {t.transition for t in asked}:
                 raise LaneError("the check reads a kind for a unit the worker would ask about")
-            if not (asked or same or fprecords.repair_stale(insp, before, stale)
-                    or fprecords.still_stale(insp, readme, stale)):
+            behind = fprecords.still_stale(insp, stale)
+            waits = fprecords.stale_waits(insp, readme, behind)
+            if not (asked or same or fprecords.repair_stale(insp, before, stale) or behind and not waits):
                 withdrawn = fprecords.repair_withdrawn(insp, readme, before, same)
                 if any(t.read != fprecords.UNCLASSIFIED for t in withdrawn):
                     raise LaneError("the check does not read the units without a kind as unclassified")
+                if waits and not withdrawn:
+                    raise RecordLeft(RECORD_WHY["waits"])
                 return record_withdrawn(folder, number) if withdrawn else "", "", []
 
             def left(why: str) -> RecordLeft:
@@ -2922,7 +2929,8 @@ class PRReviewLane(Lane):
                                   f"{shlex.quote(pr_base(ctx, ws) + '...HEAD')} -- . {excluded}"),
                 "PREVIOUS": f"`{previous}`" if previous else "none", "CHANGES": since,
                 "MODE": (mode_text(mode, job, cfg, ws.extra) + decisions_text(cfg, ws.extra.get("pr"))
-                         + deferred_text(ws.extra.get("deferred") or [])),
+                         + deferred_text(ws.extra.get("deferred") or [], ctx.cfg.prreview.repair_record
+                                         and ctx.cfg.prreview.fingerprint_report)),
                 "VERDICT_FILE": str(self.verdict_file(job, ctx, ws)),
                 "ELABORATE": elaborate_line(cfg, dataclasses.replace(ws, content=ws.workdir)),
                 "LIBRARY": library_description(ws.workdir), "SCOPE_GATE": scope_gate(cfg, job),
@@ -3230,9 +3238,8 @@ class PRReviewLane(Lane):
             answer = ws.job_dir / REPAIR_REPORT
             review = ws.report.read_text(encoding="utf-8", errors="replace") if ws.report.is_file() else ""
             record = {"carried": self.carry_record(job, ctx, ws),
-                      "deferred": (standing_entries(ctx.cfg, new_deferred(
-                                       review, answer.read_text(encoding="utf-8", errors="replace"), job.id,
-                                       self.standing_deferred(job, ctx, ws)))
+                      "deferred": (new_deferred(review, answer.read_text(encoding="utf-8", errors="replace"), job.id,
+                                                self.standing_deferred(job, ctx, ws))
                                    if p.defer_outside and answer.is_file() else [])}
             if entry is not None:
                 entry["closed"] = record

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tauceti_roadmap_worker import deplabels, openroadmaps
+from tauceti_roadmap_worker import deplabels, fprecords, openroadmaps
 from tauceti_roadmap_worker.gh import GHError
 
 from .test_fprecords import OWN, changes, content, entry, fake, git  # noqa: F401 (fixture)
@@ -24,6 +24,11 @@ for name in bad:
 print(f"check_sections: new: {len(bad)} UNRESOLVED; {len(bad)} errors.")
 sys.exit(bool(bad))
 '''
+# What the fingerprint check prints when it stops at a record file it cannot use, before it counts anything.
+EARLY = ("ERROR: goals/fingerprint-changes/Mine.toml: [[section]] #1: choose its kind: \"editorial\" or \"strengthened\"\n"
+         "ERROR: goals/fingerprint-changes/Landed.toml: the change edits a record file abc has; a record file is never "
+         "changed once it has landed\n\ncheck_fingerprint_changes: 7 sections change fingerprint against abc; none is "
+         "read as classified until the record files are fixed.\n(2 s)\n")
 MARKS = '''print("check_fingerprint_changes: 0 sections of 0 roadmaps change fingerprint against main: 0 editorial, "
       "0 strengthened, 0 unclassified; 0 problems with the record files.")
 '''
@@ -118,3 +123,5 @@ def test_a_record_behind_the_head_holds_the_label_back(tmp_path, monkeypatch, fa
                                 "record)")
     fake(cs[:1])
     assert verdict() == (True, "")
+    monkeypatch.setattr(fprecords.MergedTree, "run", lambda self: fprecords.parse(EARLY, "", 1))
+    assert verdict() == (False, "its fingerprint record cannot be read on main: the check stopped at an error in it")

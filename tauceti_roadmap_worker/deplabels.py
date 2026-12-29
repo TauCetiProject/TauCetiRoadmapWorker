@@ -225,6 +225,8 @@ def section_verdict(state, branch: str, number: int, work: Path, deadline: float
         marks = tree.run()
         if not marks.completed:
             return None, "its fingerprint check did not complete"
+        if marks.returncode and (marks.early or not marks.counts):
+            return False, f"its fingerprint record cannot be read on {branch}: the check stopped at an error in it"
         if marks.returncode:
             lacking, wrong = (marks.counts.get(k, 0) for k in ("unclassified", "problems"))
             return False, (f"its fingerprint record fails on {branch} ({lacking} changes unclassified, "

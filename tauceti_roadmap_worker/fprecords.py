@@ -1858,15 +1858,19 @@ def record_gaps(before: list, stale_before: list | None) -> bool:
     return bool(stale_before) or any(isinstance(u, dict) and u.get("state") not in KINDS for u in before)
 
 
-def still_stale(insp: Inspection, readme: str, stale_before: list | None) -> list[tuple]:
+def still_stale(insp: Inspection, stale_before: list | None) -> list[tuple]:
     """The entries of the pull request's own record that classified nothing at the head reviewed
-    (`stale_before`: `stale_of` then) and classify nothing at `insp`; [] when one of them is of another
-    folder's roadmap that the pull request changes: writing the record drops every such entry, and the kinds and
-    notes of that roadmap are for its own round to replace."""
+    (`stale_before`: `stale_of` then) and classify nothing at `insp`."""
     earlier = {tuple(s) for s in stale_before or [] if isinstance(s, list) and _text(*s)}
-    found = [s for s in insp.check.stale if s[0] in insp.own and s in earlier]
-    others = {t.roadmap for t in insp.transitions if t.file != readme}
-    return [] if any(f"{s[2]}.".startswith(f"{r}.") for s in found for r in others) else found
+    return [s for s in insp.check.stale if s[0] in insp.own and s in earlier]
+
+
+def stale_waits(insp: Inspection, readme: str, stale: list[tuple]) -> bool:
+    """Whether one of the entries `stale` is of another folder's roadmap with a change that has no kind yet:
+    writing the record drops every entry that classifies nothing, and that one holds the kind and note its
+    folder's own round starts from. Where every change there has its kind, nothing is lost with it."""
+    others = {t.roadmap for t in insp.unclassified if t.file != readme}
+    return any(f"{s[2]}.".startswith(f"{r}.") for s in stale for r in others)
 
 
 def left_out(record: dict, text: str | None) -> int:
