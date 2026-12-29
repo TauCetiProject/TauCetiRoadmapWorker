@@ -123,5 +123,9 @@ def test_a_record_behind_the_head_holds_the_label_back(tmp_path, monkeypatch, fa
                                 "record)")
     fake(cs[:1])
     assert verdict() == (True, "")
+    counts = {"unclassified": 0, "problems": 0, "moved": 1}
+    monkeypatch.setattr(fprecords.MergedTree, "run",
+                        lambda self: fprecords.FingerprintCheck(ran=True, returncode=1, counts=counts))
+    assert verdict()[1].endswith("0 problems with the record, 1 items a goal moves to another line of their key)")
     monkeypatch.setattr(fprecords.MergedTree, "run", lambda self: fprecords.parse(EARLY, "", 1))
     assert verdict() == (False, "its fingerprint record cannot be read on main: the check stopped at an error in it")

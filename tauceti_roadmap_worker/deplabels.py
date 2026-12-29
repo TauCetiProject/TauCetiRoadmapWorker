@@ -228,9 +228,10 @@ def section_verdict(state, branch: str, number: int, work: Path, deadline: float
         if marks.returncode and (marks.early or not marks.counts):
             return False, f"its fingerprint record cannot be read on {branch}: the check stopped at an error in it"
         if marks.returncode:
-            lacking, wrong = (marks.counts.get(k, 0) for k in ("unclassified", "problems"))
+            lacking, wrong, moved = (marks.counts.get(k, 0) for k in ("unclassified", "problems", "moved"))
             return False, (f"its fingerprint record fails on {branch} ({lacking} changes unclassified, "
-                           f"{wrong} problems with the record)")
+                           f"{wrong} problems with the record"
+                           + (f", {moved} items a goal moves to another line of their key" if moved else "") + ")")
     return True, ""
 
 

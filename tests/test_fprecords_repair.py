@@ -414,6 +414,8 @@ def test_a_unit_is_kept_with_the_roadmaps_entry_only_where_that_entry_classified
 
 # The reasons the reply gives for a record that was left, word for word (RECORD_WHY).
 WHY = {
+    "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
+               "which writing it again would drop"),
     "agent": "the run that was to give the kinds did not finish",
     "touched": "the run that was to give the kinds changed the worktree",
     "kinds": "the kinds given could not be used",
@@ -492,7 +494,7 @@ def repair_ws(tmp_path, root, head):
     git(ws.board, "add", "-A")
     git(ws.board, "commit", "-q", "-m", "board")
     lane = lane_for(job)
-    assert lane.fingerprint_step(job, ctx, ws, "origin/main").startswith("\n   Then the fingerprint changes: `")
+    assert lane.fingerprint_step(job, ctx, ws, "origin/main").startswith("\n   Then the fingerprint changes: ")
     git(root, "checkout", "-q", "--detach", head)           # the job's worktree is at the head reviewed
     return lane, job, ws, ctx
 
@@ -1218,6 +1220,79 @@ def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(
     else:
         assert tip == head and (root / OWN).read_text() == text
         assert lane_prreview.record_line(ws) == left_line("waits") and lane.record_failed(ws, tip)
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section"])
+def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """Alpha.1 (Beta.1 in `own-set`) has the check's placeholder for a kind, so the check reads nothing as classified,
+    and the other roadmap has a [[roadmap]] entry. Its kind and note are kept where its digest is that of the
+    roadmap's whole set; else the record is left as it is."""
+    alpha, beta, placeholder = changes("Alpha", 1), changes("Beta", 2), fprecords.PLACEHOLDER
+    if case == "own-set":
+        text = entry(beta[0], placeholder) + roadmap_entry("Alpha", "strengthened", 1, digest_of(alpha), "sharper")
+        beta = beta[:1]
+    else:
+        text = entry(alpha[0], placeholder) + roadmap_entry("Beta", "strengthened", 2, digest_of(
+            beta if case == "set" else beta[1:] if case == "with-a-section" else alpha), "sharper")
+        text = text.replace("sections = 2", "sections = 1") + entry(beta[0], "editorial") \
+            if case == "with-a-section" else text
+    root, main, head = content(tmp_path, own={OWN: text})
+    fake([*alpha, *beta])
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    briefs = []
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "editorial"}, briefs)
+    lane.follow_record(job, ctx, ws, head)
+    tip = git(root, "rev-parse", "HEAD")
+    if case in ("set", "own-set"):
+        kept = ["Alpha.1"] if case == "own-set" else ["Beta.1", "Beta.2"]
+        assert git(root, "rev-parse", "HEAD~1") == head and len(briefs) == (case == "set")
+        assert entries(root) == [("Alpha.1", "editorial", "")] * (case == "set") + [(k, "strengthened", "sharper") for k in kept]
+        assert reading(tmp_path, root, main, tip) == ((1, 2, 0, 0) if case == "set" else (0, 1, 1, 0))
+    else:
+        assert tip == head and (root / OWN).read_text() == text
+        assert lane_prreview.record_line(ws) == left_line("unread") and lane.record_failed(ws, tip)
+
+
+@needs_git
+def test_a_stale_entry_goes_though_the_folder_reviewed_is_new(tmp_path, fake, monkeypatch):  # noqa: F811
+    """The pull request adds Alpha, and its record holds what is left of a change of Beta it took back."""
+    root, _main, head = content(tmp_path, own={OWN: entry(change("Beta.1", 1), "editorial")})
+    fake()
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    monkeypatch.setattr(lane_prreview, "on_branch", lambda *a: False)
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
+    lane.follow_record(job, ctx, ws, head)
+    assert git(root, "rev-parse", "HEAD~1") == head and not (root / OWN).exists()
+    assert "follows this repair" in lane_prreview.record_line(ws)
+
+
+@needs_git
+def test_a_unit_that_shares_its_key_gets_neither_kind_nor_note_of_the_other(tmp_path, fake, monkeypatch):  # noqa: F811
+    """Two units of Alpha have one key. The pull request changed the first, with a note; the repair changes the
+    second, whose text on the base is another."""
+    first = change("Alpha.A1", 3)
+    second = {**change("Alpha.A1", 9), "from": "d" * 12, "to": "e" * 12}
+    root, main, head = content(tmp_path, own={OWN: entry(first, "editorial", "the group identity")})
+    fake([first])
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    before, _stale = lane.kept_units(ws)
+    new = repaired(root, head)
+    fake([first, second])
+    with merged(tmp_path, root, main, new) as tree:
+        insp = fprecords.inspect(tree)
+    asked, same = fprecords.repair_units(insp, README, before)
+    assert [t.transition for t in asked] == [("Alpha.A1", "d" * 12, "e" * 12)] and same == {}
+    template = fprecords.repair_template(7, insp, asked, before)
+    assert "called this unit: " not in template and "its key names several units" in template
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.A1": "editorial"})
+    lane.follow_record(job, ctx, ws, head)
+    assert sorted(entries(root)) == [("Alpha.A1", "editorial", ""), ("Alpha.A1", "editorial", "the group identity")]
+    # Kinds kept for a carry are read the same way; the same text on the base twice tells nothing either.
+    given = [{"key": "Alpha.A1", "from_fp": "d" * 12, "to_fp": "e" * 12, "kind": "editorial", "note": ""}]
+    assert fprecords.kept_kinds(given, asked, {}, before, insp.own_record).transitions[asked[0].transition][1] == ""
+    asked[0].from_fp = first["from"]
+    assert fprecords.told_apart(insp, before) == []
 
 
 def test_a_deferred_finding_about_the_record_stands_and_the_brief_says_which_to_raise_again():

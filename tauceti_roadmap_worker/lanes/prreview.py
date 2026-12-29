@@ -1036,6 +1036,8 @@ RECORD_WHY = {
     "refused": "the record could not be written",
     "waits": ("an entry that classifies nothing belongs to another roadmap, whose changes do not all have a kind yet: "
               "that roadmap's own round writes it"),
+    "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
+               "which writing it again would drop"),
     "misread": "the worker does not read the record as the check does",
     "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
 }
@@ -2550,9 +2552,9 @@ class PRReviewLane(Lane):
                                                        check=False).strip()
             if not changed and not self.record_behind(ws):
                 return
-            # (a roadmap the base branch lacks has no change for a record to classify; a content repository
-            # with no fingerprint check has no record)
-            if not on_branch(wt, pr_base(ctx, ws), folder):
+            # (a roadmap the base branch lacks has no change for a record to classify, but the pull request's record
+            # may hold entries that classify nothing; a content repository with no fingerprint check has no record)
+            if not on_branch(wt, pr_base(ctx, ws), folder) and not self.record_behind(ws):
                 return
             before, stale = self.kept_units(ws)
             if before is None:
@@ -2660,6 +2662,11 @@ class PRReviewLane(Lane):
             if len(insp.own) > 1:           # (the worker reads kinds from one record file, the check from all)
                 return RECORD_SEVERAL.format(pr=number), "", []
             asked, same = fprecords.repair_units(insp, readme, before)
+            # (a record the check stops at: the sets its [[roadmap]] entries verifiably classify keep their kinds)
+            sets = fprecords.early_sets(insp)
+            same |= {t.transition: sets[t.transition] for t in asked if t.transition in sets}
+            asked = [t for t in asked if t.transition not in sets]
+            known = fprecords.told_apart(insp, before)
             # Units the check reads as classified for which the worker carries no kind: the worker does not
             # read the record as the check does for them. None of them is asked about (the record gives it a
             # kind), none is counted as without a kind, and no record is written unless each keeps its kind in it
@@ -2686,7 +2693,7 @@ class PRReviewLane(Lane):
                 # writing would take it away. Told before any kind is asked for.)
                 raise left("misread")
             if given is not None:
-                kinds = fprecords.kept_kinds(given, asked, same, before, insp.own_record)
+                kinds = fprecords.kept_kinds(given, asked, same, known, insp.own_record)
                 if kinds is None:
                     raise left("moved")
             else:
@@ -2699,11 +2706,12 @@ class PRReviewLane(Lane):
                         text = path.read_text(encoding="utf-8")
                     except (OSError, UnicodeDecodeError) as exc:
                         raise left("kinds") from exc
-                kinds, errors = fprecords.repair_kinds(text, asked, same, before, record=insp.own_record)
+                kinds, errors = fprecords.repair_kinds(text, asked, same, known, record=insp.own_record)
                 if errors:              # (they quote the kinds file: kept in the job folder, not in a log line)
                     self.keep_errors(ws, errors)
                     self.note(ws, f"fingerprint record: the kinds file has {len(errors)} error(s), kept in {REPAIR_ERRORS}")
                     raise left("kinds")
+            kinds.transitions.update({t: (*sets[t], 0) for t in sets if t not in kinds.transitions})
             tree.deadline = time.monotonic() + FINGERPRINT_BUDGET
             rec = fprecords.build(tree, insp, kinds, partial=True)
             wanted = {t.transition for t in asked} | set(same)
@@ -2715,6 +2723,8 @@ class PRReviewLane(Lane):
                             or ["units stay unclassified"])
                 self.note(ws, f"fingerprint record: the record was not confirmed; why is kept in {REPAIR_ERRORS}")
                 raise left("refused")
+            if fprecords.early_lost(insp, rec.remaining):
+                raise left("unread")
             without = sum(1 for t in rec.remaining if t.file == readme)
             # (by the two texts of the record: the count cannot differ from what was written)
             gone = fprecords.left_out(insp.own_record, None if rec.remove else rec.text)
