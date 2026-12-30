@@ -1038,6 +1038,8 @@ RECORD_WHY = {
               "that roadmap's own round writes it"),
     "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
                "which writing it again would drop"),
+    "notes": ("the record gives one change, or one roadmap's set of changes, two different notes, and writing it again "
+              "would keep only one"),
     "misread": "the worker does not read the record as the check does",
     "moved": "the pull request moved while the repair ran, and the kinds given are for other changes",
 }
@@ -2696,6 +2698,8 @@ class PRReviewLane(Lane):
                 # classified in the record as it stands: an entry the worker does not carry classifies them, and
                 # writing would take it away. Told before any kind is asked for.)
                 raise left("misread")
+            if fprecords.note_conflicts(insp):
+                raise left("notes")
             if early.lost:
                 raise left("unread")
             if given is not None:

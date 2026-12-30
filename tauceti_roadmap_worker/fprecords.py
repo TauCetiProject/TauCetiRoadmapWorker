@@ -907,6 +907,11 @@ def record_forms(record: dict) -> str:
     return ""
 
 
+def kind_text(entry: dict) -> str | None:
+    """An entry's kind when that is text, else None (a list or a table cannot be a member of a set)."""
+    return entry["kind"] if isinstance(entry.get("kind"), str) else None
+
+
 def record_says(record: dict, transitions: list[Transition], rule: int) -> dict[tuple, str]:
     """What the record's entries say of each transition, as the check groups them: the one kind its
     `[[section]]` entries give it, BOTH for two, else the one kind of its roadmap's `[[roadmap]]` entries
@@ -916,11 +921,11 @@ def record_says(record: dict, transitions: list[Transition], rule: int) -> dict[
     for e in record.get("section") or [] if isinstance(record.get("section"), list) else []:
         if isinstance(e, dict) and _text(e.get("key"), e.get("from_fp"), e.get("to_fp")) \
                 and (not rule or e.get("fp_rule") == rule):
-            named.setdefault((e["key"], e["from_fp"], e["to_fp"]), set()).add(e.get("kind"))
+            named.setdefault((e["key"], e["from_fp"], e["to_fp"]), set()).add(kind_text(e))
     bulk: dict[str, set] = {}
     for e in record.get("roadmap") or [] if isinstance(record.get("roadmap"), list) else []:
         if isinstance(e, dict) and _text(e.get("roadmap")):
-            bulk.setdefault(e["roadmap"], set()).add(e.get("kind"))
+            bulk.setdefault(e["roadmap"], set()).add(kind_text(e))
     out = {}
     for t in transitions:
         kinds = named.get(t.transition) if t.transition in named else bulk.get(t.roadmap, set())
@@ -1152,6 +1157,29 @@ def _carried(out: OwnEntries, what: str, entry: dict) -> dict:
     return entry
 
 
+def with_note(entries: list[dict]) -> dict:
+    """The one of several entries for the same change and of one kind that is carried: the first that has a note,
+    else the first. (Two different notes: `note_conflicts`.)"""
+    return next((e for e in entries if isinstance(e.get("note"), str) and e["note"]), entries[0])
+
+
+def note_conflicts(insp: Inspection) -> list[str]:
+    """The keys of the merge's changes, and its roadmaps, to which entries of the own record of the check's rule and
+    of one kind give different notes: a record written again holds one entry for them, with one note."""
+    wanted = {t.transition for t in insp.transitions} | {t.roadmap for t in insp.transitions}
+    notes: dict[tuple, set[str]] = {}
+    for table, fields in (("section", ("key", "from_fp", "to_fp")), ("roadmap", ("roadmap", "digest"))):
+        entries = insp.own_record.get(table)
+        for e in entries if isinstance(entries, list) else []:
+            if not (isinstance(e, dict) and _text(*(e.get(k) for k in fields)) and e.get("kind") in KINDS
+                    and _count(e.get("fp_rule")) and e["fp_rule"] == insp.fp_rule):
+                continue
+            of = tuple(e[k] for k in fields)
+            if (of if table == "section" else of[0]) in wanted and isinstance(e.get("note"), str) and e["note"]:
+                notes.setdefault((*of, e["kind"]), set()).add(e["note"])
+    return sorted({of[0] for of, said in notes.items() if len(said) > 1})
+
+
 def own_entries(insp: Inspection) -> OwnEntries:
     """The own record file's entries the check's output gives evidence for, the candidate `inspect` then
     has the check confirm. A `[[section]]` entry: its (key, from_fp, to_fp) is a transition the check
@@ -1200,7 +1228,7 @@ def own_entries(insp: Inspection) -> OwnEntries:
         elif triple not in wanted:
             out.dropped.append(f"{what}: classifies no transition of the merge that main's record files leave open")
         else:
-            out.sections[triple] = _carried(out, what, entries[0])
+            out.sections[triple] = _carried(out, what, with_note(entries))
             continue
         lost.add(str(triple[0]).split(".", 1)[0])
     bulk: dict[tuple, list[dict]] = {}
@@ -1235,7 +1263,7 @@ def own_entries(insp: Inspection) -> OwnEntries:
         elif roadmap in out.roadmaps:
             out.dropped.append(f"{what}: a second entry for the roadmap")
         else:
-            out.roadmaps[roadmap] = _carried(out, what, entries[0])
+            out.roadmaps[roadmap] = _carried(out, what, with_note(entries))
     return out
 
 
@@ -1706,7 +1734,7 @@ def bulk_entry(record: dict, was) -> dict | None:
     """The `[[roadmap]]` entry of `record` that `was` names (the `entry` of a unit as `units_of` kept it: the
     entry that classified the unit then), when the record holds it still: every `[[roadmap]]` entry it has of
     that roadmap and digest is that entry, with its kind, rule and count (held twice, it is read as
-    `own_entries` reads it: the first). None otherwise: the entry is gone or was rewritten, or `was` names
+    `own_entries` reads it: `with_note`). None otherwise: the entry is gone or was rewritten, or `was` names
     none. (An entry of the roadmap under another digest is another entry: it does not stand in for this one.)"""
     if not (isinstance(was, dict) and _text(was.get("roadmap"), was.get("kind"), was.get("digest"))
             and _count(was.get("sections")) and _count(was.get("fp_rule"))):
@@ -1715,7 +1743,7 @@ def bulk_entry(record: dict, was) -> dict | None:
              if isinstance(e, dict) and (e.get("roadmap"), e.get("digest")) == (was["roadmap"], was["digest"])] \
         if isinstance(record.get("roadmap"), list) else []
     if found and all(type(e.get(k)) is type(was[k]) and e.get(k) == was[k] for e in found for k in BULK_FIELDS):
-        return found[0]
+        return with_note(found)
     return None
 
 
@@ -1885,7 +1913,7 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     `own_entries` carries no `[[roadmap]]` entry); nothing for any other. The check is run with a kind for each
     transition a `[[section]]` entry names, so that it prints the digest and count of what each roadmap has left.
     `kept`: the transitions of such a set, where the entries of its digest, grouped before anything else of them is
-    read as the check groups them, agree on one kind and at most one note and all have that count. `lost`: a
+    read as the check groups them, agree on one kind and all have that count. `lost`: a
     transition in neither `asked` nor `same` that would have no kind though the record speaks of it
     (`Transition.said`, or an unconfirmed `[[roadmap]]` entry of its roadmap); and one of `asked` to which the
     entries that have a kind give one kind, though others lack one: its `[[section]]` entries, or unconfirmed
@@ -1905,7 +1933,8 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     named = own_entries(insp).named & {t.transition for t in insp.transitions}
     given: dict[tuple, set[str]] = {}
     for e in current("section"):
-        if e.get("kind") in KINDS and (t := (e.get("key"), e.get("from_fp"), e.get("to_fp"))) in named:
+        t = (e.get("key"), e.get("from_fp"), e.get("to_fp"))
+        if e.get("kind") in KINDS and _text(*t) and t in named:
             given.setdefault(t, set()).add(e["kind"])
     with_kind = set(given)
 
@@ -1930,13 +1959,12 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     for roadmap, (digest, count) in sets.items():
         found = groups.get(roadmap, {}).get(digest, [])
         kinds = kinds_of.get((roadmap, digest), set())
-        notes = {n for e in found if isinstance(n := e.get("note"), str) and n}
-        if len(kinds) != 1 or not kinds <= set(KINDS) or len(notes) > 1 \
+        if len(kinds) != 1 or not kinds <= set(KINDS) \
                 or any(not _count(e.get("sections")) or e["sections"] != count for e in found):
             continue
         confirmed.add((roadmap, digest))
-        note = next(iter(notes), "")
-        out.kept.update({t.transition: (found[0]["kind"], note)
+        note = with_note(found).get("note")
+        out.kept.update({t.transition: (found[0]["kind"], note if isinstance(note, str) else "")
                          for t in insp.transitions if t.roadmap == roadmap and t.transition not in named})
     wanted = {t.transition for t in asked}
     for t in insp.unclassified:

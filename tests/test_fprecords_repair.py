@@ -414,6 +414,8 @@ def test_a_unit_is_kept_with_the_roadmaps_entry_only_where_that_entry_classified
 
 # The reasons the reply gives for a record that was left, word for word (RECORD_WHY).
 WHY = {
+    "notes": ("the record gives one change, or one roadmap's set of changes, two different notes, and writing it again "
+              "would keep only one"),
     "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
                "which writing it again would drop"),
     "agent": "the run that was to give the kinds did not finish",
@@ -1226,7 +1228,10 @@ def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(
 @pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section", "two-kinds", "count",
                                   "true-count", "hidden", "own-part", "own-part-count", "own-hidden", "own-mixed",
                                   "own-no-rule", "own-true-rule", "own-bulk-twice", "own-section-twice",
-                                  "own-two-notes", "own-second-note"])
+                                  "own-two-notes", "own-second-note",
+                                  "own-section-second-note", "own-section-first-note", "own-section-two-notes",
+                                  "own-list-key", "own-list-fp", "own-list-kind", "own-read-second-note",
+                                  "own-read-two-notes"])
 def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_path, fake, monkeypatch, case):  # noqa: F811
     """A [[section]] entry has the check's placeholder for a kind, so the check reads nothing as classified. The kind
     and note of a [[roadmap]] entry are kept where its digest and count are of what the [[section]] entries leave of
@@ -1239,7 +1244,7 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
     def bulk(name, cs, count=None, kind="strengthened"):
         return roadmap_entry(name, kind, len(cs) if count is None else count, digest_of(cs), "sharper")
 
-    twice = entry(alpha[0], "strengthened")
+    twice, bare, noted = entry(alpha[0], "strengthened"), entry(alpha[-1], "strengthened"), entry(alpha[-1], *sharper)
     text, kept = {
         "set": (first + bulk("Beta", beta), rest),
         "own-set": (entry(beta[0], placeholder) + bulk("Alpha", alpha), [("Alpha.1", *sharper)]),
@@ -1260,6 +1265,16 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
         "own-two-notes": (first + bulk("Alpha", alpha[1:]) + bulk("Alpha", alpha[1:]).replace("sharper", "other"), None),
         "own-second-note": (first + bulk("Alpha", alpha[1:]).replace("sharper", "") + bulk("Alpha", alpha[1:]),
                             [("Alpha.2", *sharper)]),
+        "own-section-second-note": (first + bare + noted, [("Alpha.2", *sharper)]),
+        "own-section-first-note": (first + noted + bare, [("Alpha.2", *sharper)]),
+        "own-section-two-notes": (first + noted + noted.replace("sharper", "other"), None),
+        "own-list-key": (first + noted + bare.replace('key = "Alpha.2"', "key = []"), [("Alpha.2", *sharper)]),
+        "own-list-fp": (first + noted + bare.replace(f'to_fp = "{alpha[-1]["to"]}"', "to_fp = []"),
+                        [("Alpha.2", *sharper)]),
+        "own-list-kind": (first + noted + bare.replace('kind = "strengthened"', "kind = []"), None),
+        # (no placeholder: the check reads the record, and Alpha.1 has no entry)
+        "own-read-second-note": (bare + noted, [("Alpha.2", *sharper)]),
+        "own-read-two-notes": (noted + noted.replace("sharper", "other"), None),
         "own-true-rule": (first + twice.replace("fp_rule = 1", "fp_rule = true") + bulk("Alpha", alpha), None)}[case]
     if case.startswith("own-"):
         beta = beta[:1] if case == "own-set" else []
@@ -1272,7 +1287,8 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
     tip = git(root, "rev-parse", "HEAD")
     if kept is None:
         assert tip == head and (root / OWN).read_text() == text and not briefs
-        assert lane_prreview.record_line(ws) == left_line("unread") and lane.record_failed(ws, tip)
+        assert lane_prreview.record_line(ws) == left_line("notes" if "two-notes" in case else "unread")
+        assert lane.record_failed(ws, tip)
         return
     asked = [("Alpha.1", "editorial", "")] if case != "own-set" else []
     assert git(root, "rev-parse", "HEAD~1") == head and len(briefs) == len(asked)
