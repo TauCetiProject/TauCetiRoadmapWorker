@@ -1225,7 +1225,8 @@ def test_a_stale_entry_of_another_folder_goes_once_its_changes_have_their_kinds(
 @needs_git
 @pytest.mark.parametrize("case", ["set", "own-set", "old-digest", "with-a-section", "two-kinds", "count",
                                   "true-count", "hidden", "own-part", "own-part-count", "own-hidden", "own-mixed",
-                                  "own-no-rule", "own-true-rule"])
+                                  "own-no-rule", "own-true-rule", "own-bulk-twice", "own-section-twice",
+                                  "own-two-notes", "own-second-note"])
 def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_path, fake, monkeypatch, case):  # noqa: F811
     """A [[section]] entry has the check's placeholder for a kind, so the check reads nothing as classified. The kind
     and note of a [[roadmap]] entry are kept where its digest and count are of what the [[section]] entries leave of
@@ -1254,6 +1255,11 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
         "own-hidden": (first + bulk("Alpha", alpha), None),
         "own-mixed": (first + entry(alpha[-1], "editorial") + bulk("Alpha", alpha[:1]), None),
         "own-no-rule": (first + twice.replace("fp_rule = 1\n", "") + bulk("Alpha", alpha), None),
+        "own-bulk-twice": (bulk("Alpha", alpha) + bulk("Alpha", alpha, kind=placeholder).replace("sharper", ""), None),
+        "own-section-twice": (first + entry(alpha[0], *sharper), None),
+        "own-two-notes": (first + bulk("Alpha", alpha[1:]) + bulk("Alpha", alpha[1:]).replace("sharper", "other"), None),
+        "own-second-note": (first + bulk("Alpha", alpha[1:]).replace("sharper", "") + bulk("Alpha", alpha[1:]),
+                            [("Alpha.2", *sharper)]),
         "own-true-rule": (first + twice.replace("fp_rule = 1", "fp_rule = true") + bulk("Alpha", alpha), None)}[case]
     if case.startswith("own-"):
         beta = beta[:1] if case == "own-set" else []

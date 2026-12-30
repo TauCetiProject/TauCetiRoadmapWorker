@@ -1885,13 +1885,14 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     `own_entries` carries no `[[roadmap]]` entry); nothing for any other. The check is run with a kind for each
     transition a `[[section]]` entry names, so that it prints the digest and count of what each roadmap has left.
     `kept`: the transitions of such a set, where the entries of its digest, grouped before anything else of them is
-    read as the check groups them, agree on one kind and all have that count. `lost`: a transition in neither
-    `asked` nor `same` that would have no kind though the record speaks of it (`Transition.said`, or an unconfirmed
-    `[[roadmap]]` entry of its roadmap); and one of `asked` that entries of one kind may cover without being
-    confirmed, by the digest of what its roadmap has left with those `[[section]]` entries, or with only the ones that
-    have a kind (the check prints no digest while an entry lacks one, so an entry is of no other current set).
-    An entry of another rule than the check's, or of none, gives nothing. Raises TreeProblem when the check does not
-    print the sets."""
+    read as the check groups them, agree on one kind and at most one note and all have that count. `lost`: a
+    transition in neither `asked` nor `same` that would have no kind though the record speaks of it
+    (`Transition.said`, or an unconfirmed `[[roadmap]]` entry of its roadmap); and one of `asked` to which the
+    entries that have a kind give one kind, though others lack one: its `[[section]]` entries, or unconfirmed
+    `[[roadmap]]` entries of the digest of what its roadmap has left with those `[[section]]` entries, or with only
+    the ones that have a kind (the check prints no digest while an entry lacks one, so an entry is of no other
+    current set). An entry of another rule than the check's, or of none, gives nothing. Raises TreeProblem when the
+    check does not print the sets."""
     out = EarlySets()
     if not insp.check.early or not insp.own:
         return out
@@ -1902,8 +1903,11 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
                 and e["fp_rule"] == insp.fp_rule] if isinstance(entries, list) else []
 
     named = own_entries(insp).named & {t.transition for t in insp.transitions}
-    with_kind = {t for t in named if any((e.get("key"), e.get("from_fp"), e.get("to_fp")) == t
-                                         and e.get("kind") in KINDS for e in current("section"))}
+    given: dict[tuple, set[str]] = {}
+    for e in current("section"):
+        if e.get("kind") in KINDS and (t := (e.get("key"), e.get("from_fp"), e.get("to_fp"))) in named:
+            given.setdefault(t, set()).add(e["kind"])
+    with_kind = set(given)
 
     def left_by(some: set[tuple]) -> dict[str, tuple[str, int]]:
         if not some:
@@ -1926,12 +1930,13 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     for roadmap, (digest, count) in sets.items():
         found = groups.get(roadmap, {}).get(digest, [])
         kinds = kinds_of.get((roadmap, digest), set())
-        if len(kinds) != 1 or not kinds <= set(KINDS) \
+        notes = {n for e in found if isinstance(n := e.get("note"), str) and n}
+        if len(kinds) != 1 or not kinds <= set(KINDS) or len(notes) > 1 \
                 or any(not _count(e.get("sections")) or e["sections"] != count for e in found):
             continue
         confirmed.add((roadmap, digest))
-        note = found[0].get("note")
-        out.kept.update({t.transition: (found[0]["kind"], note if isinstance(note, str) else "")
+        note = next(iter(notes), "")
+        out.kept.update({t.transition: (found[0]["kind"], note)
                          for t in insp.transitions if t.roadmap == roadmap and t.transition not in named})
     wanted = {t.transition for t in asked}
     for t in insp.unclassified:
@@ -1940,7 +1945,8 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
         open_ = {d: kinds_of[(t.roadmap, d)] for d in groups.get(t.roadmap, {}) if (t.roadmap, d) not in confirmed}
         if t.transition in wanted:
             digests = {x[t.roadmap][0] for x in (sets, settled) if t.roadmap in x}
-            if any(len(kinds) == 1 and kinds <= set(KINDS) for d, kinds in open_.items() if d in digests):
+            if len(given.get(t.transition, ())) == 1 \
+                    or any(len(kinds & set(KINDS)) == 1 for d, kinds in open_.items() if d in digests):
                 out.lost.append(t)
         elif t.said or any(kinds & set(KINDS) for kinds in open_.values()):
             out.lost.append(t)
