@@ -672,6 +672,28 @@ def test_an_overview_written_by_a_session_that_changed_model_is_refused(tmp_path
     assert not (tmp_path / "w" / "run-2.out").exists()         # and it is not asked again
 
 
+def test_an_overview_read_by_a_session_that_changed_model_is_not_proposed(tmp_path):
+    """The reader of the opening (`overview.unsupported`) is a second agent so that the opening is not
+    accepted on its writer's word: a reading by another model than the one asked for is no reading."""
+    plan = {"fold_guide": False, "directions": []}
+    good = {"sentences": [{"n": 1, "asserts": True, "supported": True}, {"n": 2, "supported": True},
+                          {"n": 3, "asserts": False}]}
+    write, readings = agent_writing(OPENING, plan), []
+
+    def launch(argv, cwd=None, **kwargs):
+        if not cwd.name.startswith("check-"):
+            write(argv, cwd=cwd)
+            return FakeProc([json.dumps(e) + "\n" for e in (init(), says(FIRST), DONE)], 0)
+        readings.append(cwd.name)
+        (cwd / overview.CHECK_NAME).write_text(json.dumps(good), encoding="utf-8")      # a reading that would pass
+        return FakeProc([json.dumps(e) + "\n" for e in (init(), says(FIRST), says(SECOND), DONE)], 0)
+    got = overview.propose(context(tmp_path), tmp_path / "w", "Toy", "TauCetiRoadmap/Toy/README.md", OLD,
+                           "import Mathlib\n", agent="claude", model="m", launch=launch, check=True)
+    assert got.new == "" and got.why == "the session of the agent that reads the opening changed model"
+    assert readings == ["check-1"] and not (tmp_path / "w" / "run-2.out").exists()    # and it is not asked again
+    assert not (tmp_path / "w" / "README.proposed.md").exists()
+
+
 def test_a_stale_folder_whose_last_run_changed_model_is_emptied_down_to_a_note(tmp_path):
     """The note says, in the logs' place, what tells the job's next round to keep nothing of the run."""
     ctx = SimpleNamespace(cfg=example_config(), wdir=tmp_path / "workers" / "w1", dry_run=False)
