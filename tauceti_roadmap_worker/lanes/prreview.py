@@ -2698,12 +2698,12 @@ class PRReviewLane(Lane):
                 # classified in the record as it stands: an entry the worker does not carry classifies them, and
                 # writing would take it away. Told before any kind is asked for.)
                 raise left("misread")
-            if fprecords.note_conflicts(insp):
+            if fprecords.note_conflicts(insp, asked, known):
                 raise left("notes")
             if early.lost:
                 raise left("unread")
             if given is not None:
-                kinds = fprecords.kept_kinds(given, asked, same, known, insp.own_record)
+                kinds = fprecords.kept_kinds(given, asked, same, known, fprecords.of_rule(insp))
                 if kinds is None:
                     raise left("moved")
             else:
@@ -2716,7 +2716,7 @@ class PRReviewLane(Lane):
                         text = path.read_text(encoding="utf-8")
                     except (OSError, UnicodeDecodeError) as exc:
                         raise left("kinds") from exc
-                kinds, errors = fprecords.repair_kinds(text, asked, same, known, record=insp.own_record)
+                kinds, errors = fprecords.repair_kinds(text, asked, same, known, record=fprecords.of_rule(insp))
                 if errors:              # (they quote the kinds file: kept in the job folder, not in a log line)
                     self.keep_errors(ws, errors)
                     self.note(ws, f"fingerprint record: the kinds file has {len(errors)} error(s), kept in {REPAIR_ERRORS}")

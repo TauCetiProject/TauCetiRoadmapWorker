@@ -1163,16 +1163,26 @@ def with_note(entries: list[dict]) -> dict:
     return next((e for e in entries if isinstance(e.get("note"), str) and e["note"]), entries[0])
 
 
-def note_conflicts(insp: Inspection) -> list[str]:
+def of_rule(insp: Inspection) -> dict[str, list[dict]]:
+    """The own record's entries of the check's rule, the only ones the check reads: table -> entries."""
+    return {table: [e for e in entries if isinstance(e, dict) and _count(e.get("fp_rule"))
+                    and e["fp_rule"] == insp.fp_rule] if isinstance(entries := insp.own_record.get(table), list) else []
+            for table in ("section", "roadmap")}
+
+
+def note_conflicts(insp: Inspection, asked: list[Transition] = (), before: list | None = None) -> list[str]:
     """The keys of the merge's changes, and its roadmaps, to which entries of the own record of the check's rule and
-    of one kind give different notes: a record written again holds one entry for them, with one note."""
+    of one kind give different notes: a record written again holds one entry for them, with one note. So are the
+    changes the units `asked` about were at the head reviewed (`before`: `earlier_unit`), whose note goes with the
+    kind they had (`earlier_note`)."""
     wanted = {t.transition for t in insp.transitions} | {t.roadmap for t in insp.transitions}
+    wanted |= {(u["key"], u["from_fp"], u.get("to_fp")) for t in asked if (u := earlier_unit(before, t.transition))
+               and _text(u.get("to_fp"))}
+    record = of_rule(insp)
     notes: dict[tuple, set[str]] = {}
     for table, fields in (("section", ("key", "from_fp", "to_fp")), ("roadmap", ("roadmap", "digest"))):
-        entries = insp.own_record.get(table)
-        for e in entries if isinstance(entries, list) else []:
-            if not (isinstance(e, dict) and _text(*(e.get(k) for k in fields)) and e.get("kind") in KINDS
-                    and _count(e.get("fp_rule")) and e["fp_rule"] == insp.fp_rule):
+        for e in record[table]:
+            if not _text(*(e.get(k) for k in fields)) or e.get("kind") not in KINDS:
                 continue
             of = tuple(e[k] for k in fields)
             if (of if table == "section" else of[0]) in wanted and isinstance(e.get("note"), str) and e["note"]:
@@ -1751,9 +1761,9 @@ def earlier_note(record: dict, was, kind: str) -> str:
     """The note, in the record `record`, of the entry that classified a unit at the head a review read (`was`:
     the unit as `units_of` kept it), for a unit given the kind `kind` again once a repair changed it: of the
     `[[roadmap]]` entry kept for it, when the record holds that entry still (`bulk_entry`); else, and for a unit
-    that had its kind from a `[[section]]` entry (`entry` None), of the record's one `[[section]]` entry for that
+    that had its kind from a `[[section]]` entry (`entry` None), of the record's `[[section]]` entry for that
     earlier change (the key and both fingerprints: a record written again holds a set's entry as one such entry
-    a unit, with the set's note). '' for none, for several, for an entry of another kind, for a note that is
+    a unit, with the set's note; of several of one kind, `with_note`). '' for none, for an entry of another kind, for a note that is
     not text, for a unit kept without `entry` (by an older build): always the note `record` has for an entry
     of that earlier change and that kind, never one written here."""
     if not (isinstance(was, dict) and _text(was.get("key"), was.get("from_fp"), was.get("to_fp"))):
@@ -1766,7 +1776,7 @@ def earlier_note(record: dict, was, kind: str) -> str:
         named = [e for e in record.get("section") or []
                  if isinstance(e, dict) and (e.get("key"), e.get("from_fp"), e.get("to_fp")) == earlier] \
             if isinstance(record.get("section"), list) else []
-        entry = named[0] if len(named) == 1 else None
+        entry = with_note(named) if named and all(e.get("kind") == kind for e in named) else None
     note = entry.get("note") if entry is not None and entry.get("kind") == kind else ""
     return note if isinstance(note, str) else ""
 
@@ -1924,15 +1934,10 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     out = EarlySets()
     if not insp.check.early or not insp.own:
         return out
-
-    def current(table: str) -> list[dict]:
-        entries = insp.own_record.get(table)
-        return [e for e in entries if isinstance(e, dict) and _count(e.get("fp_rule"))
-                and e["fp_rule"] == insp.fp_rule] if isinstance(entries, list) else []
-
+    current = of_rule(insp)
     named = own_entries(insp).named & {t.transition for t in insp.transitions}
     given: dict[tuple, set[str]] = {}
-    for e in current("section"):
+    for e in current["section"]:
         t = (e.get("key"), e.get("from_fp"), e.get("to_fp"))
         if e.get("kind") in KINDS and _text(*t) and t in named:
             given.setdefault(t, set()).add(e["kind"])
@@ -1950,7 +1955,7 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
     sets = left_by(named)
     settled = sets if with_kind == named else left_by(with_kind)
     groups: dict[str, dict[str, list[dict]]] = {}
-    for e in current("roadmap"):
+    for e in current["roadmap"]:
         if _text(e.get("roadmap"), e.get("digest")):
             groups.setdefault(e["roadmap"], {}).setdefault(e["digest"], []).append(e)
     kinds_of = {(r, d): {str(e.get("kind")) for e in es} for r, by_digest in groups.items()

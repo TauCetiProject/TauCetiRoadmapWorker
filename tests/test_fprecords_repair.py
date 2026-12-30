@@ -345,7 +345,9 @@ def test_the_note_that_goes_back_into_the_record_is_read_from_the_record():
     assert note(record, unit("Alpha.1", a, b), "strengthened") == ""                # an entry of another kind
     assert note(record, unit("Alpha.1", a, c), "editorial") == ""                   # an entry for another change
     assert note(record, unit("Alpha.1", c, b), "editorial") == ""
-    assert note(record, unit("Alpha.2", a, b), "editorial") == ""                   # two entries name the change
+    assert note(record, unit("Alpha.2", a, b), "editorial") == "one"                # of two entries, the one with a note
+    both = {"section": [section("Alpha.2", note="one"), {**section("Alpha.2"), "kind": "strengthened"}]}
+    assert note(both, unit("Alpha.2", a, b), "editorial") == ""                     # two kinds
     assert note(record, unit("Alpha.3", a, b), "editorial") == ""
     # The roadmap's entry gives its note to a unit it classified, never to one a [[section]] entry did.
     assert note(record, unit("Alpha.4", a, b, entry=SET), "editorial") == "the set"
@@ -359,7 +361,7 @@ def test_the_note_that_goes_back_into_the_record_is_read_from_the_record():
     assert note(record, unit("Alpha.1", a, b, entry=was), "editorial") == "n" * 5000
     assert note(record, unit("Alpha.1", a, b, entry=was), "strengthened") == ""     # an entry of another kind
     assert note(record, unit("Alpha.1", a, c, entry=was), "editorial") == ""        # an entry for another change
-    assert note(record, unit("Alpha.2", a, b, entry=was), "editorial") == ""        # two entries name the change
+    assert note(record, unit("Alpha.2", a, b, entry=was), "editorial") == "one"     # of two entries, the one with a note
     assert note(record, unit("Alpha.3", a, b, entry=was), "editorial") == ""        # a note that is no text
     assert note({"roadmap": [{**SET, "note": 3}]}, unit("Alpha.4", a, b, entry=SET), "editorial") == ""
     assert note({"roadmap": [{**SET, "note": "a"}, {**SET, "note": "b"}]}, unit("Alpha.1", a, b, entry=SET), "editorial") == "a"
@@ -1294,6 +1296,33 @@ def test_a_record_the_check_stops_at_loses_no_kind_when_it_is_written_again(tmp_
     assert git(root, "rev-parse", "HEAD~1") == head and len(briefs) == len(asked)
     assert sorted(entries(root)) == sorted([*asked, *kept])
     assert reading(tmp_path, root, main, tip)[2:] == ((1, 0) if case == "own-set" else (0, 0))
+
+
+@needs_git
+@pytest.mark.parametrize("table", ["section", "roadmap"])
+@pytest.mark.parametrize("notes, kept", [(["", "sharper"], "sharper"), (["sharper", ""], "sharper"),
+                                         (["sharper", "sharper"], "sharper"), (["sharper", "other"], None),
+                                         (["sharper", "other rule"], "sharper")])
+def test_a_unit_the_repair_edits_keeps_the_one_note_of_its_entries(tmp_path, fake, monkeypatch, table, notes, kept):  # noqa: F811
+    """Two entries classified Alpha.1 as strengthened; the repair edits its text, and the agent says so again."""
+    was = change("Alpha.1", 1)
+    text = [entry(was, "strengthened", n) if table == "section"
+            else roadmap_entry("Alpha", "strengthened", 1, digest_of([was]), n) for n in notes]
+    if notes[1] == "other rule":
+        text[1] = text[1].replace("fp_rule = 1", "fp_rule = 2")
+    root, _main, head = content(tmp_path, own={OWN: "".join(text)})
+    fake([was])
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    new = repaired(root, head)
+    fake([{**was, "to": "e" * 12}])
+    briefs = []
+    kinds_agent(lane, monkeypatch, ws, {"Alpha.1": "strengthened"}, briefs)
+    lane.follow_record(job, ctx, ws, head)
+    if kept is None:
+        assert git(root, "rev-parse", "HEAD") == new and not briefs
+        assert lane_prreview.record_line(ws) == left_line("notes")
+    else:
+        assert git(root, "rev-parse", "HEAD~1") == new and entries(root) == [("Alpha.1", "strengthened", kept)]
 
 
 @needs_git
