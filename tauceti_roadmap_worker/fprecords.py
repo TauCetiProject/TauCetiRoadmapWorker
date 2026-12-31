@@ -1718,15 +1718,21 @@ REPAIR_NOTE = 300                         # characters of a note an agent may gi
 BULK_FIELDS = ("roadmap", "kind", "fp_rule", "sections", "digest")     # what says which `[[roadmap]]` entry one is
 
 
-def units_of(insp: Inspection, readme: str, note_limit: int = 600) -> list[dict]:
+def units_of(insp: Inspection, readme: str, note_limit: int = 600, early: EarlySets | None = None) -> list[dict]:
     """The units of the README `readme` whose fingerprint the merge changes, as a review keeps them for the
     repair that may follow it (`repair_units`): each one's key and fingerprints, the kind the worker carries for
     it from the pull request's record (`Transition.state`) and that entry's note, cut at `note_limit` (what is
     kept stays small; a note that goes back into the record is read from the record: `earlier_note`), and
     `entry`: for a unit that has its kind from its roadmap's `[[roadmap]]` entry, that entry (BULK_FIELDS), else
     None; one with `entry` None and a kind has it from a `[[section]]` entry of its own. (A kept unit without
-    `entry` is one an older build kept: nothing is carried, noted or counted for it.)"""
-    own, out = own_entries(insp), []
+    `entry` is one an older build kept: nothing is carried, noted or counted for it.)
+    The digest of a set matches nothing once one of its units changes, so what else is to be told of an entry is told
+    here. Where they hold, a unit also has: `stopped`, the check stops at the record, and the unit's kind and `entry`
+    are those `early_sets` confirmed (`early`); `beside`, the record speaks of a unit with `entry` in another entry
+    too, which classifies nothing (`speaks_beside`); `unread`, the record gives the unit a kind that could not be
+    confirmed (`EarlySets.lost`, `misread`)."""
+    own, out, early = own_entries(insp), [], early or EarlySets()
+    unread, keys = {t.transition for t in (*early.lost, *misread(insp))}, section_keys(insp)
     for t in insp.transitions:
         if t.file != readme:
             continue
@@ -1735,9 +1741,27 @@ def units_of(insp: Inspection, readme: str, note_limit: int = 600) -> list[dict]
         bulk = own.roadmaps.get(t.roadmap)
         by_set = (t.state in KINDS and bulk is not None and t.transition not in own.named
                   and bulk.get("kind") == t.state)
+        if t.transition in early.kept:
+            bulk, by_set = early.entries[t.roadmap], True
+            unit.update(state=early.kept[t.transition][0], stopped=True)
         unit["entry"] = {k: bulk[k] for k in BULK_FIELDS} if by_set else None
+        if by_set and speaks_beside(t, unit["state"], keys):
+            unit["beside"] = True
+        if t.transition in unread:
+            unit["unread"] = True
         out.append(unit)
     return out
+
+
+def section_keys(insp: Inspection) -> set[str]:
+    """The keys the own record's `[[section]]` entries of the check's rule name, for whichever change."""
+    return {e["key"] for e in of_rule(insp)["section"] if _text(e.get("key"))}
+
+
+def speaks_beside(t: Transition, kind: str, keys: set[str]) -> bool:
+    """Whether the record says more of a unit than the `[[roadmap]]` entry that gives it `kind`: a `[[section]]`
+    entry has its key (`keys`: `section_keys`), or another `[[roadmap]]` entry of its roadmap has another kind."""
+    return t.said != kind or t.key in keys
 
 
 def bulk_entry(record: dict, was) -> dict | None:
@@ -1813,10 +1837,11 @@ def repair_units(insp: Inspection, readme: str, before: list) -> tuple[list[Tran
     (asked, same), of the transitions of `readme` the merge leaves unclassified.
     `same`: transition -> (kind, note), for those that are, change for change, ones their roadmap's
     `[[roadmap]]` entry classified at the head reviewed (`units_of` kept which), where the record at the
-    repaired head holds that very entry still (`bulk_entry`), names the unit in no `[[section]]` entry, and
-    says that kind of it (`Transition.said`). The repair left their text and their entry alone; the entry, which
-    is for its roadmap's whole set, stopped matching when another unit of the set changed. Each keeps its kind,
-    as an entry that still matches is carried (`own_entries`), and the note that entry has in the record now.
+    repaired head holds that very entry still (`bulk_entry`), names the change in no `[[section]]` entry, and
+    speaks of the unit in no other entry (`speaks_beside`) unless it did so then (`beside`). The repair left their
+    text and their entry alone; the entry, which is for its roadmap's whole set, stopped matching when another unit
+    of the set changed. Each keeps its kind, as an entry that still matches is carried (`own_entries`), and the note
+    that entry has in the record now.
     `asked`: every other one, whether the repair changed it, the record never classified it, its fingerprint on
     the base moved, or its key names several units. The kind of the change it now is is a judgement: it is asked
     of the agent that made the repair (`repair_template`), never chosen here.
@@ -1829,15 +1854,15 @@ def repair_units(insp: Inspection, readme: str, before: list) -> tuple[list[Tran
             was.setdefault(unit["key"], []).append(unit)
     mine = [t for t in insp.unclassified if t.file == readme]
     keys = [t.key for t in insp.transitions]
-    named = {e["key"] for e in insp.own_record.get("section") or [] if isinstance(e, dict) and _text(e.get("key"))} \
-        if isinstance(insp.own_record.get("section"), list) else set()
+    record, record_keys, named = of_rule(insp), section_keys(insp), own_entries(insp).named
     same: dict[tuple, tuple[str, str]] = {}
     for t in mine:
         old = was.get(t.key) or []
         if (keys.count(t.key) == 1 and not t.shared and len(old) == 1 and old[0]["state"] in KINDS
                 and (old[0]["from_fp"], old[0]["to_fp"]) == (t.from_fp, t.to_fp)
-                and t.said == old[0]["state"] and t.key not in named
-                and (entry := bulk_entry(insp.own_record, old[0].get("entry"))) is not None):
+                and t.transition not in named
+                and (old[0].get("beside") or not speaks_beside(t, old[0]["state"], record_keys))
+                and (entry := bulk_entry(record, old[0].get("entry"))) is not None):
             note = entry.get("note")
             same[t.transition] = (old[0]["state"], note if isinstance(note, str) else "")
     left = {*same, *(t.transition for t in repair_withdrawn(insp, readme, before, same))}
@@ -1892,8 +1917,27 @@ def repair_stale(insp: Inspection, before: list, stale_before: list | None) -> l
 
 def record_gaps(before: list, stale_before: list | None) -> bool:
     """Whether the pull request's record was behind at the head a review read: a unit of the folder had no kind
-    (`before`: `units_of` then), or an entry of the record classified nothing (`stale_before`: `stale_of` then)."""
-    return bool(stale_before) or any(isinstance(u, dict) and u.get("state") not in KINDS for u in before)
+    (`before`: `units_of` then) or one the check did not read, since it stopped at the record; or an entry of the
+    record classified nothing (`stale_before`: `stale_of` then)."""
+    return bool(stale_before) or any(isinstance(u, dict) and (u.get("state") not in KINDS or bool(u.get("stopped")))
+                                     for u in before)
+
+
+def still_unread(insp: Inspection, asked: list[Transition], before: list | None) -> list[Transition]:
+    """The units `asked` about to which the record gave a kind at the head reviewed that could not be confirmed
+    there (`units_of`: `unread`; `before`), while the record holds such an entry still: a `[[section]]` entry of a
+    kind for the change the unit was then, or a `[[roadmap]]` entry of a kind for its roadmap. Once the repair
+    changes a unit of the set, or the unit itself, no run of the check shows what that entry was for (`early_sets`
+    finds nothing `lost`), and the record written again would drop its kind and note."""
+    current, out = of_rule(insp), []
+    for t in asked:
+        was = earlier_unit(before, t.transition)
+        if was and was.get("unread") and (
+                any((e.get("key"), e.get("from_fp"), e.get("to_fp")) == (was["key"], was["from_fp"], was.get("to_fp"))
+                    and e.get("kind") in KINDS for e in current["section"])
+                or any(e.get("roadmap") == t.roadmap and e.get("kind") in KINDS for e in current["roadmap"])):
+            out.append(t)
+    return out
 
 
 def still_stale(insp: Inspection, stale_before: list | None) -> list[tuple]:
@@ -1915,6 +1959,7 @@ def stale_waits(insp: Inspection, readme: str, stale: list[tuple]) -> bool:
 class EarlySets:
     """(`early_sets`) What the `[[roadmap]]` entries give of a record the check stops at."""
     kept: dict[tuple, tuple[str, str]] = field(default_factory=dict)    # transition -> (kind, note), confirmed
+    entries: dict[str, dict] = field(default_factory=dict)  # roadmap -> the entry that gives those of it theirs
     lost: list[Transition] = field(default_factory=list)    # those whose kind writing the record again would drop
 
 
@@ -1968,7 +2013,8 @@ def early_sets(tree: MergedTree, insp: Inspection, asked: list[Transition], same
                 or any(not _count(e.get("sections")) or e["sections"] != count for e in found):
             continue
         confirmed.add((roadmap, digest))
-        note = with_note(found).get("note")
+        out.entries[roadmap] = with_note(found)
+        note = out.entries[roadmap].get("note")
         out.kept.update({t.transition: (found[0]["kind"], note if isinstance(note, str) else "")
                          for t in insp.transitions if t.roadmap == roadmap and t.transition not in named})
     wanted = {t.transition for t in asked}

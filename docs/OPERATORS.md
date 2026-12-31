@@ -1540,12 +1540,16 @@ followed by this step, once the repair has passed its checks and before it is pu
 runs the check on the merge of the repaired commit and reads it against the units the review's
 report kept for the head reviewed. A unit whose change is, fingerprint for fingerprint, one that its
 roadmap's `[[roadmap]]` entry classified then keeps its kind and that entry's note, whole, where the
-record still holds that very entry (the same kind, rule, count and digest), names the unit in no
-`[[section]]` entry and says no other kind of it; an entry for a roadmap's whole set stops matching
-when another unit of the set changes. A unit whose entry was removed or rewritten since the review
-is given no kind: the worker writes no entry for it, and when nothing else is to do the reply says
-that units the record classified at the head reviewed have no kind in it any more (it does not say
-who changed the record: the repair, or the commits a carry found). A unit whose key names several
+record still holds that very entry (the same kind, rule, count and digest) and speaks of the unit in no
+other entry that was not there then; an entry for a roadmap's whole set stops matching when another
+unit of the set changes. Which units such an entry classified is settled at the head reviewed, also of
+a record the check stops at (an entry whose kind is not chosen yet): after the repair its digest says
+nothing. Where that could not be confirmed there, and the record still has the entry, a repair that
+leaves one of those units to be asked about leaves the record as it is, and the reply says so. A unit
+whose entry was removed or rewritten since the review is given no kind: the worker writes no entry for
+it, and when nothing else is to do the reply says that units the record classified at the
+head reviewed have no kind in it any more (it does not say who changed the record: the repair, or the
+commits a carry found). A unit whose key names several
 units is never carried. Every other unit of the folder without a kind (the repair changed its text,
 the record never classified it, or its fingerprint on the base branch has moved) is listed in
 `scratch/repair-kinds.toml` with an empty kind, and the repair agent gives it one in a further short

@@ -187,7 +187,7 @@ def test_a_kind_is_carried_only_for_the_same_change_while_the_record_still_gives
     before = [*(unit(f"Alpha.{n}", a, b, entry=SET) for n in (1, 2, 3, 4, 5, 7, 8)), unit("Alpha.8", a, c, entry=SET),
               unit("Alpha.6", a, b, fprecords.UNCLASSIFIED), unit("Alpha.12", a, b, note="its own"),
               *(unit(f"Alpha.{n}", a, b, entry=SET) for n in (9, 10)), older(unit("Alpha.13", a, b))]
-    insp = fprecords.Inspection(transitions=[
+    insp = fprecords.Inspection(fp_rule=1, transitions=[
         left("Alpha.1"),                                # the same change, and the record still holds the set's entry
         left("Alpha.2"),                                # a [[section]] entry of the record has its key now
         left("Alpha.3", ""),                            # the record says nothing of it any more
@@ -203,7 +203,7 @@ def test_a_kind_is_carried_only_for_the_same_change_while_the_record_still_gives
         left("Alpha.13"),                               # an older build kept it: what classified it is not known
         left("Beta.1")])
     insp.transitions[-1].file = "TauCetiRoadmap/Beta/README.md"
-    insp.own_record = {"section": [{"key": "Alpha.2", "from_fp": a, "to_fp": c, "kind": "editorial", "note": "a note"}],
+    insp.own_record = {"section": [{"key": "Alpha.2", "from_fp": a, "to_fp": c, "fp_rule": 1, "kind": "editorial"}],
                        "roadmap": [{**SET, "note": "the set"}]}
     asked, same = fprecords.repair_units(insp, README, before)
     # Every other unit without a kind is asked about, but not one whose entry the repair took away (below).
@@ -324,8 +324,9 @@ def test_the_entries_the_new_text_of_the_record_does_not_hold():
 
 def test_a_section_entry_whose_key_is_no_text_names_no_unit():
     a, b = "a" * 12, "b" * 12
-    insp = fprecords.Inspection(transitions=[fprecords.Transition("Alpha.1", a, b, file=README, said="editorial")])
-    insp.own_record = {"section": [{"key": ["Alpha.1"], "from_fp": a, "to_fp": b, "kind": "editorial"}],
+    insp = fprecords.Inspection(fp_rule=1, transitions=[fprecords.Transition("Alpha.1", a, b, file=README,
+                                                                             said="editorial")])
+    insp.own_record = {"section": [{"key": ["Alpha.1"], "from_fp": a, "to_fp": b, "fp_rule": 1, "kind": "editorial"}],
                        "roadmap": [{**SET, "note": "the set"}]}
     assert fprecords.repair_units(insp, README, [unit("Alpha.1", a, b, entry=SET)]) == (
         [], {("Alpha.1", a, b): ("editorial", "the set")})
@@ -416,6 +417,8 @@ def test_a_unit_is_kept_with_the_roadmaps_entry_only_where_that_entry_classified
 
 # The reasons the reply gives for a record that was left, word for word (RECORD_WHY).
 WHY = {
+    "earlier": ("the record gave kinds at the head reviewed that could not be confirmed there, and writing it again "
+                "would drop them"),
     "notes": ("the record gives one change, or one roadmap's set of changes, two different notes, and writing it again "
               "would keep only one"),
     "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
@@ -1323,6 +1326,77 @@ def test_a_unit_the_repair_edits_keeps_the_one_note_of_its_entries(tmp_path, fak
         assert lane_prreview.record_line(ws) == left_line("notes")
     else:
         assert git(root, "rev-parse", "HEAD~1") == new and entries(root) == [("Alpha.1", "strengthened", kept)]
+
+
+@needs_git
+@pytest.mark.parametrize("said", fprecords.KINDS)
+@pytest.mark.parametrize("case, edited, kept", [
+    ("set", 2, {3}), ("set", 3, {2}), ("set-filled", 2, {3}), ("set-first-note", 2, {3}), ("set-second-note", 2, {3}),
+    ("set-other-kind", 2, {3}), ("set-old-section", 2, {3}), ("sections", 2, {3}), ("read-other-kind", 2, {1, 3}),
+    ("read-other-rule", 2, {1, 3}), ("set-two-notes", 2, "notes"), ("whole", 2, "earlier"), ("whole", 1, "earlier"),
+    ("whole-twice", 2, "earlier"), ("section-twice", 1, "earlier"), ("section-dropped", 1, set()),
+    ("read-count", 2, "earlier"), ("read-old-section", 2, "earlier"), ("no-answer", 2, "earlier")])
+def test_a_repair_that_edits_one_unit_takes_no_kind_or_note_from_the_record(
+        tmp_path, fake, monkeypatch, case, edited, kept, said):  # noqa: F811
+    """The record calls units of Alpha strengthened, with a note, in [[roadmap]] or [[section]] entries, and the repair
+    edits the text of one unit alone (`edited`). In most cases a [[section]] entry of Alpha.1 has the check's
+    placeholder for a kind, so that the check stopped at the head reviewed; in those named "read-" it did not. The
+    units `kept` are not asked about and keep both kind and note, and the edited one keeps its note when the agent
+    says strengthened again; or the record is left as it is, for the reason `kept`, and no kind is asked for."""
+    cs = changes("Alpha", 3)
+    old = {**cs[2], "to": "d" * 12}                     # an earlier text of Alpha.3
+
+    def bulk(some, note="sharper", kind="strengthened", count=None):
+        return roadmap_entry("Alpha", kind, count or len(some), digest_of(some), note)
+
+    first, rest = entry(cs[0], fprecords.PLACEHOLDER), bulk(cs[1:])
+    text = {
+        "set": first + rest, "set-filled": first + rest, "no-answer": first + rest,
+        "set-first-note": first + rest + bulk(cs[1:], ""), "set-second-note": first + bulk(cs[1:], "") + rest,
+        "set-two-notes": first + rest + bulk(cs[1:], "other"),
+        "set-other-kind": first + rest + bulk(cs[:1], "", "editorial"),         # (its digest is of no current set)
+        "set-old-section": first + rest + entry(old, "editorial"),
+        "sections": first + entry(cs[1], "strengthened", "sharper") + entry(cs[2], "strengthened", "sharper"),
+        "whole": first + bulk(cs), "whole-twice": bulk(cs) + bulk(cs, "", fprecords.PLACEHOLDER),
+        "section-twice": first + entry(cs[0], "strengthened", "sharper"),
+        "section-dropped": first + entry(cs[0], "strengthened", "sharper"),
+        "read-other-kind": bulk(cs) + bulk(cs[:1], "", "editorial"),
+        "read-other-rule": bulk(cs) + entry(cs[2], "editorial").replace("fp_rule = 1", "fp_rule = 2"),
+        "read-count": bulk(cs, count=4), "read-old-section": bulk(cs) + entry(old, "editorial")}[case]
+    root, main, head = content(tmp_path, own={OWN: text})
+    fake(cs)
+    if case == "no-answer":         # the review's run that is to print the sets does not end
+        def early_sets(*a, **k):
+            raise fprecords.TreeProblem("no sets")
+        with monkeypatch.context() as m:
+            m.setattr(fprecords, "early_sets", early_sets)
+            lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    else:
+        lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    if case == "set-filled":            # the repair gives the placeholder a kind itself
+        text = text.replace(fprecords.PLACEHOLDER, "editorial")
+    elif case == "section-dropped":     # the repair takes the entry that had a kind away
+        text = first
+    new = with_record(root, text)
+    fake([{**c, "to": "e" * 12} if n == edited else c for n, c in enumerate(cs, 1)])
+    briefs = []
+    kinds_agent(lane, monkeypatch, ws, {f"Alpha.{n}": said for n in (1, 2, 3)}, briefs)
+    lane.follow_record(job, ctx, ws, head)
+    if isinstance(kept, str):
+        assert git(root, "rev-parse", "HEAD") == new and (root / OWN).read_text() == text and not briefs
+        assert lane_prreview.record_line(ws) == left_line(kept) and lane.record_failed(ws, new)
+        return
+    assert git(root, "rev-parse", "HEAD~1") == new and len(briefs) == 1
+    note = "sharper" if said == "strengthened" and case != "section-dropped" else ""
+    written = {n: (f"Alpha.{n}", "strengthened", "sharper") if n in kept
+               else (f"Alpha.{n}", said, note if n == edited else "") for n in (1, 2, 3)}
+    if case == "set-filled":
+        written[1] = ("Alpha.1", "editorial", "")
+    assert entries(root) == [written[n] for n in (1, 2, 3)]
+    assert reading(tmp_path, root, main, "HEAD")[2:] == (0, 0)
+    asked = json.loads((ws.job_dir / lane_prreview.REPAIR_GIVEN).read_text())["given"]
+    assert [u["key"] for u in asked] == [f"Alpha.{n}" for n in (1, 2, 3)
+                                         if n not in kept and (n, case) != (1, "set-filled")]
 
 
 @needs_git

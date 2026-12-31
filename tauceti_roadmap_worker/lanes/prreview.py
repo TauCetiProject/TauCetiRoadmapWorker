@@ -1038,6 +1038,8 @@ RECORD_WHY = {
               "that roadmap's own round writes it"),
     "unread": ("the check stops at an error in the record, and other kinds the record gives could not be confirmed, "
                "which writing it again would drop"),
+    "earlier": ("the record gave kinds at the head reviewed that could not be confirmed there, and writing it again "
+                "would drop them"),
     "notes": ("the record gives one change, or one roadmap's set of changes, two different notes, and writing it again "
               "would keep only one"),
     "misread": "the worker does not read the record as the check does",
@@ -2501,6 +2503,11 @@ class PRReviewLane(Lane):
             with fprecords.MergedTree(ws.workdir, f"origin/{ctx.cfg.project.branch}", head=head, base=base,
                                       work=ws.job_dir / "fingerprint-check", base_name=base_name) as tree:
                 insp = fprecords.inspect(tree, deadline=deadline)
+                # (now: after a repair the digest of a set it changed says nothing of what the entry was for)
+                try:
+                    early = fprecords.early_sets(tree, insp, [t for t in insp.unclassified if t.file == readme], {})
+                except fprecords.TreeProblem:       # (none confirmed: each kind the record gives stays `unread`)
+                    early = fprecords.EarlySets(lost=insp.unclassified)
         except Exception:  # noqa: BLE001 - evidence for the reviewer: its failure never fails the review
             return {"why": FINGERPRINT_WHY["error"]}
         if insp.conflict or insp.unavailable or insp.blocked:
@@ -2510,7 +2517,7 @@ class PRReviewLane(Lane):
             return {"why": FINGERPRINT_WHY["failure"]}
         report, changes = fingerprint_document(number, insp, readme, base_name)
         return {"report": report, "changes": changes, "keep": True,
-                "units": fprecords.units_of(insp, readme, NOTE_LIMIT), "stale": fprecords.stale_of(insp)}
+                "units": fprecords.units_of(insp, readme, NOTE_LIMIT, early), "stale": fprecords.stale_of(insp)}
 
     def follow_record(self, job: Job, ctx: Context, ws: Workspace, since: str, given: list | None = None) -> None:
         """After a repair that passed its checks, with `[prreview] repair_record` (and `fingerprint_report`): the
@@ -2670,7 +2677,8 @@ class PRReviewLane(Lane):
             except fprecords.TreeProblem as exc:
                 raise LaneError(str(exc)) from exc
             sets = early.kept
-            same |= {t.transition: sets[t.transition] for t in asked if t.transition in sets}
+            same |= {t.transition: sets[t.transition] for t in insp.unclassified
+                     if t.file == readme and t.transition in sets}
             asked = [t for t in asked if t.transition not in sets]
             known = fprecords.told_apart(insp, before)
             # Units the check reads as classified for which the worker carries no kind: the worker does not
@@ -2702,6 +2710,8 @@ class PRReviewLane(Lane):
                 raise left("notes")
             if early.lost:
                 raise left("unread")
+            if fprecords.still_unread(insp, asked, known):
+                raise left("earlier")
             if given is not None:
                 kinds = fprecords.kept_kinds(given, asked, same, known, fprecords.of_rule(insp))
                 if kinds is None:
