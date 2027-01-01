@@ -491,9 +491,9 @@ def test_the_template_says_what_the_check_says_of_a_unit_and_what_becomes_of_a_n
 
 # --- the lane: the record follows the repair -----------------------------------------------------------
 
-def repair_ws(tmp_path, root, head):
-    """The review job of Alpha at `head`, its fingerprint report made and kept, and a board checkout."""
-    job, ws, ctx = step_ws(tmp_path, root, head)
+def repair_ws(tmp_path, root, head, folder="Alpha"):
+    """The review job of `folder` at `head`, its fingerprint report made and kept, and a board checkout."""
+    job, ws, ctx = step_ws(tmp_path, root, head, folder)
     ctx.operator, ctx.model = "alice-example", "model-a"
     ws.extra.update(base_ref="main")
     subprocess.run(["git", "init", "-q", "-b", "main", str(ws.board)], check=True)
@@ -2455,6 +2455,219 @@ def test_a_record_only_repair_is_written_again_on_a_head_that_moved(hub, fake, m
     record = tomllib.loads(sh(rh.content, "show", f"{new}:{files[0]}"))
     assert [e["key"] for e in record["section"]] == ([] if case == "other-folder" else ["Clocks.1.1"]) + ["Foo.1"]
     assert len(said) == 1 and "follows this repair" in said[0]
+
+
+# --- what the review found of the record is the check's own reading ----------------------------------------------
+
+def corrected(hub, fake, monkeypatch, tmp_path, records, units, after, steps):  # noqa: F811
+    """An acceptance of Foo with one small correction, delivered: the pull request has the record files `records`
+    (their texts, in the order the check reads the files) and the changes `units`; the repair makes the commits
+    `steps`, and the check then finds `after`. (what the verdict records as settled, what the reply says of the
+    record, the result's line, whether the review found the record behind, the texts of the record files at the pull
+    request's head, whether the check passes there)."""
+    with_the_check(hub, tmp_path)
+    work = tmp_path / "author-record"
+    sh(tmp_path, "clone", "-q", "-b", ROADMAP_BRANCH, str(hub.content), str(work))
+    for n, text in enumerate(records, 1):
+        write(work, f"{fprecords.RECORDS}/Foo-{n}.toml", text)
+    sh(work, "add", "-A")
+    sh(work, "commit", "-q", "-m", "the records")
+    sh(work, "push", "-q", "origin", f"HEAD:refs/heads/{ROADMAP_BRANCH}")
+    rh, head, job = repair_setup(hub, monkeypatch, tmp_path)
+    fake(units)
+    labels = []
+    whole_agent(monkeypatch, fake, after, labels, steps)
+    ctx = pool_ctx(rh)
+    ctx.cfg.prreview.carry_minor = True
+    lane = lane_for(job)
+    ws = reviewed_with(lane, job, ctx, head, CORRECTION, 0, status="accepted")
+    result = lane.deliver(job, ctx, ws)
+    assert result.status == "submitted" and "repair-kinds" not in labels, result.detail
+    carried = json.loads(lane.verdict_file(job, ctx, ws).read_text())["review"].get("carried")
+    new, files, said = pushed(rh)
+    assert carried is None or carried["head"] == new
+    texts = [sh(rh.content, "show", f"{new}:{f}") for f in files]
+    return bool(carried), said, result.detail, lane.record_behind(ws), texts, checked(rh, tmp_path).check.ok
+
+
+F1, F2 = FOO_OLD, FOO_TWO
+F_OLD = {**F1, "to": "9" * 12}          # an earlier text of Foo.1
+CHOOSE = fprecords.PLACEHOLDER
+CORRECTED = readme_steps()              # a small correction, which changes no fingerprint
+
+
+def foo_set(units, kind="editorial", count=None):
+    return roadmap_entry("Foo", kind, count or len(units), digest_of(units))
+
+
+BOTH = entry(F1, "editorial") + entry(F2, "strengthened")
+MISCOUNTED = roadmap_entry("Clocks", "editorial", 2, digest_of([CLOCKS]))
+# The texts of a pull request's record files, and its changes where they are not F1 and F2 alone.
+COMPLETE = {
+    "one-file": ([BOTH],), "sections": ([entry(F1, "editorial"), entry(F2, "strengthened")],), "twice": ([BOTH, BOTH],),
+    "sets": ([foo_set([F1, F2]), foo_set([F1, F2])],), "section-then-set": ([entry(F1, "strengthened"), foo_set([F2])],),
+    "set-then-section": ([foo_set([F2]), entry(F1, "strengthened")],),
+    "three": ([entry(F1, "editorial"), entry(CLOCKS, "editorial"), foo_set([F2])], [F1, F2, CLOCKS]),
+    "other-folder-open": ([entry(F1, "editorial"), entry(F2, "editorial")], [F1, F2, CLOCKS]),
+    "other-folder-count": ([foo_set([F1, F2]), MISCOUNTED], [F1, F2, CLOCKS]),
+    "other-folder-count-one-file": ([foo_set([F1, F2]) + MISCOUNTED], [F1, F2, CLOCKS])}
+BEHIND = {
+    "placeholder-last": ([BOTH, entry(F1, CHOOSE)],), "placeholder-first": ([entry(F1, CHOOSE), BOTH],),
+    "set-placeholder-last": ([BOTH, foo_set([F1, F2], CHOOSE)],),
+    "set-placeholder-first": ([foo_set([F1, F2], CHOOSE), BOTH],),
+    "sets-placeholder-last": ([foo_set([F1, F2]), foo_set([F1, F2], CHOOSE)],),
+    "three-placeholder-middle": ([BOTH, entry(F2, CHOOSE), entry(F1, "editorial")],),
+    "open": ([entry(F1, "editorial"), entry(CLOCKS, "editorial")], [F1, F2, CLOCKS]),
+    "two-kinds": ([BOTH, entry(F1, "strengthened")],), "stale": ([BOTH, entry(F_OLD, "editorial")],),
+    "stale-set-first": ([foo_set([F1]), BOTH],), "count": ([entry(F1, "editorial"), foo_set([F2], count=2)],)}
+
+
+@needs_git
+@pytest.mark.parametrize("steps", [CORRECTED, []], ids=["corrected", "unchanged"])
+@pytest.mark.parametrize("case", COMPLETE)
+def test_a_small_correction_settles_a_folder_whose_record_the_check_reads_as_complete(
+        hub, fake, monkeypatch, tmp_path, case, steps):  # noqa: F811
+    """The check reads every record file and classifies each change of the folder, where the worker carries no kind
+    (from several files, or from a set's entry while another roadmap's has a wrong count). The folder is settled at the
+    head the repair left, as with one file, and the reply says at most that the record was not checked."""
+    records, units = (*COMPLETE[case], [F1, F2])[:2]
+    carried, said, detail, behind, texts, _ok = corrected(hub, fake, monkeypatch, tmp_path, records, units, units, steps)
+    assert carried and not behind and texts == [x.strip() for x in records]
+    assert "not brought up to date" not in detail and ("no further review" in detail)
+    line = lane_prreview.RECORD_SEVERAL if len(records) > 1 else lane_prreview.RECORD_UNCHECKED
+    assert said == ([] if not steps or case == "one-file" else [line.format(pr=905)])
+
+
+@needs_git
+@pytest.mark.parametrize("case", BEHIND)
+def test_several_record_files_the_check_finds_behind_settle_nothing(hub, fake, monkeypatch, tmp_path, case):  # noqa: F811
+    """The worker writes none of several files, so the reply says so and another review reads the head."""
+    records, units = (*BEHIND[case], [F1, F2])[:2]
+    carried, said, detail, behind, texts, ok = corrected(hub, fake, monkeypatch, tmp_path, records, units, units, [])
+    assert not carried and behind and not ok and texts == [x.strip() for x in records]
+    assert said == [lane_prreview.RECORD_SEVERAL.format(pr=905)] and "record not brought up to date" in detail
+
+
+@needs_git
+@pytest.mark.parametrize("put_back", [True, False])
+def test_several_record_files_and_a_repair_that_moves_a_fingerprint(hub, fake, monkeypatch, tmp_path, put_back):  # noqa: F811
+    """Foo.2 has no kind, and the repair puts it back as the base has it: nothing is behind any more. Or the record was
+    complete and the repair changes Foo.2: as with one file, what the review found decides, and the reply says that the
+    record was not checked."""
+    records = [entry(F1, "editorial"), entry(CLOCKS if put_back else F2, "editorial")]
+    units, after = ([F1, F2, CLOCKS], [F1, CLOCKS]) if put_back else ([F1, F2], [F1, moved(F2)])
+    carried, said, _detail, behind, _texts, ok = corrected(
+        hub, fake, monkeypatch, tmp_path, records, units, after, CORRECTED)
+    assert carried and behind == ok == put_back
+    assert said == ([] if put_back else [lane_prreview.RECORD_SEVERAL.format(pr=905)])
+
+
+NOTED = entry(F1, "editorial", "a locator") + entry(F2, "strengthened", "sharper")
+LEFT_OUT = {                            # what else a record holds that classifies both units; how many entries go
+    "section": (entry(F_OLD, CHOOSE), 1), "set": (foo_set([F1, F2], CHOOSE), 1),
+    "both-tables": (entry(F_OLD, CHOOSE) + foo_set([F_OLD], CHOOSE), 2),
+    "stale-too": (entry(F_OLD, "editorial", "earlier") + foo_set([F1], CHOOSE), 2),
+    "unknown-table": ('[[sections]]\nkey = "Foo.1"\n\n', 0), "unknown-field": ("", 1)}
+
+
+@needs_git
+@pytest.mark.parametrize("case, last, steps", [
+    *((case, last, []) for case in LEFT_OUT for last in (False, True)), ("section", True, CORRECTED),
+    ("set", False, CORRECTED)])
+def test_what_the_check_stops_at_is_left_out_though_every_unit_has_its_kind(
+        hub, fake, monkeypatch, tmp_path, case, last, steps):  # noqa: F811
+    """Each unit has its kind from a [[section]] entry, and the check stops at something else in the record. It is
+    written again without that, with no kind asked for, and the folder is settled."""
+    other, gone_ = LEFT_OUT[case]
+    record = NOTED + other if last else other + NOTED
+    if case == "unknown-field":
+        kind = 'kind = "strengthened"\n' if last else 'kind = "editorial"\n'
+        record = NOTED.replace(kind, kind + 'why = "x"\n')
+    carried, said, _detail, behind, texts, ok = corrected(
+        hub, fake, monkeypatch, tmp_path, [record], [F1, F2], [F1, F2], steps)
+    assert behind and carried and ok and [tomllib.loads(x) for x in texts] == [tomllib.loads(NOTED)]
+    what = (f"{gone_} earlier entr{'y' if gone_ == 1 else 'ies'} of the record {'is' if gone_ == 1 else 'are'} left out, "
+            "replaced or classifying nothing" if gone_ else "what the check stopped at in it is left out")
+    assert said == [f"The pull request's fingerprint record follows this repair (`{fprecords.RECORDS}/Foo-1.toml`): {what}."]
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["section", "set", "another-unit", "another-set", "another-open", "set-unread",
+                                  "stale-waits", "nothing-left"])
+def test_a_unit_put_back_leaves_no_record_the_check_stops_at_untold(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """The record has the check's placeholder for Alpha.1, and the repair puts that unit back as the base has it, so no
+    kind is left to ask for. The record is written again without the entry (removed where it has no other), or it is
+    left as it is and the reply says why."""
+    (one, two), (b1, b2) = changes("Alpha", 2), changes("Beta", 2)
+    first, kept, sharper = entry(one, CHOOSE), entry(two, "strengthened", "sharper"), ("strengthened", "sharper")
+    beta = roadmap_entry("Beta", "strengthened", 2, digest_of([b1, b2]), "sharper")
+    text, others, left = {
+        "section": (first, [], []), "set": (roadmap_entry("Alpha", CHOOSE, 1, digest_of([one])), [], []),
+        "another-unit": (kept + first, [two], [("Alpha.2", *sharper)]),
+        "another-set": (first + beta, [b1, b2], [("Beta.1", *sharper), ("Beta.2", *sharper)]),
+        "another-open": (first + entry(b1, *sharper), [b1, b2], [("Beta.1", *sharper)]),
+        "set-unread": (first + beta.replace("sections = 2", "sections = 3"), [b1, b2], "unread"),
+        "stale-waits": (kept + first + entry(moved(b1, "e" * 12), "editorial", "Beta's"), [two, b1], "waits"),
+        "nothing-left": (first, [b1], "refused")}[case]
+    root, main, head = content(tmp_path, own={OWN: text})
+    fake([one, *others])
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head)
+    new = repaired(root, head)
+    fake(others)
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
+    lane.follow_record(job, ctx, ws, head)
+    tip = git(root, "rev-parse", "HEAD")
+    assert lane.record_behind(ws)
+    if isinstance(left, str):
+        assert tip == new and (root / OWN).read_text() == text
+        assert lane_prreview.record_line(ws) == left_line(left) and lane.record_failed(ws, tip)
+        return
+    assert git(root, "rev-parse", "HEAD~1") == new and not lane.record_failed(ws, tip)
+    assert (entries(root) if left else (root / OWN).exists()) == (left or False)
+    assert reading(tmp_path, root, main, tip) == (0, len(left), int(case == "another-open"), 0)
+    assert "follows this repair" in lane_prreview.record_line(ws)
+
+
+@needs_git
+@pytest.mark.parametrize("case", ["repair-adds-a-placeholder", "repair-shows-a-stale-entry", "base-has-another-kind"])
+def test_a_record_the_check_still_refuses_is_written_again_with_no_further_run(tmp_path, fake, monkeypatch, case):  # noqa: F811
+    """No kind is to be asked for. The repair adds an entry with no kind itself; or it drops the one the check stopped
+    at, which then reports an entry it had not read; or a record file of the base branch gives the folder's one change
+    another kind than the pull request's own does."""
+    landed = {**change("Beta.7", 7), "from": "a" * 12, "to": "b" * 12}        # (LANDED_TEXT: editorial)
+    cs = [landed] if case == "base-has-another-kind" else changes("Alpha", 2)
+    good = "".join(entry(c, "strengthened", "sharper") for c in cs)
+    stale, choose = entry(moved(cs[0]), "editorial"), entry(moved(cs[0]), CHOOSE)
+    root, main, head = content(tmp_path, own={OWN: good + stale + choose if "shows" in case else good})
+    fake(cs)
+    lane, job, ws, ctx = repair_ws(tmp_path, root, head, "Beta" if case == "base-has-another-kind" else "Alpha")
+    assert lane.record_behind(ws) == (case != "repair-adds-a-placeholder")
+    if case != "base-has-another-kind":
+        with_record(root, good + (stale if "shows" in case else choose))
+    monkeypatch.setattr(lane, "run_agent", lambda *a, **k: pytest.fail("an agent ran"))
+    lane.follow_record(job, ctx, ws, head)
+    assert "follows this repair" in lane_prreview.record_line(ws)
+    if case == "base-has-another-kind":
+        assert not (root / OWN).exists() and reading(tmp_path, root, main, "HEAD") == (1, 0, 0, 0)
+    else:
+        assert tomllib.loads((root / OWN).read_text()) == tomllib.loads(good)
+        assert reading(tmp_path, root, main, "HEAD") == (0, 2, 0, 0)
+
+
+@needs_git
+def test_a_review_kept_without_the_checks_result_does_not_say_the_record_was_behind(tmp_path, fake):  # noqa: F811
+    """What an older build kept of the head reviewed has the units, and not what the check made of the record."""
+    root, _main, head = content(tmp_path)
+    fake(changes("Alpha", 1))
+    lane, _job, ws, _ctx = repair_ws(tmp_path, root, head)
+    path = ws.job_dir / lane_prreview.FINGERPRINT_RECORD
+    kept = json.loads(path.read_text())
+    assert kept["behind"] is True and lane.record_behind(ws)
+    for other in ({k: v for k, v in kept.items() if k != "behind"}, {**kept, "head": "0" * 40}, [], "behind"):
+        path.write_text(json.dumps(other))
+        assert not lane.record_behind(ws)
+    path.unlink()
+    assert not lane.record_behind(ws)
 
 
 def test_the_setting_is_on_by_default_and_takes_a_boolean():

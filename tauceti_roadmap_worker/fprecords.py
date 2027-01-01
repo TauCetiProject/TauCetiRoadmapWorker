@@ -98,6 +98,7 @@ STALE_SECTION = re.compile(r"^(?P<file>\S+): an entry this change adds classifie
                            r"(?P<key>\S+) (?P<from>\S+) → (?P<to>\S+)$")
 STALE_ROADMAP = re.compile(r"^(?P<file>\S+): an entry this change adds classifies nothing in it: \[\[roadmap\]\] "
                            r"(?P<roadmap>\S+) digest (?P<digest>\S+)$")
+WRONG_COUNT = re.compile(r"^(?P<file>\S+): the \[\[roadmap\]\] entry for (?P<roadmap>\S+) says sections = ")
 SUMMARY = re.compile(r"^check_fingerprint_changes: (?P<sections>\d+) sections? of (?P<roadmaps>\d+) roadmaps? change "
                      r"fingerprint against (?P<base>\S+): (?P<editorial>\d+) editorial, (?P<strengthened>\d+) "
                      r"strengthened, (?P<unclassified>\d+) unclassified; (?P<problems>\d+) problems? with the record "
@@ -1727,10 +1728,10 @@ def units_of(insp: Inspection, readme: str, note_limit: int = 600, early: EarlyS
     None; one with `entry` None and a kind has it from a `[[section]]` entry of its own. (A kept unit without
     `entry` is one an older build kept: nothing is carried, noted or counted for it.)
     The digest of a set matches nothing once one of its units changes, so what else is to be told of an entry is told
-    here. Where they hold, a unit also has: `stopped`, the check stops at the record, and the unit's kind and `entry`
-    are those `early_sets` confirmed (`early`); `beside`, the record speaks of a unit with `entry` in another entry
-    too, which classifies nothing (`speaks_beside`); `unread`, the record gives the unit a kind that could not be
-    confirmed (`EarlySets.lost`, `misread`)."""
+    here (of a record the check stops at, what `early_sets` confirmed: `early`). Where they hold, a unit also has:
+    `beside`, the record speaks of a unit with `entry` in another entry too, which classifies nothing
+    (`speaks_beside`); `unread`, the record gives the unit a kind that could not be confirmed (`EarlySets.lost`,
+    `misread`)."""
     own, out, early = own_entries(insp), [], early or EarlySets()
     unread, keys = {t.transition for t in (*early.lost, *misread(insp))}, section_keys(insp)
     for t in insp.transitions:
@@ -1743,7 +1744,7 @@ def units_of(insp: Inspection, readme: str, note_limit: int = 600, early: EarlyS
                   and bulk.get("kind") == t.state)
         if t.transition in early.kept:
             bulk, by_set = early.entries[t.roadmap], True
-            unit.update(state=early.kept[t.transition][0], stopped=True)
+            unit["state"] = early.kept[t.transition][0]
         unit["entry"] = {k: bulk[k] for k in BULK_FIELDS} if by_set else None
         if by_set and speaks_beside(t, unit["state"], keys):
             unit["beside"] = True
@@ -1915,12 +1916,17 @@ def repair_stale(insp: Inspection, before: list, stale_before: list | None) -> l
             if s[0] in insp.own and len(s) > 2 and s not in earlier and tuple(s[1:]) in classified]
 
 
-def record_gaps(before: list, stale_before: list | None) -> bool:
-    """Whether the pull request's record was behind at the head a review read: a unit of the folder had no kind
-    (`before`: `units_of` then) or one the check did not read, since it stopped at the record; or an entry of the
-    record classified nothing (`stale_before`: `stale_of` then)."""
-    return bool(stale_before) or any(isinstance(u, dict) and (u.get("state") not in KINDS or bool(u.get("stopped")))
-                                     for u in before)
+def record_gaps(insp: Inspection, readme: str) -> bool:
+    """Whether the check, as it reads the pull request's record at `insp`, leaves something of it to write in the
+    round of the folder whose README is `readme`: it stops at the record, and reads no kind in it; it lists a unit
+    of the folder as unclassified; an entry of the record classifies nothing, of whatever folder; or the
+    `[[roadmap]]` entry of the folder's roadmap has a wrong count. Read from the check's own lines, never from the
+    kinds the worker carries (`Transition.state`): the worker reads none from several record files, and none it
+    cannot confirm, where the check may read every unit as classified."""
+    roadmaps = {t.roadmap for t in insp.transitions if t.file == readme}
+    return (insp.check.early or bool(stale_of(insp)) or any(t.file == readme for t in insp.check.transitions)
+            or any(m["file"] in insp.own and m["roadmap"] in roadmaps
+                   for p in insp.check.problems if (m := WRONG_COUNT.match(p))))
 
 
 def still_unread(insp: Inspection, asked: list[Transition], before: list | None) -> list[Transition]:
@@ -1947,11 +1953,24 @@ def still_stale(insp: Inspection, stale_before: list | None) -> list[tuple]:
     return [s for s in insp.check.stale if s[0] in insp.own and s in earlier]
 
 
-def stale_waits(insp: Inspection, readme: str, stale: list[tuple]) -> bool:
-    """Whether one of the entries `stale` is of another folder's roadmap with a change that has no kind yet:
-    writing the record drops every entry that classifies nothing, and that one holds the kind and note its
-    folder's own round starts from. Where every change there has its kind, nothing is lost with it."""
-    others = {t.roadmap for t in insp.unclassified if t.file != readme}
+def unmatched(insp: Inspection) -> list[tuple]:
+    """The entries of the pull request's own record that classify nothing at `insp`, as the check reports them. Of a
+    record it stops at it reports none: then the `[[section]]` entries that have a kind and name no change of the
+    merge (a `[[roadmap]]` entry with a kind is `early_sets`' to confirm)."""
+    if not insp.check.early:
+        return [s for s in insp.check.stale if s[0] in insp.own]
+    wanted = {t.transition for t in insp.transitions}
+    named = [(e.get("key"), e.get("from_fp"), e.get("to_fp")) for e in of_rule(insp)["section"]
+             if e.get("kind") in KINDS]
+    return [(insp.own[0], "section", *t) for t in named if _text(*t) and t not in wanted]
+
+
+def stale_waits(insp: Inspection, readme: str, stale: list[tuple], kept=()) -> bool:
+    """Whether one of the entries `stale` is of another folder's roadmap with a change that has no kind yet (`kept`:
+    those `early_sets` gives one): writing the record drops every entry that classifies nothing, and that one holds
+    the kind and note its folder's own round starts from. Where every change there has its kind, nothing is lost
+    with it."""
+    others = {t.roadmap for t in insp.unclassified if t.file != readme and t.transition not in kept}
     return any(f"{s[2]}.".startswith(f"{r}.") for s in stale for r in others)
 
 

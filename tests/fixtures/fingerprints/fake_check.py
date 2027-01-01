@@ -20,6 +20,8 @@ folder = root / "goals" / "fingerprint-changes"
 RULE = 1
 PLACEHOLDER = "editorial or strengthened"
 README = "goals/fingerprint-changes/README.md"
+FIELDS = {"section": {"key", "from_fp", "to_fp", "fp_rule", "kind", "note"},
+          "roadmap": {"roadmap", "kind", "fp_rule", "sections", "digest", "note"}}
 
 files = sorted(p.relative_to(root).as_posix() for p in folder.rglob("*") if p.is_file()) if folder.is_dir() else []
 with open(spec["log"], "a") as log:
@@ -63,9 +65,14 @@ for rel in files:
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         problems.append(f"{rel} does not parse: {e}")
 for rel, record in parsed.items():
+    problems += [f"{rel}: unknown table or key `{k}`: only `[[section]]` and `[[roadmap]]` entries"
+                 for k in sorted(set(record) - {"section", "roadmap"})]
     for table in ("section", "roadmap"):
         for n, e in enumerate(record.get(table, []), 1):
-            if e.get("kind") == PLACEHOLDER:
+            if set(e) - FIELDS[table]:
+                problems.append(f"{rel}: [[{table}]] #{n}: has {', '.join(sorted(e))}; wants "
+                                f"{', '.join(sorted(FIELDS[table] - {'note'}))} and optionally note")
+            elif e.get("kind") == PLACEHOLDER:
                 problems.append(f'{rel}: [[{table}]] #{n}: choose its kind: "editorial" or "strengthened"')
             elif e.get("kind") not in ("editorial", "strengthened"):
                 problems.append(f"{rel}: [[{table}]] #{n}: kind {e.get('kind')!r} is neither \"editorial\" nor "

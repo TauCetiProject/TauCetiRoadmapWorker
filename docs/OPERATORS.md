@@ -1563,7 +1563,13 @@ the base has it, has the record written again too, with no further run when no u
 unit kept by a review of an older build apart). The step also runs when the review found the record
 behind, though the repair changed nothing: for units without a kind, and for entries that classified
 nothing then and still do. While one of those is of another roadmap with a change that has no kind
-yet, that roadmap's own round drops it, and the reply here says so. Whenever the record is written
+yet, that roadmap's own round drops it, and the reply here says so. Whether the record is behind is the
+check's own result, over all the record files of the pull request: it stops at an error in one, leaves a
+unit of the folder unclassified, or reports an entry that classifies nothing or a wrong count in the
+entry of the folder's roadmap. Several files that it reads as complete are not behind, though the worker
+writes none of them. Where no unit needs a kind and the check still stops at the one record file (an
+entry left over with no kind chosen, an unknown field or table), it is written again without what is at
+fault. Whenever the record is written
 again, every entry that classifies nothing as the check reads the record is left out, of whatever
 folder, as `fingerprints --kinds` leaves them out: an entry that matches no change, and each of
 several entries that give one change both kinds. The worker then builds the record from those kinds
@@ -1589,8 +1595,8 @@ file says why): the pull request has several record files of its own, the worker
 record as the check does, or the review kept no units for the head it read (its own check met a
 conflict or did not run to its end). The repair's brief says that the worker writes the record, so a point asking only for that is
 answered as `applied`, and the reply ends with what became of it. When a record the review found
-behind could not be written, the reply says so though the head did not change, and `carry_minor`
-settles nothing; a finding about the record that an earlier repair deferred as outside the folder
+behind could not be written (one of several files is not), the reply says so though the head did not
+change, and `carry_minor` settles nothing, unless the repair itself left nothing of it to write; a finding about the record that an earlier repair deferred as outside the folder
 stands, and the next review's brief asks for it to be raised again when this step can settle it
 (never a kind already given that is wrong). Nothing of this step fails a repair, and it leaves the
 worktree with no file of the further run (files git ignores apart). When the pull request moved

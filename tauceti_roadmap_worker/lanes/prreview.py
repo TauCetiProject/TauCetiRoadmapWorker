@@ -1092,6 +1092,7 @@ def record_follows(path: str, folder: str, base: str, given: list[str], carried:
     if gone:
         parts.append(f"{gone} earlier entr{'y' if gone == 1 else 'ies'} of the record {'is' if gone == 1 else 'are'} "
                      "left out, replaced or classifying nothing")
+    parts = parts or ["what the check stopped at in it is left out"]
     text = f"The pull request's fingerprint record follows this repair ({path_text(path)}): " + "; ".join(parts) + "."
     if without:
         text += (f" {without} other unit{'' if without == 1 else 's'} of `{folder}/` {'has' if without == 1 else 'have'} "
@@ -2516,7 +2517,7 @@ class PRReviewLane(Lane):
         if not insp.completed:
             return {"why": FINGERPRINT_WHY["failure"]}
         report, changes = fingerprint_document(number, insp, readme, base_name)
-        return {"report": report, "changes": changes, "keep": True,
+        return {"report": report, "changes": changes, "keep": True, "behind": fprecords.record_gaps(insp, readme),
                 "units": fprecords.units_of(insp, readme, NOTE_LIMIT, early), "stale": fprecords.stale_of(insp)}
 
     def follow_record(self, job: Job, ctx: Context, ws: Workspace, since: str, given: list | None = None) -> None:
@@ -2602,15 +2603,14 @@ class PRReviewLane(Lane):
             pass
 
     def record_behind(self, ws: Workspace) -> bool:
-        """(`follow_record`) Whether the review found the record behind at the head it read
-        (`fprecords.record_gaps`), so that it is written though the repair left the folder alone; False when the
-        review kept nothing that says so."""
-        from .. import fprecords        # here: fprecords imports relayout and the intake, which import the lanes
+        """(`follow_record`) Whether the review found the record behind at the head it read, as the check read it
+        there (`fprecords.record_gaps`, kept as `behind`), so that it is written though the repair left the folder
+        alone; False when the review kept nothing that says so."""
         try:
-            before, stale = self.kept_units(ws)
-        except (LaneError, OSError, ValueError):
+            kept = json.loads((ws.job_dir / FINGERPRINT_RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             return False
-        return before is not None and fprecords.record_gaps(before, stale)
+        return isinstance(kept, dict) and kept.get("head") == ws.extra["head"] and kept.get("behind") is True
 
     def record_failed(self, ws: Workspace, tip: str) -> bool:
         """Whether the review found the record behind and the repair, whose head is `tip`, wrote none:
@@ -2644,8 +2644,9 @@ class PRReviewLane(Lane):
                             before: list, stale: list | None, given: list | None = None) -> tuple[str, str, list]:
         """(`follow_record`) (the reply's sentence, the commit that rewrites the record, the kinds the agent gave
         as they are kept); ('', '', []) when the repair left every unit's classification as it was and no entry
-        with nothing to classify (`before`, `stale`: `kept_units`). With `given`, the kinds kept from the run
-        already made, no agent runs: they are used when they name exactly the changes asked about here
+        with nothing to classify (`before`, `stale`: `kept_units`), or when the record the review found behind is
+        not behind any more, as the check reads it (`fprecords.record_gaps`). With `given`, the kinds kept from the
+        run already made, no agent runs: they are used when they name exactly the changes asked about here
         (`fprecords.kept_kinds`). No agent runs either when no unit is asked about. Raises RecordLeft when the
         record is left with units that need a kind, or with entries that classify nothing, and anything else
         when that could not be told. Nothing is counted of a record the worker does not read as the check
@@ -2664,6 +2665,9 @@ class PRReviewLane(Lane):
             insp = fprecords.inspect(tree, deadline=deadline)
             if not insp.completed:
                 raise LaneError("the check of the repaired head did not complete")
+            was_behind = self.record_behind(ws)
+            if was_behind and not insp.incomplete and not fprecords.record_gaps(insp, readme):
+                return "", "", []
             # (before anything is counted: of a record the worker cannot read as the check does, it can say
             # neither which units have a kind nor that the repair left it alone)
             if insp.incomplete or insp.own_mismatch or insp.own_problem:
@@ -2689,14 +2693,20 @@ class PRReviewLane(Lane):
             if misread & {t.transition for t in asked}:
                 raise LaneError("the check reads a kind for a unit the worker would ask about")
             behind = fprecords.still_stale(insp, stale)
-            waits = fprecords.stale_waits(insp, readme, behind)
+            waits = fprecords.stale_waits(insp, readme, behind, sets)
             if not (asked or same or fprecords.repair_stale(insp, before, stale) or behind and not waits):
                 withdrawn = fprecords.repair_withdrawn(insp, readme, before, same)
                 if any(t.read != fprecords.UNCLASSIFIED for t in withdrawn):
                     raise LaneError("the check does not read the units without a kind as unclassified")
-                if waits and not withdrawn:
+                if withdrawn:
+                    return record_withdrawn(folder, number), "", []
+                # (no kind to ask for or to carry, and the check stops at the record all the same, or still finds it
+                # behind: written again, it is without the entries or fields at fault)
+                again = (insp.check.early or was_behind) and fprecords.record_gaps(insp, readme)
+                if waits or again and fprecords.stale_waits(insp, readme, fprecords.unmatched(insp), sets):
                     raise RecordLeft(RECORD_WHY["waits"])
-                return record_withdrawn(folder, number) if withdrawn else "", "", []
+                if not again:
+                    return "", "", []
 
             def left(why: str) -> RecordLeft:
                 return RecordLeft(RECORD_WHY[why])
