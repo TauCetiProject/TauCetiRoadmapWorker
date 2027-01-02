@@ -104,12 +104,59 @@ class HeadMoved(GHError):
     run (which catches a GHError per pull request) reads it again."""
 
 
+def head_modes(ctx, repo: str, head: str, paths: list[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """(path -> git mode at commit `head` of `repo`, for each of `paths` that is there; path -> why
+    it could not be read, for each that could not). One read of the whole tree while GitHub returns it whole. A tree past the
+    size GitHub returns comes back cut short, and the board's own tree grows with every job, so for
+    such a tree the folders on the way to each path are read one at a time instead. A path with a
+    folder on its way that is no folder at the head (missing, a file, a symbolic link, a submodule)
+    gets no mode, which `board.mode_problems` refuses like any path that is not in the tree. A run
+    remembers which repositories have such a tree (`Context.large_trees`) and does not ask for their
+    whole tree again."""
+    large = getattr(ctx, "large_trees", None)
+    if large is None or repo not in large:
+        tree = ctx.gh.api(f"repos/{repo}/git/trees/{head}?recursive=1") or {}
+        if not tree.get("truncated"):
+            return {e.get("path"): e.get("mode") for e in tree.get("tree", []) if isinstance(e, dict)}, {}
+        if large is not None:
+            large.add(repo)
+    folders: dict[str, dict[str, dict] | None] = {}      # folder ('' is the root) -> its entries by name
+
+    def entries(folder: str, sha: str) -> dict[str, dict] | None:
+        """The entries of one folder (None when even that listing comes back cut short)."""
+        if folder not in folders:
+            listing = ctx.gh.api(f"repos/{repo}/git/trees/{sha}") or {}
+            folders[folder] = None if listing.get("truncated") else {
+                e.get("path"): e for e in listing.get("tree", []) if isinstance(e, dict)}
+        return folders[folder]
+
+    modes, unread = {}, {}
+    for path in paths:
+        parts, folder, sha = path.split("/"), "", head
+        for depth, name in enumerate(parts):
+            found = entries(folder, sha)
+            if found is None:
+                where = f"the folder `{folder}`" if folder else "the top folder"
+                unread[path] = f"{where} of `{head[:7]}` is too large to read whole"
+                break
+            entry = found.get(name)
+            if entry is None:
+                break
+            if depth == len(parts) - 1:
+                modes[path] = entry.get("mode")
+            elif entry.get("type") != "tree" or not entry.get("sha"):
+                break
+            else:
+                folder, sha = "/".join(parts[:depth + 1]), entry["sha"]
+    return modes, unread
+
+
 def submission_files(ctx, repo: str, number: int, pr: dict) -> tuple[list[dict], list[str]]:
     """(the files a pull request adds or changes, why its change cannot be taken in as a whole), at
     the head `pr` names. The listing is read by pull request number, so the pull request is read
     again after it: a head that moved raises HeadMoved, and a listing shorter than its file count is
     refused. Deletions and renames are refused (`board.listing_problems`), and so is every path that
-    is not a regular file at the head (`board.mode_problems`, from the head commit's tree)."""
+    is not a regular file at the head (`board.mode_problems`, from the head commit's tree: `head_modes`)."""
     head = pr["head"]["sha"]
     files = ctx.gh.api(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True) or []
     now = ctx.gh.api(f"repos/{repo}/pulls/{number}") or {}
@@ -120,11 +167,10 @@ def submission_files(ctx, repo: str, number: int, pr: dict) -> tuple[list[dict],
         problems.append(f"the file listing is incomplete ({len(files)} of {now['changed_files']} files)")
     kept = [f for f in files if f.get("status") != "removed"]
     if kept:
-        tree = ctx.gh.api(f"repos/{pr['head']['repo']['full_name']}/git/trees/{head}?recursive=1") or {}
-        if tree.get("truncated"):
-            problems.append(f"the tree of `{head[:7]}` is too large to read whole")
-        modes = {e.get("path"): e.get("mode") for e in tree.get("tree", []) if isinstance(e, dict)}
-        problems += board.mode_problems(modes, [f["filename"] for f in kept])
+        paths = [f["filename"] for f in kept]
+        modes, unread = head_modes(ctx, pr["head"]["repo"]["full_name"], head, paths)
+        problems += list(dict.fromkeys(unread.values()))
+        problems += board.mode_problems(modes, [p for p in paths if p not in unread])
     return kept, problems
 
 
