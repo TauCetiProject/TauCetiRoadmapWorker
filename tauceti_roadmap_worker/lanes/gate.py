@@ -272,7 +272,7 @@ def push_and_reply(lane: Lane, ctx: Context, job: Job, ws: Workspace, report: st
                    gate: gates.GateResult, *, branch: str, base: str, moved: bool, push: str = CONTENT_PUSH,
                    reply: str = CONTENT_COMMENT, after_push: Callable[[], object] | None = None,
                    note: str = "", text_changed: Callable[[], bool] | None = None,
-                   operator: dict[str, str] | None = None) -> str:
+                   operator: dict[str, str] | None = None, unmade: bool = False) -> str:
     """The answer on the pull request (`ws.extra` `pr`, `head_repo`, `owner`, `answerers`), effect by
     effect as the job's record still owes them: the worktree's HEAD pushed onto `branch` of the pull
     request's head repository (the operator's fork when it names none) while that branch is still at
@@ -286,6 +286,8 @@ def push_and_reply(lane: Lane, ctx: Context, job: Job, ws: Workspace, report: st
     the answer leaves to the operator (the report's `operator` sections): the reply's opening says how
     many requests stay open for the pull request's author (never "no change needed"), and its record
     names those under `operator`, not as answered, so the label stays awaiting-author on their account.
+    `unmade`: a change was needed and could not be made (`note` says which), so an unmoved head is not said
+    to need none.
     Returns the label now wanted."""
     cfg, pr, repo = ctx.cfg, ws.extra["pr"], ctx.cfg.repositories.content
     new = gitops.git(ws.workdir, "rev-parse", "HEAD").strip()
@@ -304,7 +306,7 @@ def push_and_reply(lane: Lane, ctx: Context, job: Job, ws: Workspace, report: st
         lane.await_pr_head(ctx, repo, pr, new, then="not replying")
     if after_push is not None:
         after_push()
-    intro = "reply to the review" if moved else "reply to the review, no change needed"
+    intro = "reply to the review" if moved else f"reply to the review, no change {'made' if unmade else 'needed'}"
     if operator:
         left = sum(1 for _fid, how, _body in replies.parse_findings(report) if replies.OPERATOR.match(how.strip()))
         intro = (("reply to the review" if moved else "reply to the review, no change made")

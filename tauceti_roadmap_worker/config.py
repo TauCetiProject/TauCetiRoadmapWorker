@@ -364,6 +364,10 @@ class PRReview:
     # requested changes, is not in the merge queue and does not conflict with its base branch.
     # `board sync` takes it off when it puts `awaiting_author` on. Empty: the run keeps no such label.
     approval_label: str = ""
+    # The content repository's check run that also holds `approval_label` back. When its newest run failed, the
+    # worker runs the section and fingerprint checks on the merge with the base branch as it is now, and the
+    # label waits only while they still fail there (`deplabels.section_verdicts`). Empty: no such wait.
+    approval_check: str = "sections"
     # The label a review puts on a pull request whose roadmap its `Scope:` line flags as possibly out of scope
     # (not mainstream mathematics: the subject is another field's, no refereed source states the headline
     # targets, they are the author's own, or they serve nothing one can name). Set, it is also the scope gate:
@@ -569,9 +573,8 @@ class PRReview:
     # cannot be made is one line of the brief, never a failure of the review. Off: no report and no step.
     fingerprint_report: bool = True
     # The pull request's own fingerprint-change record follows a review's repair (with `fingerprint_report`):
-    # when the repair changed the text of units of the folder that the record classified at the head reviewed,
-    # or that the pull request had left as the base has them, the repair agent gives each its kind in one more
-    # short run and the worker rewrites the record from those kinds, in a commit of its own on the repair. A
+    # when units of the folder have no kind in the record after the repair, whether the repair changed them or the
+    # record never classified them, the repair agent gives each its kind in one more short run and the worker rewrites the record from those kinds, in a commit of its own on the repair. A
     # record that cannot be brought up to date is left as it is, and the repair's reply says so. Off: a
     # repair leaves the record alone (an entry for a unit it changed then classifies nothing).
     repair_record: bool = True
