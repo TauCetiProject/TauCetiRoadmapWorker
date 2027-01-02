@@ -83,6 +83,9 @@ class Context:
     # The host's review identity (`gh.Identity`, `[worker] review_token_command`), under which the worker's
     # own writes on roadmap pull requests go out (`gh.pr_writer`); None: they go out under `gh`.
     review_identity: object = None
+    # Repositories whose whole tree GitHub no longer returns in one read, as this run found them
+    # (`intake.head_modes`): their commits are read folder by folder, without asking for the whole tree again.
+    large_trees: set = field(default_factory=set)
 
     def sources_fetcher(self) -> fetcher.Fetcher:
         return fetcher.Fetcher(fetcher.client_from_config(self.cfg, self.transport), sources.cache_root(self.state),

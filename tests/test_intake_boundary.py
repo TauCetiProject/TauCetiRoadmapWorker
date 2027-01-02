@@ -4,6 +4,7 @@ regular file at the head, reads the file listing of one head only, and merges th
 other. Markers read from pull request and issue bodies are parsed totally: a malformed one is not a
 marker, and the pull requests after it are still taken in."""
 
+import hashlib
 import json
 
 import pytest
@@ -119,6 +120,115 @@ def test_an_import_merges_the_head_that_was_checked():
     assert explorer.intake_import(ctx, 12, gh.pr, found, yes=True).startswith("#12: merged the import")
     [merge] = [p for _m, path, p in gh.writes if path.endswith("/merge")]
     assert merge == {"merge_method": "squash", "sha": HEAD}
+
+
+# --- a tree too large to read whole -----------------------------------------------------------------
+
+def folder_sha(folder: str) -> str:
+    return hashlib.sha1(folder.encode()).hexdigest()
+
+
+class LargeTreeGH(ListingGH):
+    """The same submission in a repository whose whole tree GitHub returns cut short, so that each
+    folder is listed on its own. `links` are folders that are a symbolic link at the head, `cut` the
+    folders ('' is the top one) whose own listing comes back cut short."""
+
+    def __init__(self, links=(), cut=(), **kw):
+        super().__init__(**kw)
+        self.links, self.cut, self.tree_reads = set(links), set(cut), []
+
+    def paths(self):
+        return [f["filename"] for f in self.listing if f["status"] != "removed"]
+
+    def folder(self, folder: str) -> dict:
+        entries = {}
+        for path in self.paths():
+            if folder and not path.startswith(folder + "/"):
+                continue
+            name, _, below = (path[len(folder) + 1:] if folder else path).partition("/")
+            full = f"{folder}/{name}" if folder else name
+            if not below:
+                entries[name] = {"path": name, "mode": self.modes.get(full, "100644"), "type": "blob"}
+            elif full in self.links:
+                entries[name] = {"path": name, "mode": "120000", "type": "blob"}
+            else:
+                entries[name] = {"path": name, "mode": "040000", "type": "tree"}
+            entries[name]["sha"] = folder_sha(full)
+        return {"tree": list(entries.values()), "truncated": folder in self.cut}
+
+    def api(self, path, paginate=False):
+        if "/git/trees/" not in path:
+            return super().api(path, paginate)
+        ref = path.split("/git/trees/", 1)[1]
+        self.tree_reads.append(ref)
+        if ref.endswith("?recursive=1"):
+            return {"tree": [{"path": "board", "mode": "040000", "type": "tree"}], "truncated": True}
+        folders = {HEAD: ""}
+        for p in self.paths():
+            parts = p.split("/")[:-1]
+            folders.update({folder_sha("/".join(parts[:i + 1])): "/".join(parts[:i + 1]) for i in range(len(parts))})
+        return self.folder(folders[ref])
+
+
+WALK = [f"{HEAD}?recursive=1", HEAD, folder_sha("packages"), folder_sha("packages/Foo"),
+        folder_sha("packages/Foo/reports")]
+
+
+def test_a_submission_in_a_tree_too_large_to_read_whole_is_merged():
+    gh = LargeTreeGH()
+    ctx, rev = review_context(gh)
+    assert intake.intake(ctx, 12, yes=True).startswith("#12: merged REV-PKG-Foo")
+    [merge] = [p for _m, path, p in gh.writes if path.endswith("/merge")]
+    assert merge == {"merge_method": "squash", "sha": HEAD} and rev.state == "done"
+
+
+def test_a_tree_too_large_to_read_whole_is_read_folder_by_folder_each_folder_once():
+    readme = "packages/Foo/README.md"
+    gh = LargeTreeGH(files=[{"filename": REPORT, "status": "added"}, {"filename": readme, "status": "added"}])
+    ctx, _rev = review_context(gh)
+    repo = gh.pr["head"]["repo"]["full_name"]
+    modes, unread = intake.head_modes(ctx, repo, HEAD, [REPORT, readme, "packages/Bar/README.md"])
+    assert modes == {REPORT: "100644", readme: "100644"} and unread == {}      # the third is not there
+    assert gh.tree_reads == WALK
+
+
+def test_a_run_asks_for_the_whole_tree_of_a_large_repository_once():
+    gh = LargeTreeGH()
+    ctx, _rev = review_context(gh)
+    ctx.large_trees = set()
+    repo = gh.pr["head"]["repo"]["full_name"]
+    assert intake.head_modes(ctx, repo, HEAD, [REPORT]) == ({REPORT: "100644"}, {})
+    assert gh.tree_reads == WALK and ctx.large_trees == {repo}
+    gh.tree_reads.clear()
+    assert intake.head_modes(ctx, repo, HEAD, [REPORT]) == ({REPORT: "100644"}, {})
+    assert gh.tree_reads == WALK[1:]
+
+
+@pytest.mark.parametrize("mode,what", [("120000", "a symbolic link"), ("160000", "a submodule"),
+                                       ("100755", "an executable file")])
+def test_a_deliverable_that_is_not_a_regular_file_is_refused_in_a_large_tree(mode, what):
+    gh = LargeTreeGH(modes={REPORT: mode})
+    ctx, _rev = review_context(gh)
+    line = intake.intake(ctx, 12, yes=True)
+    assert f"{REPORT} is {what}, not a regular file" in line and not gh.merged, line
+
+
+def test_a_deliverable_below_a_symbolic_link_is_refused_in_a_large_tree():
+    gh = LargeTreeGH(links={"packages/Foo"})
+    ctx, _rev = review_context(gh)
+    line = intake.intake(ctx, 12, yes=True)
+    assert f"{REPORT} is not in the head's tree" in line and not gh.merged, line
+    assert folder_sha("packages/Foo") not in gh.tree_reads      # the link is not followed
+
+
+@pytest.mark.parametrize("cut,where", [("packages/Foo/reports", "the folder `packages/Foo/reports`"),
+                                       ("", "the top folder")])
+def test_a_folder_too_large_to_list_is_refused_and_named(cut, where):
+    gh = LargeTreeGH(cut={cut})
+    ctx, _rev = review_context(gh)
+    line = intake.intake(ctx, 12, yes=True)
+    assert f"{where} of `{HEAD[:7]}` is too large to read whole" in line and not gh.merged, line
+    assert "is not in the head's tree" not in line, line
 
 
 # --- markers ----------------------------------------------------------------------------------------
